@@ -1,4 +1,4 @@
-# Project reference documents are published to btl_pttkpm only.
+# Product reference documents
 documents/*
 !documents/
 !documents/greencity-project/

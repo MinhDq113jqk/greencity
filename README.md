@@ -27,8 +27,8 @@ pilot chính thức.
 Bỏ qua bước này nếu bạn đã có checkout:
 
 ~~~powershell
-git clone https://github.com/MinhDq113jqk/btl_pttkpm.git
-Set-Location .\btl_pttkpm
+git clone https://github.com/MinhDq113jqk/btl_pttkpm.git project
+Set-Location .\project
 ~~~
 
 ### 2. Yêu cầu

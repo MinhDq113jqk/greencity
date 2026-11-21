@@ -1,12 +1,16 @@
 # -*- coding: utf-8 -*-
 """Generate a comprehensive, beautifully formatted Word document for GreenCity Demo & Account Guide."""
 
+from pathlib import Path
+
 import docx
 from docx.shared import Inches, Pt, RGBColor
 from docx.enum.text import WD_ALIGN_PARAGRAPH
 from docx.enum.table import WD_TABLE_ALIGNMENT, WD_ALIGN_VERTICAL
 from docx.oxml import OxmlElement, parse_xml
 from docx.oxml.ns import qn, nsdecls
+
+PROJECT_ROOT = Path(__file__).resolve().parents[2]
 
 def create_element(name):
     return OxmlElement(name)
@@ -212,11 +216,11 @@ def build_document(output_path):
     steps = [
         "Bước 1: Khởi động PostgreSQL. Đảm bảo dịch vụ PostgreSQL đang lắng nghe trên cổng 5432.",
         "Bước 2: Mở PowerShell 1 để chạy Backend API:\n"
-        "   cd c:\\Users\\LEGION\\btl\\_pttkpm\\backend\n"
+        f"   Set-Location -LiteralPath '{PROJECT_ROOT / 'backend'}'\n"
         "   .\\.venv\\Scripts\\python.exe -m uvicorn app.main:create_app --factory --reload --host 127.0.0.1 --port 8000\n"
         "   -> Kiểm tra tại trình duyệt: http://127.0.0.1:8000/api/v1/health (Báo status: ok, database: connected).",
         "Bước 3: Mở PowerShell 2 để chạy Frontend:\n"
-        "   cd c:\\Users\\LEGION\\btl\\_pttkpm\\greencity-app\n"
+        f"   Set-Location -LiteralPath '{PROJECT_ROOT / 'greencity-app'}'\n"
         "   npm run dev\n"
         "   -> Mở trình duyệt truy cập: http://localhost:3000"
     ]
@@ -473,5 +477,5 @@ def build_document(output_path):
     print(f"Document successfully created at: {output_path}")
 
 if __name__ == "__main__":
-    output_file = r"c:\Users\LEGION\btl\Huong_Dan_Demo_GreenCity.docx"
+    output_file = PROJECT_ROOT.parent / "Huong_Dan_Demo_GreenCity.docx"
     build_document(output_file)
