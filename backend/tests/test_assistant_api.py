@@ -1,4 +1,7 @@
 import secrets
+from collections import defaultdict
+from datetime import UTC, datetime, timedelta
+from types import SimpleNamespace
 from unittest.mock import MagicMock
 from uuid import UUID, uuid4
 
@@ -29,7 +32,9 @@ def assistant_case(monkeypatch):
     database = MagicMock(spec=Database)
     session = MagicMock()
     database.get_session.return_value.__enter__.return_value = session
-    session.scalars.return_value.all.return_value = [building_id]
+    budgets = defaultdict(lambda: SimpleNamespace(requests=[]))
+    session.get.side_effect = lambda model, account_id, **kwargs: budgets[account_id]
+    session.scalar.return_value = datetime(2026, 11, 21, tzinfo=UTC)
     app = create_app(_settings(), database)
     context = UserContext(
         account_id=uuid4(),
@@ -52,7 +57,7 @@ def assistant_case(monkeypatch):
 
     monkeypatch.setattr(assistant_api, "GeminiClient", FakeGeminiClient)
     with TestClient(app) as client:
-        yield client, context, building_id, calls
+        yield client, context, building_id, calls, session
 
 
 def test_assistant_chat_requires_login():
@@ -103,7 +108,7 @@ def test_assistant_enabled_defaults_to_false():
 
 
 def test_assistant_chat_sends_general_guidance_without_account_identifiers(assistant_case):
-    client, context, building_id, calls = assistant_case
+    client, context, building_id, calls, _ = assistant_case
     correlation_id = str(uuid4())
 
     response = client.post(
@@ -125,8 +130,24 @@ def test_assistant_chat_sends_general_guidance_without_account_identifiers(assis
     assert sent_correlation_id == correlation_id
 
 
+def test_assistant_chat_respects_rolling_request_budget(assistant_case):
+    client, _, _, calls, session = assistant_case
+    path = "/api/v1/assistant/chat"
+    message = {"message": "Tôi có thể xem công việc nào?"}
+    for _ in range(10):
+        assert client.post(path, json=message).status_code == 200
+    blocked = client.post(path, json=message)
+    assert blocked.status_code == 429
+    assert blocked.json()["error"]["code"] == "ERR-ASSISTANT-THROTTLED"
+    assert blocked.headers["retry-after"] == "60"
+    assert len(calls) == 10
+    session.scalar.return_value += timedelta(minutes=1)
+    assert client.post(path, json=message).status_code == 200
+    assert len(calls) == 11
+
+
 def test_assistant_chat_rejects_client_scope_fields(assistant_case):
-    client, _, _, calls = assistant_case
+    client, _, _, calls, _ = assistant_case
 
     response = client.post(
         "/api/v1/assistant/chat",
@@ -146,7 +167,7 @@ def test_assistant_chat_rejects_client_scope_fields(assistant_case):
 
 
 def test_assistant_chat_hides_gemini_failure(assistant_case, monkeypatch):
-    client, _, _, _ = assistant_case
+    client, _, _, _, _ = assistant_case
     private_detail = "server-only-gemini-key"
 
     def fail(self, prompt, *, system_instruction, correlation_id):

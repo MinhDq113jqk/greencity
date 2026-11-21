@@ -183,10 +183,12 @@ PORTAL_METHODS = {
     '/api/v1/portal/operations/treasury/{identifier}/actions': {'post'},
     '/api/v1/portal/operations/treasury/{identifier}/reconciliation': {'get'},
     '/api/v1/portal/property/persons': {'post', 'get'},
+    '/api/v1/portal/property/persons/search': {'post'},
     '/api/v1/portal/property/duplicates': {'get'},
     '/api/v1/portal/property/units/{unit_id}/history': {'get'},
     '/api/v1/portal/property/leases': {'get'},
     '/api/v1/portal/property/nodes': {'post', 'get'},
+    '/api/v1/portal/property/nodes/search': {'get'},
     '/api/v1/portal/property/nodes/{identifier}/actions': {'post'},
     '/api/v1/portal/property/units': {'post'},
     '/api/v1/portal/finance/reviews': {'get'},
@@ -377,6 +379,7 @@ def test_production_app_has_no_test_probes():
         "/api/v1/security/shifts/{shift_id}/visitors",
         "/api/v1/units/import",
         "/api/v1/units/export",
+        "/api/v1/units/search",
         "/api/v1/units/{unit_id}/360",
         "/api/v1/work-orders/{work_order_id}",
         "/api/v1/work-orders/{work_order_id}/accept",
@@ -422,11 +425,11 @@ def test_r6_resident_openapi_surface_has_only_intended_methods(contract_client):
 
 def test_readiness_requires_exact_schema_head(contract_client):
     http, database = contract_client
-    database.current_revision.return_value = "0027"
+    database.current_revision.return_value = "0028"
     response = http.get("/api/v1/readiness")
     assert response.status_code == 200
     assert response.json() == {
-        "status": "ready", "database": "connected", "schema_revision": "0027",
+        "status": "ready", "database": "connected", "schema_revision": "0028",
     }
     database.current_revision.return_value = "0019"
     response = http.get("/api/v1/readiness")

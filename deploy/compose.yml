@@ -28,6 +28,7 @@ services:
       APP_ENV: ${APP_ENV:-development}
       GREENCITY_DISABLE_DOTENV: "1"
       CORS_ORIGINS: '["https://${PUBLIC_HOST:-localhost}"]'
+      FORWARDED_ALLOW_IPS: ${GREENCITY_PROXY_IP:-172.30.240.2}
       PRIVATE_STORAGE_PATH: /srv/private-evidence
       ASSISTANT_ENABLED: "false"
       DATABASE_URL_SECRET_FILE: /run/secrets/runtime_database_url
@@ -36,6 +37,9 @@ services:
       - secret_key
     volumes:
       - evidence-data:/srv/private-evidence
+    networks:
+      - default
+      - api_proxy
     depends_on:
       migrate:
         condition: service_completed_successfully
@@ -115,6 +119,8 @@ services:
     build:
       context: ..
       dockerfile: deploy/frontend.Dockerfile
+    networks:
+      - web
     depends_on:
       migrate:
         condition: service_completed_successfully
@@ -129,6 +135,10 @@ services:
     ports:
       - "80:80"
       - "443:443"
+    networks:
+      web: {}
+      api_proxy:
+        ipv4_address: ${GREENCITY_PROXY_IP:-172.30.240.2}
     volumes:
       - ./caddy/Caddyfile:/etc/caddy/Caddyfile:ro
       - caddy-data:/data
@@ -137,6 +147,14 @@ services:
       frontend:
         condition: service_started
     restart: unless-stopped
+
+networks:
+  web: {}
+  api_proxy:
+    internal: true
+    ipam:
+      config:
+        - subnet: ${GREENCITY_PROXY_SUBNET:-172.30.240.0/28}
 
 secrets:
   postgres_password:

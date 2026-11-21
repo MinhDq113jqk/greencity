@@ -20,7 +20,7 @@ from app.models.unit import Unit
 from app.schemas.property import NodeInput
 from app.schemas.resident_portal import PortalAction, PortalInput
 from pydantic import Field, model_validator
-from app.services.person_contacts import EMAIL_PATTERN, PHONE_PATTERN, contact_details, contact_updates
+from app.services.person_contacts import EMAIL_PATTERN, PHONE_PATTERN, contact_details, contact_updates, masked_contact_snapshot
 from app.services.person_lookup import normalized_name, search_people
 from app.services.property import person_family
 from app.services.r2 import audit, idempotency_replay, remember_idempotency, require_version, validate_idempotency_key
@@ -50,8 +50,11 @@ class PersonInput(PortalInput):
         return self
 
 
-def person_view(person: Person):
-    return {**view(person), **contact_details(person)}
+def person_view(person: Person, masked: bool = True):
+    base = view(person)
+    if masked:
+        return {**base, **masked_contact_snapshot(person)}
+    return {**base, **contact_details(person)}
 
 
 class PersonLookupInput(PortalInput):
@@ -78,11 +81,14 @@ def lookup_person(body: PersonLookupInput, request: Request,
 def people(request: Request, context: UserContext=Depends(get_current_user_context)):
     context.assert_role(*ROLES)
     with request.app.state.database.get_session() as session:
-        allowed = context.units_query().with_only_columns(Unit.id)
-        associated = select(UnitPersonRelationship.person_id).where(UnitPersonRelationship.unit_id.in_(allowed))
-        query = select(Person).where(Person.tenant_id==context.tenant_id)
-        if not set(context.roles)&{'admin','director'}: query = query.where(Person.id.in_(associated))
-        return {'items':[person_view(p) for p in session.scalars(query.order_by(Person.full_name,Person.id).limit(500))]}
+        show_full_contacts = bool({'admin', 'director'}.intersection(context.roles))
+        query = select(Person).where(Person.tenant_id == context.tenant_id)
+        if not show_full_contacts:
+            allowed = context.units_query().with_only_columns(Unit.id)
+            associated = select(UnitPersonRelationship.person_id).where(UnitPersonRelationship.unit_id.in_(allowed))
+            query = query.where(Person.id.in_(associated))
+        rows = session.scalars(query.order_by(Person.full_name, Person.id).limit(500))
+        return {'items': [person_view(person, masked=not show_full_contacts) for person in rows]}
 
 
 @router.post('/persons',status_code=201)
@@ -96,13 +102,13 @@ def create_person(body:PersonInput,request:Request,context:UserContext=Depends(g
         if replay:
             person=session.scalar(select(Person).where(Person.id==replay.resource_id,Person.tenant_id==context.tenant_id))
             if person is None: raise scope_not_found()
-            return person_view(person)
+            return person_view(person, masked=False)
         person=Person(tenant_id=context.tenant_id, full_name=body.full_name, **contact_updates(payload))
         session.add(person);session.flush()
         audit(session,context,request,event_type='PersonCreated',action='create',resource_type='Person',resource_id=person.id,after={'full_name':person.full_name})
         remember_idempotency(session,context,operation='property.person.create',key=key,payload=payload,
             resource_type='Person',resource_id=person.id,response_status=201)
-        session.commit();return person_view(person)
+        session.commit();return person_view(person, masked=False)
 
 
 @router.get('/duplicates')
@@ -156,17 +162,18 @@ def unit_history(unit_id: UUID, request: Request, person_id: UUID | None = None,
         family = person_family(session, context.tenant_id, history_person_id) if history_person_id is not None else None
         for name,model in [('profiles',UnitProfileEpisode),('leases',LeaseContract),('liabilities',LiabilityEpisode),('relationships',UnitPersonRelationship)]:
             query = select(model).where(model.unit_id == unit.id, model.tenant_id == context.tenant_id)
-            if family and model is LeaseContract:
+            if family is not None and model is LeaseContract:
                 query = query.where(or_(model.lessor_person_id.in_(family), model.lessee_person_id.in_(family)))
-            elif family and model is not UnitProfileEpisode:
+            elif family is not None and model is not UnitProfileEpisode:
                 query = query.where(model.person_id.in_(family))
             result[name] = [view(row) for row in session.scalars(query.order_by(model.created_at))]
         dossier_query = select(PortalDossier).where(
             PortalDossier.unit_id == unit.id, *visible_conditions(context, PortalDossier, roles=ROLES))
-        if person_id is not None:
+        if family is not None:
             keys = ("target_person_id", "liable_person_id", "source_person_id")
+            identifiers = [str(identifier) for identifier in family]
             dossier_query = dossier_query.where(or_(PortalDossier.person_id.in_(family), *(
-                PortalDossier.data[key].as_string().in_([str(identifier) for identifier in family]) for key in keys)))
+                PortalDossier.data[key].as_string().in_(identifiers) for key in keys)))
         dossiers = session.scalars(dossier_query).all()
         result['dossiers']=[{'id':r.id,'kind':r.kind,'status':r.status,'title':r.title} for r in dossiers]
         result['events']=[{'id':e.id,'dossier_id':e.dossier_id,'action':e.action,'message':e.message,'created_at':e.created_at}

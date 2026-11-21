@@ -21,16 +21,10 @@ from app.schemas.unit import (
 )
 from app.services.r2 import audit
 from app.services.import_runs import resolve_import_building
+from app.services.spreadsheet import safe_csv_cell
 from app.services.unit_import import import_units
 
 router = APIRouter(prefix="/units", tags=["units"])
-
-
-def _spreadsheet_safe(value: str) -> str:
-    text = str(value)
-    if text.lstrip().startswith(("=", "+", "-", "@", "\t", "\r")):
-        return f"'{text}"
-    return text
 
 
 @router.get("/export")
@@ -50,10 +44,10 @@ def export_units_csv(
         writer.writerow(("unit_number", "floor", "area_m2", "status"))
         for unit in units:
             writer.writerow((
-                _spreadsheet_safe(unit.unit_number),
+                safe_csv_cell(unit.unit_number),
                 unit.floor,
                 unit.area_m2,
-                _spreadsheet_safe(unit.status),
+                safe_csv_cell(unit.status),
             ))
         audit(
             session,

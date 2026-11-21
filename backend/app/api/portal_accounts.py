@@ -16,7 +16,7 @@ from app.services.r2 import audit, utc_now
 from app.services.portal_mail import require_smtp, send_recovery
 from app.services.account_control import recovery_authority, token_digest, revoke_sessions, is_tenant_admin
 from app.services.login_throttle import (load_active_throttle, lock_login_identity,
-    lock_new_identity_admission, login_identity_key, login_throttle_has_capacity,
+    lock_new_identity_admission, recovery_identity_key, login_throttle_has_capacity,
     prune_expired_login_identities, record_login_failure)
 
 router = APIRouter(tags=["Resident account recovery"])
@@ -28,7 +28,7 @@ def request_recovery(body: RecoveryInput, request: Request):
     settings = request.app.state.settings
     with request.app.state.database.get_session() as session:
         now = session.scalar(select(func.now()))
-        identity = login_identity_key("recovery:" + body.username, settings.auth_secret())
+        identity = recovery_identity_key(body.username, settings.auth_secret())
         lock_login_identity(session, identity)
         prune_expired_login_identities(session, now, settings)
         state = load_active_throttle(session, identity, now, settings)

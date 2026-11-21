@@ -6,7 +6,7 @@ import sys
 from app.core.config import Settings
 
 
-EXPECTED_SCHEMA_REVISION = "0027"
+EXPECTED_SCHEMA_REVISION = "0028"
 
 
 def validate_runtime(settings: Settings | None = None) -> dict[str, object]:

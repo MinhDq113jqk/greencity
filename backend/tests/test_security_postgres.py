@@ -16,12 +16,15 @@ from sqlalchemy import delete, event, func, select, text, update
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import sessionmaker
 
+from app.api.assistant import consume_request_budget
 from app.core.config import Settings
 from app.core.database import Database
+from app.core.exceptions import AppError
 from app.core.policy import get_current_user_context
 from app.core.security import create_token, decode_token, hash_password
 from app.main import create_app
 from app.models.account import Account, AccountRole
+from app.models.assistant_rate_limit import AssistantRateLimit
 from app.models.auth_session import AuthSession
 from app.models.login_throttle import LoginThrottle
 from app.models.building import Building
@@ -262,7 +265,7 @@ def test_login_throttle_persists_cooldown_and_resets_after_success(case):
     assert throttled.headers["cache-control"] == "private, no-store"
     login_responses = client.get("/openapi.json").json()["paths"]["/api/v1/auth/login"]["post"]["responses"]
     assert "Retry-After" in login_responses["429"]["headers"]
-    key = login_identity_key(username, settings.auth_secret())
+    key = login_identity_key(None, username, settings.auth_secret())
     with database.get_session() as session:
         state = session.get(LoginThrottle, key)
         assert state is not None
@@ -278,13 +281,31 @@ def test_login_throttle_persists_cooldown_and_resets_after_success(case):
         "username": reset_username, "password": "incorrect",
     })
     assert failed_before_success.status_code == 401
-    reset_key = login_identity_key(reset_username, settings.auth_secret())
+    reset_key = login_identity_key(None, reset_username, settings.auth_secret())
     with database.get_session() as session:
         assert session.get(LoginThrottle, reset_key).failure_count == 1
     recovered = client.post("/api/v1/auth/login", json={"username": reset_username, "password": password})
     assert recovered.status_code == 200
     with database.get_session() as session:
         assert session.get(LoginThrottle, reset_key) is None
+    with TestClient(client.app, client=("192.0.2.20", 50001)) as other_source:
+        allowed = other_source.post("/api/v1/auth/login", json={"username": username, "password": password})
+    assert allowed.status_code == 200
+
+
+def test_assistant_budget_persists_across_database_sessions(case):
+    _, database, _, _, accounts, *_ = case
+    for _ in range(10):
+        with database.get_session() as session:
+            consume_request_budget(session, accounts[0].id)
+    with database.get_session() as session:
+        with pytest.raises(AppError) as rejected:
+            consume_request_budget(session, accounts[0].id)
+        assert rejected.value.status_code == 429
+    with database.get_session() as session:
+        consume_request_budget(session, accounts[1].id)
+        assert len(session.get(AssistantRateLimit, accounts[0].id).requests) == 10
+        assert len(session.get(AssistantRateLimit, accounts[1].id).requests) == 1
 
 
 def test_login_throttle_failures_are_atomic_across_workers(case):
@@ -317,7 +338,7 @@ def test_login_throttle_failures_are_atomic_across_workers(case):
         finally:
             worker_database.close()
 
-    key = login_identity_key(username, settings.auth_secret())
+    key = login_identity_key(None, username, settings.auth_secret())
     try:
         with ThreadPoolExecutor(max_workers=2) as executor:
             futures = [executor.submit(fail_from_worker) for _ in range(2)]
@@ -339,7 +360,12 @@ def test_login_throttle_failures_are_atomic_across_workers(case):
 
 def test_login_throttle_bounds_unknown_identity_rows(case):
     client, database, settings, password, accounts, *_ = case
-    client.app.state.settings.login_throttle_max_identities = 1
+    with database.get_session() as session:
+        cutoff = session.scalar(select(func.now())) - timedelta(days=settings.login_throttle_retention_days)
+        retained_count = session.scalar(
+            select(func.count()).select_from(LoginThrottle).where(LoginThrottle.updated_at >= cutoff)
+        )
+    client.app.state.settings.login_throttle_max_identities = retained_count + 1
     first_unknown = f"unknown_{uuid4().hex}"
     second_unknown = f"unknown_{uuid4().hex}"
 
@@ -353,7 +379,7 @@ def test_login_throttle_bounds_unknown_identity_rows(case):
     assert overflow.status_code == 429
     assert overflow.headers["retry-after"] == str(settings.login_throttle_base_backoff_seconds)
     with database.get_session() as session:
-        assert session.scalar(select(func.count()).select_from(LoginThrottle)) == 1
+        assert session.scalar(select(func.count()).select_from(LoginThrottle)) == retained_count + 1
 
     valid_existing = client.post("/api/v1/auth/login", json={
         "username": accounts[1].username, "password": password,

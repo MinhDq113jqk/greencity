@@ -1,6 +1,7 @@
 from datetime import datetime, timedelta
 import hashlib
 import hmac
+from ipaddress import IPv6Address, ip_address
 import math
 
 from sqlalchemy import delete, func, select, text
@@ -9,13 +10,31 @@ from sqlalchemy.orm import Session
 from app.core.config import Settings
 from app.models.login_throttle import LoginThrottle
 
-_IDENTITY_DOMAIN = b"greencity/login-throttle/v1"
+_LOGIN_DOMAIN = b"greencity/login-throttle/v2"
+# Recovery retains the existing stored buckets.
+_RECOVERY_DOMAIN = b"greencity/login-throttle/v1"
 _ADMISSION_LOCK_NAMESPACE = 1196573516
 
 
-def login_identity_key(username: str, secret: str) -> str:
-    derived_key = hmac.new(secret.encode("utf-8"), _IDENTITY_DOMAIN, hashlib.sha256).digest()
-    return hmac.new(derived_key, username.encode("utf-8"), hashlib.sha256).hexdigest()
+def _identity_key(domain: bytes, identity: str, secret: str) -> str:
+    derived_key = hmac.new(secret.encode("utf-8"), domain, hashlib.sha256).digest()
+    return hmac.new(derived_key, identity.encode("utf-8"), hashlib.sha256).hexdigest()
+
+
+def login_identity_key(client_ip: str | None, username: str, secret: str) -> str:
+    try:
+        address = ip_address(client_ip or "")
+    except ValueError:
+        normalized_ip = ""
+    else:
+        if isinstance(address, IPv6Address) and address.ipv4_mapped is not None:
+            address = address.ipv4_mapped
+        normalized_ip = str(address).partition("%")[0]
+    return _identity_key(_LOGIN_DOMAIN, f"{normalized_ip}\0{username}", secret)
+
+
+def recovery_identity_key(username: str, secret: str) -> str:
+    return _identity_key(_RECOVERY_DOMAIN, f"recovery:{username}", secret)
 
 
 def lock_login_identity(session: Session, identity_key: str) -> None:

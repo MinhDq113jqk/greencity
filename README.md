@@ -123,6 +123,12 @@ không dùng database chung hoặc dữ liệu vận hành thật.
 Luồng khôi phục mật khẩu cần máy chủ thư hoạt động và địa chỉ thư điện tử đã
 được xác minh trên tài khoản. Hệ thống gửi mã dùng một lần đến địa chỉ đó.
 
+Giới hạn GreenAssistant áp dụng tối đa 10 yêu cầu trong 60 giây trên mỗi tài khoản
+và dùng chung bộ đếm PostgreSQL giữa các tiến trình. Khi triển khai bằng Docker
+Compose, Caddy chuyển địa chỉ máy khách qua mạng nội bộ dành cho máy chủ ứng dụng.
+Nếu dải mạng mặc định bị trùng, đặt `GREENCITY_PROXY_SUBNET` và `GREENCITY_PROXY_IP`
+sao cho địa chỉ của Caddy nằm trong dải đã chọn.
+
 ## Kiểm thử từ môi trường sạch
 
 Các lệnh dưới đây dùng bộ dữ liệu nhập tổng hợp được lưu tại

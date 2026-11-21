@@ -2,7 +2,7 @@ from billing_review_support import finish_review
 """Automatic tests on a disposable database, without browser/provider/device traffic."""
 from datetime import UTC, date, datetime, timedelta
 from types import SimpleNamespace
-from uuid import uuid4
+from uuid import UUID, uuid4
 import os
 import secrets
 import pytest
@@ -121,11 +121,14 @@ def test_person_lookup_requires_identifier_caps_results_and_respects_unit_grants
                                 building_id=case["building"].id))
         for index in range(8):
             outside = index == 7
-            person = Person(tenant_id=case["tenant"].id, full_name=name.upper() if index % 2 else name, phone_masked="***0123",
-                            email_masked="t***@example.invalid", phone="+84 912 340 123",
+            person = Person(tenant_id=case["tenant"].id, full_name=name.upper() if index % 2 else name,
+                            phone_masked="+84 912 340 123" if index == 0 else "***0123",
+                            email_masked="tenant@example.invalid" if index == 0 else "t***@example.invalid", phone="+84 912 340 123",
                             email="tenant@example.invalid")
             session.add(person)
             session.flush()
+            if index == 0:
+                legacy_contact_id = str(person.id)
             session.add(UnitPersonRelationship(
                 tenant_id=case["tenant"].id, person_id=person.id,
                 site_id=case["other_site" if outside else "site"].id,
@@ -138,6 +141,13 @@ def test_person_lookup_requires_identifier_caps_results_and_respects_unit_grants
     assert login.status_code == 200
     headers = {"Authorization": "Bearer " + login.json()["access_token"]}
     case = {**case, "auth": {**case["auth"], "lookup_staff": headers}}
+    roster = case["client"].get("/api/v1/portal/property/persons", headers=headers)
+    assert roster.status_code == 200
+    people = {item["id"]: item for item in roster.json()["items"]}
+    assert outside_id not in people
+    legacy = people[legacy_contact_id]
+    assert "phone" not in legacy and "email" not in legacy
+    assert legacy["phone_masked"] == "***0123" and legacy["email_masked"] == "t***@example.invalid"
     path = "/property/persons/search"
     assert post(case, path, {"method": "name", "value": name}, "lookup_staff").status_code == 422
     assert post(case, path, {"method": "phone", "value": "0912340123"}).status_code == 403
@@ -205,11 +215,25 @@ def test_location_lookup_returns_only_matching_units_and_spaces(resident_request
 @isolated
 def test_person_history_keeps_invoices_with_the_recorded_payer(portal_case):
     from app.models.billing import BillingRun, FeePolicy, FeePolicyVersion
+    from app.models.resident_portal import LiabilityEpisode, PortalDossier, PortalDossierEvent
     case = portal_case
     scope = {field + "_id": case[field].id for field in ("tenant", "site", "building")}
     former = str(case["residents"]["resident"][1].id)
     current = str(case["residents"]["housemate"][1].id)
     with case["database"].get_session() as session:
+        account_id = case["residents"]["resident"][0].id
+        personal_scope = {**scope, "unit_id": case["unit"].id, "account_id": account_id}
+        dossiers = {}
+        for person_id in (former, current):
+            dossier = PortalDossier(**personal_scope, person_id=UUID(person_id), kind="LIABILITY_CHANGE",
+                                    title="Synthetic liability dossier", data={}, valid_from=date(2026, 1, 1))
+            session.add(dossier)
+            session.flush()
+            dossiers[person_id] = str(dossier.id)
+            session.add(LiabilityEpisode(**personal_scope, person_id=UUID(person_id), dossier_id=dossier.id,
+                                         valid_from=date(2026, 1, 1)))
+            session.add(PortalDossierEvent(dossier_id=dossier.id, actor_id=account_id, action="SUBMIT",
+                                           message="Synthetic recorded event", snapshot={}))
         account = BillingAccount(**scope, unit_id=case["unit"].id, account_number="TEST-LOOKUP",
                                  opened_on=date(2026, 1, 1))
         policy = FeePolicy(**scope, code="TEST-LOOKUP", name="Synthetic fees")
@@ -244,8 +268,12 @@ def test_person_history_keeps_invoices_with_the_recorded_payer(portal_case):
     assert case["client"].get(path, params={"person_id": former}, headers=case["auth"]["resident"]).status_code == 403
     personal = case["client"].get(path, headers=case["auth"]["resident"])
     assert personal.status_code == 200
-    assert {row["person_id"] for row in personal.json()["relationships"]} == {former}
-    assert "invoices" not in personal.json()
+    history = personal.json()
+    assert {row["person_id"] for row in history["relationships"]} == {former}
+    assert {row["person_id"] for row in history["liabilities"]} == {former}
+    assert {row["id"] for row in history["dossiers"]} == {dossiers[former]}
+    assert {row["dossier_id"] for row in history["events"]} == {dossiers[former]}
+    assert "invoices" not in history
 
 
 @isolated
