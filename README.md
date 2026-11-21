@@ -120,10 +120,9 @@ try {
 Dữ liệu demo bị tắt mặc định; chỉ seed vào database development/test tách biệt,
 không dùng database chung hoặc dữ liệu vận hành thật.
 
-## Kiểm chứng candidate từ môi trường sạch
+## Kiểm thử từ môi trường sạch
 
-Các lệnh dưới đây là đường kiểm chứng khuyến nghị trước khi nộp. Chúng không dùng
-raw `excel-data`; gói import dùng fixture tổng hợp được commit tại
+Các lệnh dưới đây dùng bộ dữ liệu nhập tổng hợp được lưu tại
 `backend/tests/fixtures/submission_data/synthetic/`.
 
 ### 7. Backend/PostgreSQL regression trên database disposable
@@ -198,8 +197,8 @@ try {
 
 PASS cuối phải có `REAL_BACKEND_BROWSER_REHEARSAL: PASS`. Runner preflight và
 import synthetic pack, thực hiện GF-01/GF-02 trên browser/backend thật, restart
-backend rồi verify dữ liệu import/readback GF-03..08. Evidence local nằm dưới
-`.local/` và không thuộc gói nộp.
+backend rồi verify dữ liệu import/readback GF-03..08. Kết quả kiểm thử được lưu
+cục bộ trong `.local/`.
 
 ### 10. Cách reset an toàn
 
@@ -208,18 +207,3 @@ sạch, hãy bỏ cluster/database disposable của lần trước và chạy l�
 7 hoặc 9; mỗi lần runner tạo một cluster mới. Với database development tự quản
 lý, tạo database trống mới rồi chạy `scripts.migrate upgrade head` thay vì xóa
 bảng bằng SQL tay.
-
-## Walkthrough demo theo vai trò
-
-Trước buổi bảo vệ, dùng
-[DEMO_WALKTHROUGH.md](documents/greencity-project/DEMO_WALKTHROUGH.md) để đi lần
-lượt GF-01..08. Tài liệu chỉ mô tả vai trò, thao tác và kết quả mong đợi; không
-chứa mật khẩu hay credential demo. Credential được provision riêng ngoài Git.
-
-## Tài liệu hoàn tất bài nộp
-
-- [Kế hoạch hoàn tất code](documents/greencity-project/FINAL_CODE_SUBMISSION_PLAN.md).
-- [20 task hoàn tất code](documents/greencity-project/FINAL_CODE_SUBMISSION_20_TASKS.md).
-- [Checklist kiểm thử cuối](documents/greencity-project/FINAL_SUBMISSION_CHECKLIST.md).
-- [Walkthrough demo theo vai trò](documents/greencity-project/DEMO_WALKTHROUGH.md).
-- [Tài liệu dự án](documents/greencity-project/).
