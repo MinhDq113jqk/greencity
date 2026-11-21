@@ -1,3 +1,5 @@
+import { messageLocale } from '../preferences/messages.js';
+
 export const SERVICE_REQUEST_STATUSES = [
   { value: 'all', label: 'Tất cả' },
   { value: 'NEW', label: 'Mới tiếp nhận' },
@@ -25,7 +27,7 @@ const ACTIVE_STATUSES = new Set(['NEW', 'TRIAGED', 'IN_PROGRESS', 'WAITING_INFO'
 export function formatRequestDate(value) {
   const date = new Date(value);
   if (Number.isNaN(date.getTime())) return 'Không xác định';
-  return new Intl.DateTimeFormat('vi-VN', {
+  return new Intl.DateTimeFormat(messageLocale(), {
     dateStyle: 'short', timeStyle: 'short', timeZone: 'Asia/Ho_Chi_Minh',
   }).format(date);
 }
@@ -44,6 +46,7 @@ export function mapServiceRequest(item, now = new Date()) {
     location: `${building} · ${unit}`,
     building,
     unit,
+    unitNumber: item.unit_number,
     apiStatus: item.status,
     status,
     statusColor,

@@ -5,7 +5,7 @@ from uuid import UUID
 
 from fastapi import APIRouter, Depends, Header, Query, Request
 from fastapi.responses import Response
-from sqlalchemy import select
+from sqlalchemy import func, select
 from sqlalchemy.orm import selectinload, with_loader_criteria
 
 from app.core.database import Database
@@ -88,6 +88,31 @@ def import_unit_batch(
         if not execution.replayed:
             session.commit()
         return execution.response
+
+
+@router.get("/search")
+def search_units(request: Request, response: Response,
+                 code: str = Query(min_length=1, max_length=50), building_id: UUID | None = None,
+                 building_code: str | None = Query(default=None, max_length=50),
+                 current_user: UserContext = Depends(get_current_user_context)):
+    statement = current_user.units_query().with_only_columns(
+        Unit.id, Unit.unit_number, Unit.floor, Unit.building_id, Unit.status, Unit.area_m2,
+        Building.code.label("building_code"), Building.name.label("building_name"),
+    ).where(func.lower(Unit.unit_number) == code.strip().lower())
+    if building_id is not None:
+        statement = statement.where(Unit.building_id == building_id)
+    if building_code:
+        statement = statement.where(func.lower(Building.code) == building_code.strip().lower())
+    response.headers["Cache-Control"] = "private, no-store"
+    with request.app.state.database.get_session() as session:
+        rows = session.execute(statement.order_by(Building.code, Unit.id).limit(6)).mappings().all()
+        items = []
+        for row in rows[:5]:
+            item = dict(row)
+            if not current_user.unit_projection(row.building_id)[1]:
+                item.update(status=None, area_m2=None)
+            items.append(item)
+        return {"items": items, "has_more": len(rows) > 5}
 
 
 @router.get("/{unit_id}/360", response_model=Unit360Response)

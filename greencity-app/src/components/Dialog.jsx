@@ -1,3 +1,5 @@
+import { message as copyText } from "../preferences/messages.js";
+import { LanguageSelect } from '../preferences/Preferences.jsx';
 import React, { useEffect, useId, useRef } from 'react';
 import { X } from 'lucide-react';
 
@@ -30,8 +32,9 @@ export function Dialog({ open, onClose, title, children, busy = false, wide = fa
       className={`app-dialog ${wide ? 'app-dialog-wide' : ''}`}
       onCancel={event => { event.preventDefault(); if (!busy) onClose(); }}>
       <div className="dialog-heading">
-        <h2 id={titleId}>{title}</h2>
-        <button type="button" className="icon-button" aria-label="Đóng hộp thoại" disabled={busy} onClick={onClose} autoFocus>
+        <h2 id={titleId}>{copyText(title)}</h2>
+        <div className="dialog-language"><LanguageSelect /></div>
+        <button type="button" className="icon-button" aria-label={copyText("Đóng hộp thoại")} disabled={busy} onClick={onClose} autoFocus>
           <X size={19} aria-hidden="true" />
         </button>
       </div>

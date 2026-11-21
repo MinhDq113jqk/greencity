@@ -3,6 +3,7 @@ documents/*
 !documents/
 !documents/greencity-project/
 !documents/greencity-project/**
+documents/greencity-project/~$*
 
 # Microsoft Office temporary files
 ~$*
@@ -58,6 +59,10 @@ documents/greencity-project/DATA_SOURCE_MANIFEST.json
 # Outputs derived from restricted raw data stay local, including failed staging.
 **/local_validation_pack/
 **/local_validation_manifest.json
+
+# Ignore temporary office lock files everywhere
+**/~$*
+
 **/approved_pack/
 **/approved_manifest.json
 **/.approved_pack_tmp_*/

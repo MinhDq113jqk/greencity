@@ -1,3 +1,5 @@
+import { notificationCopy } from '../preferences/serverCopy.js';
+import { messageLocale, codeLabel, message as copyText, phrase } from "../preferences/messages.js";
 import React, { useCallback, useEffect, useId, useMemo, useRef, useState } from 'react';
 import { NotificationAcknowledgement } from './NotificationAcknowledgement';
 import {
@@ -24,7 +26,7 @@ const formatTime = value => {
   const date = new Date(value);
   return Number.isNaN(date.valueOf())
     ? '—'
-    : new Intl.DateTimeFormat('vi-VN', { dateStyle: 'short', timeStyle: 'short' }).format(date);
+    : new Intl.DateTimeFormat(messageLocale(), { dateStyle: 'short', timeStyle: 'short' }).format(date);
 };
 
 const errorCopy = error => {
@@ -43,45 +45,45 @@ const errorCopy = error => {
 function DeliveryBadge({ status }) {
   if (status === 'PENDING') {
     return (
-      <span className="status-badge status-amber" title="Đang xếp hàng chờ worker gửi">
+      <span className="status-badge status-amber" title={copyText("Đang xếp hàng chờ worker gửi")}>
         <Clock size={12} aria-hidden="true" />
-        <span>Chờ gửi</span>
+        <span>{copyText("Chờ gửi")}</span>
       </span>
     );
   }
   if (status === 'PROCESSING') {
     return (
-      <span className="status-badge status-blue" title="Đang trong tiến trình giao nhận">
+      <span className="status-badge status-blue" title={copyText("Đang trong tiến trình giao nhận")}>
         <LoaderCircle size={12} className="request-spinner" aria-hidden="true" />
-        <span>Đang gửi</span>
+        <span>{copyText("Đang gửi")}</span>
       </span>
     );
   }
   if (status === 'PUBLISHED') {
     return (
-      <span className="status-badge status-emerald" title="Đã gửi thành công qua kênh">
+      <span className="status-badge status-emerald" title={copyText("Đã gửi thành công qua kênh")}>
         <CheckCircle2 size={12} aria-hidden="true" />
-        <span>Đã gửi</span>
+        <span>{copyText("Đã gửi")}</span>
       </span>
     );
   }
   if (status === 'RETRY_SCHEDULED') {
     return (
-      <span className="status-badge status-amber" title="Lỗi gửi; đang lên lịch thử lại theo exponential backoff">
+      <span className="status-badge status-amber" title={copyText("Lỗi gửi; đang lên lịch thử lại theo exponential backoff")}>
         <RotateCcw size={12} aria-hidden="true" />
-        <span>Chờ gửi lại</span>
+        <span>{copyText("Chờ gửi lại")}</span>
       </span>
     );
   }
   if (status === 'DEAD_LETTER') {
     return (
-      <span className="status-badge status-rose" title="Quá số lần retry tối đa; đã chuyển vào dead-letter">
+      <span className="status-badge status-rose" title={copyText("Quá số lần retry tối đa; đã chuyển vào dead-letter")}>
         <AlertTriangle size={12} aria-hidden="true" />
-        <span>Thất bại</span>
+        <span>{copyText("Thất bại")}</span>
       </span>
     );
   }
-  return <span className="status-badge status-blue">{status || 'Không rõ'}</span>;
+  return <span className="status-badge status-blue">{status || copyText("Không rõ")}</span>;
 }
 
 const EMPTY_NOTIFICATIONS = [];
@@ -324,10 +326,8 @@ export function NotificationsDesktopView({
         <div className="notification-offline-banner" role="alert" aria-live="assertive">
           <WifiOff size={18} aria-hidden="true" />
           <div>
-            <strong>Mất kết nối tới máy chủ (Ngoại tuyến)</strong>
-            <p>
-              Hệ thống không thể gửi yêu cầu mới. Thao tác thử lại được bảo vệ bằng Idempotency-Key để chống trùng lặp bản ghi khi kết nối trở lại.
-            </p>
+            <strong>{copyText("Mất kết nối tới máy chủ (Ngoại tuyến)")}</strong>
+            <p>{copyText("Hệ thống không thể gửi yêu cầu mới. Thao tác thử lại được bảo vệ bằng Idempotency-Key để chống trùng lặp bản ghi khi kết nối trở lại. ")}</p>
           </div>
           <button
             type="button"
@@ -335,20 +335,17 @@ export function NotificationsDesktopView({
             onClick={() => loadData()}
             disabled={loading}
           >
-            <RefreshCw size={14} aria-hidden="true" />
-            Kiểm tra kết nối
-          </button>
+            <RefreshCw size={14} aria-hidden="true" />{copyText("Kiểm tra kết nối ")}</button>
         </div>
       )}
 
       <div className="page-heading">
         <div>
-          <p className="eyebrow">Hộp thư & Điều hành thông báo</p>
-          <h1>Thông báo</h1>
+          <p className="eyebrow">{copyText("Hộp thư & Điều hành thông báo")}</p>
+          <h1>{copyText("Thông báo")}</h1>
           <p role="status">
-            {unreadCount} thông báo chưa đọc · Trạng thái giao nhận được đồng bộ trực tiếp từ backend R5.
-          </p>
-          {asOf && <p className="helper-text" role="note">Danh sách giới hạn bản ghi tạo trước {new Intl.DateTimeFormat('vi-VN', { dateStyle: 'short', timeStyle: 'short', timeZone: 'Asia/Ho_Chi_Minh' }).format(new Date(asOf))}; trạng thái đọc/giao nhận là trạng thái hiện tại.</p>}
+            {phrase("{0} thông báo chưa đọc", unreadCount)}</p>
+          {asOf && <p className="helper-text" role="note">{copyText("Danh sách giới hạn bản ghi tạo trước ")}{new Intl.DateTimeFormat(messageLocale(), { dateStyle: 'short', timeStyle: 'short', timeZone: 'Asia/Ho_Chi_Minh' }).format(new Date(asOf))}{copyText("; trạng thái đọc/giao nhận là trạng thái hiện tại.")}</p>}
         </div>
         <div className="page-actions">
           <button
@@ -356,11 +353,9 @@ export function NotificationsDesktopView({
             className="button-secondary"
             onClick={() => loadData()}
             disabled={loading}
-            title="Tải lại dữ liệu thông báo từ máy chủ"
+            title={copyText("Tải lại dữ liệu thông báo từ máy chủ")}
           >
-            <RefreshCw size={16} className={loading ? 'request-spinner' : ''} aria-hidden="true" />
-            Làm mới
-          </button>
+            <RefreshCw size={16} className={loading ? 'request-spinner' : ''} aria-hidden="true" />{copyText("Làm mới")}</button>
           {activeTab === 'inbox' && (
             <button
               type="button"
@@ -369,7 +364,7 @@ export function NotificationsDesktopView({
               disabled={unreadCount === 0 || busy.markAll || loading}
             >
               <CheckCheck size={18} aria-hidden="true" />
-              {busy.markAll ? 'Đang cập nhật…' : 'Đánh dấu tất cả đã đọc'}
+              {busy.markAll ? copyText("Đang cập nhật…") : copyText("Đánh dấu tất cả đã đọc")}
             </button>
           )}
         </div>
@@ -380,24 +375,22 @@ export function NotificationsDesktopView({
           <AlertCircle size={20} aria-hidden="true" />
           <div className="error-summary-content">
             <strong>{actionError.title}</strong>
-            <p>{actionError.message}</p>
+            <p>{copyText(actionError.message)}</p>
             {actionError.correlationId && (
-              <span className="helper-text">Mã đối chiếu: {actionError.correlationId}</span>
+              <span className="helper-text">{phrase("Mã đối chiếu: {0}", actionError.correlationId)}</span>
             )}
           </div>
           <button
             type="button"
             className="button-text"
             onClick={() => setActionError(null)}
-            aria-label="Đóng thông báo lỗi"
-          >
-            Đóng
-          </button>
+            aria-label={copyText("Đóng thông báo lỗi")}
+          >{copyText("Đóng ")}</button>
         </div>
       )}
 
       {canManageOutbox && (
-        <div className="notification-tabs-bar" role="tablist" aria-label="Phân hệ thông báo">
+        <div className="notification-tabs-bar" role="tablist" aria-label={copyText("Phân hệ thông báo")}>
           <button
             type="button"
             role="tab"
@@ -408,7 +401,7 @@ export function NotificationsDesktopView({
             onClick={() => setActiveTab('inbox')}
           >
             <Inbox size={16} aria-hidden="true" />
-            <span>Hộp thư của tôi</span>
+            <span>{copyText("Hộp thư của tôi")}</span>
             {unreadCount > 0 && <span className="tab-badge">{unreadCount}</span>}
           </button>
           <button
@@ -421,9 +414,9 @@ export function NotificationsDesktopView({
             onClick={() => setActiveTab('outbox')}
           >
             <Send size={16} aria-hidden="true" />
-            <span>Hàng đợi Outbox & Kênh gửi</span>
+            <span>{copyText("Hàng đợi Outbox & Kênh gửi")}</span>
             {failedOutboxCount > 0 && (
-              <span className="tab-badge tab-badge-rose">{failedOutboxCount} lỗi</span>
+              <span className="tab-badge tab-badge-rose">{phrase("{0} lỗi", failedOutboxCount)}</span>
             )}
           </button>
         </div>
@@ -432,7 +425,7 @@ export function NotificationsDesktopView({
       {loading && (
         <div className="surface request-state request-loading" role="status" aria-busy="true">
           <LoaderCircle className="request-spinner" size={24} aria-hidden="true" />
-          <span>Đang tải dữ liệu thông báo từ máy chủ…</span>
+          <span>{copyText("Đang tải dữ liệu thông báo từ máy chủ…")}</span>
         </div>
       )}
 
@@ -440,21 +433,19 @@ export function NotificationsDesktopView({
         <div className="surface request-state request-error" role="alert">
           <AlertCircle size={24} aria-hidden="true" />
           <div>
-            <strong>Không thể tải thông báo</strong>
+            <strong>{copyText("Không thể tải thông báo")}</strong>
             <p>{errorCopy(error)}</p>
             {error?.correlationId && (
-              <span className="helper-text">Mã đối chiếu: {error.correlationId}</span>
+              <span className="helper-text">{phrase("Mã đối chiếu: {0}", error.correlationId)}</span>
             )}
           </div>
           <button type="button" className="button-secondary" onClick={() => loadData()}>
-            <RefreshCw size={16} aria-hidden="true" />
-            Thử lại
-          </button>
+            <RefreshCw size={16} aria-hidden="true" />{copyText("Thử lại ")}</button>
         </div>
       )}
 
       {!loading && !error && activeTab === 'inbox' && (
-        <section id={inboxPanelId} className="surface" role="tabpanel" aria-labelledby="notification-inbox-tab" aria-label="Danh sách thông báo">
+        <section id={inboxPanelId} className="surface" role="tabpanel" aria-labelledby="notification-inbox-tab" aria-label={copyText("Danh sách thông báo")}>
           <div className="status-filters">
             <div className="filter-group">
               <button
@@ -462,56 +453,45 @@ export function NotificationsDesktopView({
                 aria-pressed={!unreadOnly}
                 className={!unreadOnly ? 'is-selected' : ''}
                 onClick={() => setUnreadOnly(false)}
-              >
-                Tất cả <span>{notifications.length}</span>
+              >{copyText("Tất cả ")}<span>{notifications.length}</span>
               </button>
               <button
                 type="button"
                 aria-pressed={unreadOnly}
                 className={unreadOnly ? 'is-selected' : ''}
                 onClick={() => setUnreadOnly(true)}
-              >
-                Chưa đọc <span>{unreadCount}</span>
+              >{copyText("Chưa đọc ")}<span>{unreadCount}</span>
               </button>
             </div>
             <div className="filter-group delivery-status-filter">
-              <span className="filter-label">Kênh gửi:</span>
+              <span className="filter-label">{copyText("Kênh gửi:")}</span>
               <button
                 type="button"
                 className={`filter-chip ${deliveryFilter === 'all' ? 'is-active' : ''}`}
                 onClick={() => setDeliveryFilter('all')}
-              >
-                Tất cả
-              </button>
+              >{copyText("Tất cả ")}</button>
               <button
                 type="button"
                 className={`filter-chip ${deliveryFilter === 'queued' ? 'is-active' : ''}`}
                 onClick={() => setDeliveryFilter('queued')}
-              >
-                Chờ gửi
-              </button>
+              >{copyText("Chờ gửi ")}</button>
               <button
                 type="button"
                 className={`filter-chip ${deliveryFilter === 'sent' ? 'is-active' : ''}`}
                 onClick={() => setDeliveryFilter('sent')}
-              >
-                Đã gửi
-              </button>
+              >{copyText("Đã gửi ")}</button>
               <button
                 type="button"
                 className={`filter-chip ${deliveryFilter === 'failed' ? 'is-active' : ''}`}
                 onClick={() => setDeliveryFilter('failed')}
-              >
-                Lỗi kênh
-              </button>
+              >{copyText("Lỗi kênh ")}</button>
             </div>
           </div>
 
           <div className="notification-list">
             {visibleNotifications.map(item => {
               const isUnread = item.read_at === null || item.unread;
-              const title = item.template_snapshot?.title || item.template_code || item.title || 'Thông báo hệ thống';
-              const detail = item.template_snapshot?.body || item.template_snapshot?.detail || item.template_snapshot?.message || item.detail || 'Chi tiết thông báo từ hệ thống.';
+              const { title, body: detail } = notificationCopy(item, copyText("Chi tiết thông báo từ hệ thống."));
               const taskId = item.template_snapshot?.task_id || item.taskId;
               const isBusy = busy[`read:${item.id}`];
 
@@ -536,7 +516,7 @@ export function NotificationsDesktopView({
                     {item.last_error && (
                       <div className="notification-error-box">
                         <AlertTriangle size={14} aria-hidden="true" />
-                        <span>Lỗi giao nhận: {item.last_error}</span>
+                        <span>{phrase("Lỗi giao nhận: {0}", item.last_error)}</span>
                       </div>
                     )}
                     <div className="notification-controls">
@@ -546,9 +526,7 @@ export function NotificationsDesktopView({
                           className="button-text"
                           onClick={() => onOpen(item)}
                         >
-                          <ExternalLink size={14} aria-hidden="true" />
-                          Mở hồ sơ liên quan
-                        </button>
+                          <ExternalLink size={14} aria-hidden="true" />{copyText("Mở hồ sơ liên quan ")}</button>
                       )}
                       {isUnread ? (
                         <button
@@ -558,10 +536,10 @@ export function NotificationsDesktopView({
                           disabled={isBusy}
                         >
                           <Check size={15} aria-hidden="true" />
-                          {isBusy ? 'Đang cập nhật…' : 'Đánh dấu đã đọc'}
+                          {isBusy ? copyText("Đang cập nhật…") : copyText("Đánh dấu đã đọc")}
                         </button>
                       ) : (
-                        <span className="helper-text">Đã đọc ({formatTime(item.read_at)})</span>
+                        <span className="helper-text">{copyText("Đã đọc (")}{formatTime(item.read_at)})</span>
                       )}
                     </div>
                   </div>
@@ -574,29 +552,25 @@ export function NotificationsDesktopView({
                 {unreadOnly ? (
                   <>
                     <CheckCheck size={36} aria-hidden="true" />
-                    <h2>Bạn đã đọc hết thông báo</h2>
-                    <p>Không có thông báo chưa đọc nào trong hộp thư phiên hiện tại.</p>
+                    <h2>{copyText("Bạn đã đọc hết thông báo")}</h2>
+                    <p>{copyText("Không có thông báo chưa đọc nào trong hộp thư phiên hiện tại.")}</p>
                     <button
                       type="button"
                       className="button-secondary"
                       onClick={() => setUnreadOnly(false)}
-                    >
-                      Xem tất cả thông báo
-                    </button>
+                    >{copyText("Xem tất cả thông báo ")}</button>
                   </>
                 ) : (
                   <>
                     <Inbox size={36} aria-hidden="true" />
-                    <h2>Hộp thư trống</h2>
-                    <p>Chưa có thông báo nào được ghi nhận cho tài khoản trong site này.</p>
+                    <h2>{copyText("Hộp thư trống")}</h2>
+                    <p>{copyText("Chưa có thông báo nào được ghi nhận cho tài khoản trong site này.")}</p>
                     <button
                       type="button"
                       className="button-secondary"
                       onClick={() => loadData()}
                     >
-                      <RefreshCw size={16} aria-hidden="true" />
-                      Tải lại
-                    </button>
+                      <RefreshCw size={16} aria-hidden="true" />{copyText("Tải lại ")}</button>
                   </>
                 )}
               </div>
@@ -606,43 +580,32 @@ export function NotificationsDesktopView({
       )}
 
       {!loading && !error && activeTab === 'outbox' && canManageOutbox && (
-        <section id={outboxPanelId} className="surface outbox-panel" role="tabpanel" aria-labelledby="notification-outbox-tab" aria-label="Hàng đợi Outbox & Kênh gửi">
+        <section id={outboxPanelId} className="surface outbox-panel" role="tabpanel" aria-labelledby="notification-outbox-tab" aria-label={copyText("Hàng đợi Outbox & Kênh gửi")}>
           <header className="outbox-header">
             <div>
-              <h2>Hàng đợi Outbox & Kênh gửi</h2>
-              <p>
-                Transactional Outbox theo AC-22. Lỗi giao nhận kênh ngoài không làm rollback giao dịch gốc; thử lại thủ công giữ nguyên Idempotency-Key (AC-36).
-              </p>
+              <h2>{copyText("Hàng đợi Outbox & Kênh gửi")}</h2>
             </div>
             <div className="filter-group">
               <button
                 type="button"
                 className={`filter-chip ${outboxStatusFilter === 'all' ? 'is-active' : ''}`}
                 onClick={() => setOutboxStatusFilter('all')}
-              >
-                Tất cả ({outboxEvents.length})
-              </button>
+              >{phrase("Tất cả ({0}) ", outboxEvents.length)}</button>
               <button
                 type="button"
                 className={`filter-chip ${outboxStatusFilter === 'queued' ? 'is-active' : ''}`}
                 onClick={() => setOutboxStatusFilter('queued')}
-              >
-                Chờ gửi
-              </button>
+              >{copyText("Chờ gửi ")}</button>
               <button
                 type="button"
                 className={`filter-chip ${outboxStatusFilter === 'sent' ? 'is-active' : ''}`}
                 onClick={() => setOutboxStatusFilter('sent')}
-              >
-                Đã gửi
-              </button>
+              >{copyText("Đã gửi ")}</button>
               <button
                 type="button"
                 className={`filter-chip ${outboxStatusFilter === 'failed' ? 'is-active' : ''}`}
                 onClick={() => setOutboxStatusFilter('failed')}
-              >
-                Thất bại / Dead-letter ({failedOutboxCount})
-              </button>
+              >{phrase("Thất bại / Dead-letter ({0}) ", failedOutboxCount)}</button>
             </div>
           </header>
 
@@ -650,26 +613,24 @@ export function NotificationsDesktopView({
             <div className="surface request-state request-error" role="alert" tabIndex={-1}>
               <AlertCircle size={24} aria-hidden="true" />
               <div>
-                <strong>Không thể tải hàng đợi outbox</strong>
+                <strong>{copyText("Không thể tải hàng đợi outbox")}</strong>
                 <p>{errorCopy(outboxError)}</p>
-                {outboxError?.correlationId && <span className="helper-text">Mã đối chiếu: {outboxError.correlationId}</span>}
+                {outboxError?.correlationId && <span className="helper-text">{phrase("Mã đối chiếu: {0}", outboxError.correlationId)}</span>}
               </div>
               <button type="button" className="button-secondary" onClick={() => loadData()}>
-                <RefreshCw size={16} aria-hidden="true" />
-                Thử lại
-              </button>
+                <RefreshCw size={16} aria-hidden="true" />{copyText("Thử lại ")}</button>
             </div>
           ) : (
           <div className="billing-table-wrap">
             <table>
               <thead>
                 <tr>
-                  <th>Sự kiện / Tài nguyên</th>
-                  <th>Trạng thái</th>
-                  <th>Lần thử</th>
-                  <th>Thời gian thử kế tiếp</th>
-                  <th>Lỗi gần nhất</th>
-                  <th>Thao tác</th>
+                  <th>{copyText("Sự kiện / Tài nguyên")}</th>
+                  <th>{copyText("Trạng thái")}</th>
+                  <th>{copyText("Lần thử")}</th>
+                  <th>{copyText("Thời gian thử kế tiếp")}</th>
+                  <th>{copyText("Lỗi gần nhất")}</th>
+                  <th>{copyText("Thao tác")}</th>
                 </tr>
               </thead>
               <tbody>
@@ -680,12 +641,11 @@ export function NotificationsDesktopView({
                   return (
                     <tr key={event.id}>
                       <td>
-                        <strong>{event.event_type}</strong>
+                        <strong>{codeLabel(event.event_type)}</strong>
                         <div className="billing-line">
                           {event.resource_type} · ID: {event.resource_id?.slice?.(0, 8)}…
                         </div>
-                        <div className="helper-text" title={`Correlation ID: ${event.correlation_id}`}>
-                          Corr: {event.correlation_id?.slice?.(0, 8)}…
+                        <div className="helper-text" title={`Correlation ID: ${event.correlation_id}`}>{copyText("Corr: ")}{event.correlation_id?.slice?.(0, 8)}…
                         </div>
                       </td>
                       <td>
@@ -714,18 +674,18 @@ export function NotificationsDesktopView({
                             className="button-secondary"
                             disabled={isRetrying}
                             onClick={() => handleRetryOutboxEvent(event)}
-                            title="Thử lại giao nhận outbox với Idempotency-Key"
+                            title={copyText("Thử lại giao nhận outbox với Idempotency-Key")}
                           >
                             <RotateCcw
                               size={14}
                               className={isRetrying ? 'request-spinner' : ''}
                               aria-hidden="true"
                             />
-                            {isRetrying ? 'Đang thử lại…' : 'Thử lại gửi'}
+                            {isRetrying ? copyText("Đang thử lại…") : copyText("Thử lại gửi")}
                           </button>
                         ) : (
                           <span className="helper-text">
-                            {event.delivery_status === 'PUBLISHED' ? 'Đã hoàn tất' : 'Đang xử lý'}
+                            {event.delivery_status === 'PUBLISHED' ? copyText("Đã hoàn tất") : copyText("Đang xử lý")}
                           </span>
                         )}
                       </td>
@@ -738,8 +698,8 @@ export function NotificationsDesktopView({
             {visibleOutboxEvents.length === 0 && (
               <div className="empty-state">
                 <Send size={36} aria-hidden="true" />
-                <h2>Không có sự kiện outbox</h2>
-                <p>Không tìm thấy sự kiện nào trong hàng đợi outbox phù hợp với bộ lọc hiện tại.</p>
+                <h2>{copyText("Không có sự kiện outbox")}</h2>
+                <p>{copyText("Không tìm thấy sự kiện nào trong hàng đợi outbox phù hợp với bộ lọc hiện tại.")}</p>
               </div>
             )}
           </div>

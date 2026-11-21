@@ -17,6 +17,7 @@ from app.models.resident_portal import (PortalDossier, PortalDossierEvent, Resid
     ServiceEnrollment, PortalRequestMessage, ResidentDocument, PortalContent, PortalPaymentIntent)
 from app.schemas.resident_portal import DossierCreate, PortalAction, ResourceInput, DepositAction
 from app.services.r2 import audit, require_version, utc_now
+from app.services.person_contacts import EMAIL_PATTERN, PHONE_PATTERN, contact_details, contact_updates, masked_contact_snapshot
 from app.services.resident_portal import (FINANCE, MANAGERS, PORTAL_STAFF, command, deposit_movement,
     resident, scope_values, scoped, staff_conditions, unit_for, validate_resource_policy, view,
     visible_conditions, require_transition)
@@ -121,7 +122,8 @@ def profile(request: Request, unit_id: UUID | None = None,
                 liability = {"person_id": episode.person_id, "is_self": episode.person_id in family,
                              "valid_from": episode.valid_from, "valid_to": episode.valid_to}
         return {"person": {"id": person.id, "full_name": person.full_name,
-            "phone_masked": person.phone_masked, "email_masked": person.email_masked},
+            "phone_masked": person.phone_masked, "email_masked": person.email_masked,
+            **contact_details(person)},
             "units": units, "selected_unit_id": selected, "relationships": facts,
             "relationship_history": history, "presence": presence, "liability": liability}
 
@@ -174,11 +176,10 @@ def _validate_dossier_data(kind, data):
         limits = {"full_name": 200, "phone": 30, "email": 254, "phone_masked": 50, "email_masked": 100}
         if any(len(v) > limits[k] for k, v in data.items()):
             raise AppError("ERR-DOSSIER-DATA", "Thông tin vượt độ dài cho phép.", 422)
-        import re
-        if "phone" in data and not re.fullmatch(r"\+?[0-9 ()-]{8,30}", data["phone"]):
+        if "phone" in data and not PHONE_PATTERN.fullmatch(data["phone"]):
             raise AppError("ERR-DOSSIER-DATA", "Số điện thoại không hợp lệ.", 422)
-        if "email" in data and not re.fullmatch(r"[^\s@<>]+@[^\s@<>]+\.[^\s@<>]+", data["email"]):
-            raise AppError("ERR-DOSSIER-DATA", "Email không hợp lệ.", 422)
+        if "email" in data and not EMAIL_PATTERN.fullmatch(data["email"]):
+            raise AppError("ERR-DOSSIER-DATA", "Địa chỉ thư điện tử không hợp lệ.", 422)
     if kind == "DELEGATION":
         permissions = data.get("permissions")
         if (not isinstance(permissions, list) or not permissions
@@ -281,20 +282,15 @@ def _apply_dossier(session, context, row):
             raise AppError("ERR-DOSSIER-ELIGIBILITY", "Người đề nghị không còn quyền chủ sở hữu tại ngày hiệu lực.", 409)
     if row.kind == "PROFILE_CHANGE":
         person = _subject_person(session, context, row.person_id)
-        before = {field: getattr(person, field) for field in ('full_name','phone_masked','email_masked')}
-        for field, value in data.items():
-            if field == "phone":
-                person.phone_masked = "***" + value[-4:]
-            elif field == "email":
-                local, domain = value.split("@", 1)
-                person.email_masked = local[:1] + "***@" + domain[-90:]
-            else:
-                setattr(person, field, value)
+        before = masked_contact_snapshot(person)
+        for field, value in contact_updates(data).items():
+            setattr(person, field, value)
         if "full_name" in data:
+            person.full_name = data["full_name"]
             session.execute(update(Account).where(Account.person_id == person.id,
                 Account.tenant_id == row.tenant_id).values(full_name=data["full_name"]))
         session.add(PortalDossierEvent(dossier_id=row.id, actor_id=context.account_id, action='PROFILE_APPLIED',
-            message='Lưu lịch sử thông tin người.', snapshot={'before':before,'after':{field:getattr(person,field) for field in before}}))
+            message='Lưu lịch sử thông tin người.', snapshot={'before':before,'after':masked_contact_snapshot(person)}))
     elif row.kind in PROPERTY_KINDS:
         apply_property(session, context, row, unit)
     elif row.kind in {"MOVE_IN", "TRANSFER"}:

@@ -1,3 +1,4 @@
+import { messageLocale, codeLabel, message as copyText, phrase } from "../preferences/messages.js";
 import { SourceLinks } from './SadCompletionPanels';
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { AlertCircle, CheckCircle2, ClipboardCheck, RefreshCw, Upload } from 'lucide-react';
@@ -112,46 +113,46 @@ export function WorkOrderWorkspace({ account, client, selectedTask }) {
   }), 'Đã đóng yêu cầu.');
 
   return <div className="workflow-workspace">
-    {loading && <div className="workflow-state" role="status"><RefreshCw size={17} className="workflow-spin" />Đang tải hồ sơ và Work Order từ máy chủ…</div>}
-    {error && <div className="workflow-error" role="alert"><AlertCircle size={18} /><div><strong>Không hoàn tất được thao tác.</strong><p>{textError(error)}</p>{error.correlationId && <small>Mã đối chiếu: {error.correlationId}</small>}</div><button className="button-text" onClick={() => load()}>Tải lại</button></div>}
+    {loading && <div className="workflow-state" role="status"><RefreshCw size={17} className="workflow-spin" />{copyText("Đang tải hồ sơ và Work Order từ máy chủ…")}</div>}
+    {error && <div className="workflow-error" role="alert"><AlertCircle size={18} /><div><strong>{copyText("Không hoàn tất được thao tác.")}</strong><p>{textError(error)}</p>{error.correlationId && <small>{phrase("Mã đối chiếu: {0}", error.correlationId)}</small>}</div><button className="button-text" onClick={() => load()}>{copyText("Tải lại")}</button></div>}
     {!loading && request && <>
       <section className="workflow-request-summary">
-        <div className="workflow-summary-heading"><div><span className={`workflow-status workflow-status-${request.status.toLowerCase()}`}>{STATUS_LABELS[request.status] || request.status}</span><h3>{request.title}</h3></div><span className="workflow-request-code">{request.code}</span></div>
-        <p>{request.description}</p>
-        <dl><div><dt>Ưu tiên</dt><dd>{request.priority}</dd></div><div><dt>Yêu cầu được tạo</dt><dd>{selectedTask.createdAt}</dd></div><div><dt>Hạn SLA</dt><dd>{selectedTask.deadline}</dd></div><div><dt>Phiên bản</dt><dd>{request.version}</dd></div></dl>
+        <div className="workflow-summary-heading"><div><span className={`workflow-status workflow-status-${request.status.toLowerCase()}`}>{copyText(STATUS_LABELS[request.status]) || codeLabel(request.status)}</span><h3>{request.title}</h3></div><span className="workflow-request-code">{request.code}</span></div>
+        <p>{copyText(request.description)}</p>
+        <dl><div><dt>{copyText("Ưu tiên")}</dt><dd>{codeLabel(request.priority)}</dd></div><div><dt>{copyText("Yêu cầu được tạo")}</dt><dd>{selectedTask.createdAt}</dd></div><div><dt>{copyText("Hạn SLA")}</dt><dd>{selectedTask.deadline}</dd></div><div><dt>{copyText("Phiên bản")}</dt><dd>{request.version}</dd></div></dl>
       </section>
 
       {canTriage && ['NEW', 'TRIAGED'].includes(request.status) && <section className="workflow-section">
-        <div className="workflow-section-heading"><ClipboardCheck size={18} /><div><h3>Tiếp nhận và phân loại</h3><p>Máy chủ kiểm tra người được giao trong đúng tòa nhà.</p></div></div>
+        <div className="workflow-section-heading"><ClipboardCheck size={18} /><div><h3>{copyText("Tiếp nhận và phân loại")}</h3><p>{copyText("Máy chủ kiểm tra người được giao trong đúng tòa nhà.")}</p></div></div>
         <div className="workflow-form-grid">
-          <label>Người phụ trách<select value={ownerId} onChange={event => setOwnerId(event.target.value)}><option value="">Chọn người phụ trách</option>{triageAssignees.map(person => <option value={person.id} key={`${person.id}-${person.role}`}>{person.full_name} · {person.role}</option>)}</select></label>
-          <label>Ưu tiên<select value={priority} onChange={event => setPriority(event.target.value)}>{['LOW', 'MEDIUM', 'HIGH', 'URGENT'].map(value => <option key={value}>{value}</option>)}</select></label>
+          <label>{copyText("Người phụ trách")}<select value={ownerId} onChange={event => setOwnerId(event.target.value)}><option value="">{copyText("Chọn người phụ trách")}</option>{triageAssignees.map(person => <option value={person.id} key={`${person.id}-${person.role}`}>{person.full_name} · {codeLabel(person.role)}</option>)}</select></label>
+          <label>{copyText("Ưu tiên")}<select value={priority} onChange={event => setPriority(event.target.value)}>{['LOW', 'MEDIUM', 'HIGH', 'URGENT'].map(value => <option key={value}>{value}</option>)}</select></label>
         </div>
-        <button className="button-primary" type="button" disabled={Boolean(busy) || !ownerId} onClick={triage}>{busy === 'triage' ? 'Đang lưu…' : 'Lưu phân loại'}</button>
+        <button className="button-primary" type="button" disabled={Boolean(busy) || !ownerId} onClick={triage}>{busy === 'triage' ? copyText("Đang lưu…") : copyText("Lưu phân loại")}</button>
       </section>}
 
       {canCreate && !['RESOLVED', 'CLOSED', 'CANCELLED'].includes(request.status) && <section className="workflow-section">
-        <div className="workflow-section-heading"><ClipboardCheck size={18} /><div><h3>Tạo Work Order</h3><p>Mỗi dòng trong checklist trở thành một mục cần ghi nhận kết quả.</p></div></div>
+        <div className="workflow-section-heading"><ClipboardCheck size={18} /><div><h3>{copyText("Lập phiếu giao việc")}</h3><p>{copyText("Mỗi dòng trong checklist trở thành một mục cần ghi nhận kết quả.")}</p></div></div>
         <div className="workflow-form-grid">
-          <label>Tiêu đề<input value={woTitle} onChange={event => setWoTitle(event.target.value)} maxLength={200} /></label>
-          <label>Mô tả<textarea value={woDescription} onChange={event => setWoDescription(event.target.value)} rows={2} maxLength={4000} /></label>
-          <label className="workflow-wide">Checklist<textarea value={checklistText} onChange={event => setChecklistText(event.target.value)} rows={3} placeholder={'Kiểm tra nguyên nhân\nThực hiện sửa chữa\nChạy thử và ghi nhận kết quả'} /></label>
+          <label>{copyText("Tiêu đề")}<input value={woTitle} onChange={event => setWoTitle(event.target.value)} maxLength={200} /></label>
+          <label>{copyText("Mô tả")}<textarea value={woDescription} onChange={event => setWoDescription(event.target.value)} rows={2} maxLength={4000} /></label>
+          <label className="workflow-wide">{copyText("Checklist")}<textarea value={checklistText} onChange={event => setChecklistText(event.target.value)} rows={3} placeholder={copyText("Kiểm tra nguyên nhân\nThực hiện sửa chữa\nChạy thử và ghi nhận kết quả")} /></label>
         </div>
-        <button className="button-primary" type="button" disabled={Boolean(busy) || woTitle.trim().length < 3 || woDescription.trim().length < 3} onClick={createWorkOrder}>{busy === 'create-work-order' ? 'Đang tạo…' : 'Tạo Work Order'}</button>
+        <button className="button-primary" type="button" disabled={Boolean(busy) || woTitle.trim().length < 3 || woDescription.trim().length < 3} onClick={createWorkOrder}>{busy === 'create-work-order' ? copyText("Đang tạo…") : copyText("Lập phiếu giao việc")}</button>
       </section>}
 
       <section className="workflow-section workflow-orders">
-        <div className="workflow-section-heading"><div><h3>Work Orders</h3><p>{workOrders.length} công việc trong yêu cầu này.</p></div></div>
-        {workOrders.length === 0 && <div className="workflow-empty">Chưa có Work Order. Khi được phân loại, yêu cầu có thể được chuyển thành công việc xử lý.</div>}
+        <div className="workflow-section-heading"><div><h3>{copyText("Work Orders")}</h3><p>{phrase("{0} công việc trong yêu cầu này.", workOrders.length)}</p></div></div>
+        {workOrders.length === 0 && <div className="workflow-empty">{copyText("Chưa có Work Order. Khi được phân loại, yêu cầu có thể được chuyển thành công việc xử lý.")}</div>}
         {workOrders.map(workOrder => <WorkOrderCard key={workOrder.id} account={account} client={client} workOrder={workOrder}
           technicians={technicians} busy={busy} setBusy={setBusy} setError={setError} setNotice={setNotice} reload={load} commandKeys={commandKeys} />)}
       </section>
 
       {canTriage && request.status === 'RESOLVED' && <section className="workflow-section workflow-close-request">
-        <div><h3>Đóng yêu cầu</h3><p>Chỉ yêu cầu đã giải quyết mới được đóng.</p></div>
-        <button className="button-secondary" type="button" disabled={Boolean(busy)} onClick={requestClose}>Đóng yêu cầu</button>
+        <div><h3>{copyText("Đóng yêu cầu")}</h3><p>{copyText("Chỉ yêu cầu đã giải quyết mới được đóng.")}</p></div>
+        <button className="button-secondary" type="button" disabled={Boolean(busy)} onClick={requestClose}>{copyText("Đóng yêu cầu")}</button>
       </section>}
-      {notice && <p className="workflow-notice" role="status"><CheckCircle2 size={16} />{notice}</p>}
+      {notice && <p className="workflow-notice" role="status"><CheckCircle2 size={16} />{copyText(notice)}</p>}
     </>}
   </div>;
 }
@@ -249,39 +250,39 @@ export function WorkOrderCard({ account, client, workOrder, technicians, busy, s
 
   const status = workOrder.status;
   return <article className="workflow-order-card">
-    <div className="workflow-order-header"><div><span className={`workflow-status workflow-status-${status.toLowerCase()}`}>{STATUS_LABELS[status] || status}</span><h4>{workOrder.code} · {workOrder.title}</h4><p>{workOrder.description}</p></div><span className="workflow-order-version">v{workOrder.version}</span></div>
-    {(isLead || isCskh) && <SourceLinks client={client} source="work_orders" id={workOrder.id} />}{workOrder.asset_snapshot && <section className="workflow-order-section"><h5>Tài sản tại lúc giao việc</h5><p>{workOrder.asset_snapshot.code} · {workOrder.asset_snapshot.location || 'Chưa ghi vị trí'}</p><p>Bảo hành đến: {workOrder.asset_snapshot.warranty_until || 'Chưa có thông tin'}{workOrder.asset_snapshot.decision?.warranty_decision && ` · Quyết định: ${workOrder.asset_snapshot.decision.warranty_decision}`}</p></section>}
+    <div className="workflow-order-header"><div><span className={`workflow-status workflow-status-${status.toLowerCase()}`}>{copyText(STATUS_LABELS[status]) || codeLabel(status)}</span><h4>{workOrder.code} · {workOrder.title}</h4><p>{workOrder.description}</p></div><span className="workflow-order-version">v{workOrder.version}</span></div>
+    {(isLead || isCskh) && <SourceLinks client={client} source="work_orders" id={workOrder.id} />}{workOrder.asset_snapshot && <section className="workflow-order-section"><h5>{copyText("Tài sản tại lúc giao việc")}</h5><p>{workOrder.asset_snapshot.code} · {workOrder.asset_snapshot.location || copyText("Chưa ghi vị trí")}</p><p>{copyText("Bảo hành đến: ")}{workOrder.asset_snapshot.warranty_until || copyText("Chưa có thông tin")}{workOrder.asset_snapshot.decision?.warranty_decision && phrase(" · Quyết định: {0}", workOrder.asset_snapshot.decision.warranty_decision)}</p></section>}
     <div className="workflow-order-grid">
-      <section className="workflow-order-section"><h5>Checklist</h5>
+      <section className="workflow-order-section"><h5>{copyText("Checklist")}</h5>
         {workOrder.checklist.map(item => <div className="workflow-checklist-row" key={item.id}>
-          <label><input type="checkbox" checked={item.is_completed} disabled={!canPerform || status !== 'IN_PROGRESS' || Boolean(busy)} onChange={event => updateChecklist(item, event.target.checked)} />{item.label}{item.is_required && <span className="workflow-required">Bắt buộc</span>}</label>
-          {canPerform && status === 'IN_PROGRESS' && <input aria-label={`Kết quả ${item.label}`} placeholder="Ghi kết quả" value={checklistResults[item.id] || ''} onChange={event => setChecklistResults(previous => ({ ...previous, [item.id]: event.target.value }))} />}
+          <label><input type="checkbox" checked={item.is_completed} disabled={!canPerform || status !== 'IN_PROGRESS' || Boolean(busy)} onChange={event => updateChecklist(item, event.target.checked)} />{copyText(item.label)}{item.is_required && <span className="workflow-required">{copyText("Bắt buộc")}</span>}</label>
+          {canPerform && status === 'IN_PROGRESS' && <input aria-label={phrase("Kết quả {0}", item.label)} placeholder={copyText("Ghi kết quả")} value={checklistResults[item.id] || ''} onChange={event => setChecklistResults(previous => ({ ...previous, [item.id]: event.target.value }))} />}
           {item.result && <small>{item.result}</small>}
         </div>)}
       </section>
-      <section className="workflow-order-section"><h5>Bằng chứng ảnh</h5>
-        <p>{workOrder.evidence_count} tệp được máy chủ ghi nhận.</p>
+      <section className="workflow-order-section"><h5>{copyText("Bằng chứng ảnh")}</h5>
+        <p>{phrase("{0} tệp được máy chủ ghi nhận.", workOrder.evidence_count)}</p>
         {evidence.map(item => <div className="workflow-list-row" key={item.id}><span>{item.original_name}</span><code>{item.id.slice(0, 8)}</code></div>)}
-        {canPerform && status === 'IN_PROGRESS' && <label className="workflow-file-button"><Upload size={15} />Tải ảnh<input ref={fileRef} type="file" accept="image/png,image/jpeg" onChange={uploadEvidence} disabled={Boolean(busy)} /></label>}
+        {canPerform && status === 'IN_PROGRESS' && <label className="workflow-file-button"><Upload size={15} />{copyText("Tải ảnh")}<input ref={fileRef} type="file" accept="image/png,image/jpeg" onChange={uploadEvidence} disabled={Boolean(busy)} /></label>}
       </section>
     </div>
 
-    {isLead && ['DRAFT', 'ASSIGNED'].includes(status) && <div className="workflow-action-row"><label>Giao cho kỹ thuật viên<select value={assigneeId} onChange={event => setAssigneeId(event.target.value)}><option value="">Chọn kỹ thuật viên</option>{technicians.map(person => <option value={person.id} key={person.id}>{person.full_name}</option>)}</select></label><button className="button-secondary" type="button" disabled={Boolean(busy) || !assigneeId} onClick={() => perform('assign', () => client.assignWorkOrder(workOrder.id, { assignee_id: assigneeId, expected_version: workOrder.version }), 'Đã gửi phân công; nhân viên tiếp nhận tại Đào tạo & Nhận việc.')}>Phân công</button></div>}
-    {canPerform && ['ASSIGNED', 'ON_HOLD'].includes(status) && <button className="button-primary" type="button" disabled={Boolean(busy)} onClick={() => perform('start', () => client.startWorkOrder(workOrder.id, workOrder.version), 'Đã bắt đầu xử lý.')}>Bắt đầu xử lý</button>}
+    {isLead && ['DRAFT', 'ASSIGNED'].includes(status) && <div className="workflow-action-row"><label>{copyText("Giao cho kỹ thuật viên")}<select value={assigneeId} onChange={event => setAssigneeId(event.target.value)}><option value="">{copyText("Chọn kỹ thuật viên")}</option>{technicians.map(person => <option value={person.id} key={person.id}>{person.full_name}</option>)}</select></label><button className="button-secondary" type="button" disabled={Boolean(busy) || !assigneeId} onClick={() => perform('assign', () => client.assignWorkOrder(workOrder.id, { assignee_id: assigneeId, expected_version: workOrder.version }), 'Đã gửi phân công; nhân viên tiếp nhận tại Đào tạo & Nhận việc.')}>{copyText("Phân công")}</button></div>}
+    {canPerform && ['ASSIGNED', 'ON_HOLD'].includes(status) && <button className="button-primary" type="button" disabled={Boolean(busy)} onClick={() => perform('start', () => client.startWorkOrder(workOrder.id, workOrder.version), 'Đã bắt đầu xử lý.')}>{copyText("Bắt đầu xử lý")}</button>}
 
-    {canAddCost && ['IN_PROGRESS', 'WAITING_ACCEPTANCE'].includes(status) && <section className="workflow-order-section workflow-cost-section"><h5>Chi phí</h5>
-      {costLines.map(line => <div className="workflow-list-row" key={line.id}><span>{line.description} · {line.amount_vnd.toLocaleString('vi-VN')} ₫</span><span>{line.cost_bearer === 'RESIDENT' ? 'Cư dân' : 'Ban quản lý'} · {line.status}</span></div>)}
-      <div className="workflow-form-grid"><label>Mô tả<input value={costDescription} onChange={event => setCostDescription(event.target.value)} /></label><label>Số tiền (₫)<input inputMode="numeric" value={costAmount} onChange={event => setCostAmount(event.target.value.replace(/\D/g, ''))} /></label><label>Đơn vị chịu<select value={costBearer} onChange={event => setCostBearer(event.target.value)}><option value="MANAGEMENT">Ban quản lý</option><option value="RESIDENT">Cư dân</option></select></label>
-        {costBearer === 'RESIDENT' && <label>Bằng chứng<select value={costEvidenceId} onChange={event => setCostEvidenceId(event.target.value)}><option value="">Chọn ảnh</option>{evidence.map(item => <option key={item.id} value={item.id}>{item.original_name}</option>)}</select></label>}</div>
-      <button className="button-secondary" type="button" disabled={Boolean(busy) || costDescription.trim().length < 2 || !costAmount || (costBearer === 'RESIDENT' && !costEvidenceId)} onClick={submitCost}>Ghi nhận chi phí</button>
+    {canAddCost && ['IN_PROGRESS', 'WAITING_ACCEPTANCE'].includes(status) && <section className="workflow-order-section workflow-cost-section"><h5>{copyText("Chi phí")}</h5>
+      {costLines.map(line => <div className="workflow-list-row" key={line.id}><span>{copyText(line.description)} · {line.amount_vnd.toLocaleString(messageLocale())} ₫</span><span>{line.cost_bearer === 'RESIDENT' ? copyText("Cư dân") : copyText("Ban quản lý")} · {codeLabel(line.status)}</span></div>)}
+      <div className="workflow-form-grid"><label>{copyText("Mô tả")}<input value={costDescription} onChange={event => setCostDescription(event.target.value)} /></label><label>{copyText("Số tiền (₫)")}<input inputMode="numeric" value={costAmount} onChange={event => setCostAmount(event.target.value.replace(/\D/g, ''))} /></label><label>{copyText("Đơn vị chịu")}<select value={costBearer} onChange={event => setCostBearer(event.target.value)}><option value="MANAGEMENT">{copyText("Ban quản lý")}</option><option value="RESIDENT">{copyText("Cư dân")}</option></select></label>
+        {costBearer === 'RESIDENT' && <label>{copyText("Bằng chứng")}<select value={costEvidenceId} onChange={event => setCostEvidenceId(event.target.value)}><option value="">{copyText("Chọn ảnh")}</option>{evidence.map(item => <option key={item.id} value={item.id}>{item.original_name}</option>)}</select></label>}</div>
+      <button className="button-secondary" type="button" disabled={Boolean(busy) || costDescription.trim().length < 2 || !costAmount || (costBearer === 'RESIDENT' && !costEvidenceId)} onClick={submitCost}>{copyText("Ghi nhận chi phí")}</button>
     </section>}
 
-    {canPerform && status === 'IN_PROGRESS' && <section className="workflow-action-row"><label>Kết quả xử lý<textarea rows={2} value={resultSummary} onChange={event => setResultSummary(event.target.value)} /></label><button className="button-primary" type="button" disabled={Boolean(busy) || resultSummary.trim().length < 3} onClick={() => perform('submit', () => client.submitWorkOrder(workOrder.id, { expected_version: workOrder.version, result_summary: resultSummary }), 'Đã gửi Work Order nghiệm thu.')}>Gửi nghiệm thu</button></section>}
+    {canPerform && status === 'IN_PROGRESS' && <section className="workflow-action-row"><label>{copyText("Kết quả xử lý")}<textarea rows={2} value={resultSummary} onChange={event => setResultSummary(event.target.value)} /></label><button className="button-primary" type="button" disabled={Boolean(busy) || resultSummary.trim().length < 3} onClick={() => perform('submit', () => client.submitWorkOrder(workOrder.id, { expected_version: workOrder.version, result_summary: resultSummary }), 'Đã gửi Work Order nghiệm thu.')}>{copyText("Gửi nghiệm thu")}</button></section>}
 
-    {status === 'WAITING_ACCEPTANCE' && isCskh && <section className="workflow-action-row"><label>Lý do nghiệm thu thay mặt<input value={acceptanceReason} onChange={event => setAcceptanceReason(event.target.value)} /></label><label>Bằng chứng<select value={evidenceId} onChange={event => setEvidenceId(event.target.value)}><option value="">Chọn ảnh</option>{evidence.map(item => <option key={item.id} value={item.id}>{item.original_name}</option>)}</select></label><button className="button-primary" type="button" disabled={Boolean(busy) || acceptanceReason.trim().length < 3 || !evidenceId} onClick={() => perform('accept-proxy', () => client.acceptWorkOrder(workOrder.id, { expected_version: workOrder.version, mode: 'PROXY', reason: acceptanceReason, evidence_id: evidenceId }), 'Đã nghiệm thu thay mặt cư dân.')}>Nghiệm thu thay mặt</button></section>}
-    {status === 'WAITING_ACCEPTANCE' && isLead && <button className="button-primary" type="button" disabled={Boolean(busy)} onClick={() => perform('accept-technical', () => client.acceptWorkOrder(workOrder.id, { expected_version: workOrder.version, mode: 'TECHNICAL' }), 'Đã nghiệm thu kỹ thuật.')}>Nghiệm thu kỹ thuật</button>}
-    {status === 'COMPLETED' && (isLead || isCskh) && <button className="button-secondary" type="button" disabled={Boolean(busy)} onClick={() => perform('close-work-order', () => client.closeWorkOrder(workOrder.id, workOrder.version), 'Đã đóng Work Order.')}>Đóng Work Order</button>}
-    {isLead && ['CANCELLED', 'CLOSED'].includes(status) && <div className="workflow-action-row"><label>Lý do mở lại<input value={reason} onChange={event => setReason(event.target.value)} /></label><button className="button-secondary" type="button" disabled={Boolean(busy) || reason.trim().length < 3} onClick={() => perform('reopen', () => client.reopenWorkOrder(workOrder.id, { expected_version: workOrder.version, reason }), 'Đã mở lại Work Order.')}>Mở lại</button></div>}
-    {isLead && ['DRAFT', 'ASSIGNED'].includes(status) && <div className="workflow-action-row"><label>Lý do hủy<input value={reason} onChange={event => setReason(event.target.value)} /></label><button className="button-text" type="button" disabled={Boolean(busy) || reason.trim().length < 3} onClick={() => perform('cancel', () => client.cancelWorkOrder(workOrder.id, { expected_version: workOrder.version, reason }), 'Đã hủy Work Order.')}>Hủy Work Order</button></div>}
+    {status === 'WAITING_ACCEPTANCE' && isCskh && <section className="workflow-action-row"><label>{copyText("Lý do nghiệm thu thay mặt")}<input value={acceptanceReason} onChange={event => setAcceptanceReason(event.target.value)} /></label><label>{copyText("Bằng chứng")}<select value={evidenceId} onChange={event => setEvidenceId(event.target.value)}><option value="">{copyText("Chọn ảnh")}</option>{evidence.map(item => <option key={item.id} value={item.id}>{item.original_name}</option>)}</select></label><button className="button-primary" type="button" disabled={Boolean(busy) || acceptanceReason.trim().length < 3 || !evidenceId} onClick={() => perform('accept-proxy', () => client.acceptWorkOrder(workOrder.id, { expected_version: workOrder.version, mode: 'PROXY', reason: acceptanceReason, evidence_id: evidenceId }), 'Đã nghiệm thu thay mặt cư dân.')}>{copyText("Nghiệm thu thay mặt")}</button></section>}
+    {status === 'WAITING_ACCEPTANCE' && isLead && <button className="button-primary" type="button" disabled={Boolean(busy)} onClick={() => perform('accept-technical', () => client.acceptWorkOrder(workOrder.id, { expected_version: workOrder.version, mode: 'TECHNICAL' }), 'Đã nghiệm thu kỹ thuật.')}>{copyText("Nghiệm thu kỹ thuật")}</button>}
+    {status === 'COMPLETED' && (isLead || isCskh) && <button className="button-secondary" type="button" disabled={Boolean(busy)} onClick={() => perform('close-work-order', () => client.closeWorkOrder(workOrder.id, workOrder.version), 'Đã đóng Work Order.')}>{copyText("Đóng Work Order")}</button>}
+    {isLead && ['CANCELLED', 'CLOSED'].includes(status) && <div className="workflow-action-row"><label>{copyText("Lý do mở lại")}<input value={reason} onChange={event => setReason(event.target.value)} /></label><button className="button-secondary" type="button" disabled={Boolean(busy) || reason.trim().length < 3} onClick={() => perform('reopen', () => client.reopenWorkOrder(workOrder.id, { expected_version: workOrder.version, reason }), 'Đã mở lại Work Order.')}>{copyText("Mở lại")}</button></div>}
+    {isLead && ['DRAFT', 'ASSIGNED'].includes(status) && <div className="workflow-action-row"><label>{copyText("Lý do hủy")}<input value={reason} onChange={event => setReason(event.target.value)} /></label><button className="button-text" type="button" disabled={Boolean(busy) || reason.trim().length < 3} onClick={() => perform('cancel', () => client.cancelWorkOrder(workOrder.id, { expected_version: workOrder.version, reason }), 'Đã hủy Work Order.')}>{copyText("Hủy Work Order")}</button></div>}
   </article>;
 }

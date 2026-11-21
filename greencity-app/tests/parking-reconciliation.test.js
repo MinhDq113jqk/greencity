@@ -1,4 +1,5 @@
 import test from 'node:test';
+import { message } from '../src/preferences/messages.js';
 import assert from 'node:assert/strict';
 import { parkingPeriod, parkingUsagePayload } from '../src/data/parkingReconciliation.js';
 import { createAuthenticatedAccount, getStaffTabFromHash, canViewTab } from '../src/data/authSession.js';
@@ -39,6 +40,6 @@ test('rendered sidebar contains every allowed destination including account and 
   for (const role of ['admin', 'director', 'accountant', 'cskh', 'technical_lead', 'technician', 'cleaning', 'security']) {
     const account = createAuthenticatedAccount({ account_id: 'self', roles: [role], allowed_sites: [] });
     const nav = getAllowedNav(account); const html = module.exports.render(account, nav);
-    for (const item of nav) assert.ok(html.includes(`aria-label="${item.label.replaceAll('&', '&amp;')}"`), `${role}: ${item.id} must be reachable`);
+    for (const item of nav) assert.ok(html.includes(`aria-label="${message(item.label).replaceAll('&', '&amp;')}"`), `${role}: ${item.id} must be reachable`);
   }
 });

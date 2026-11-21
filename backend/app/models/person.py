@@ -30,6 +30,8 @@ class Person(IdentityTimestampMixin, Base):
     full_name: Mapped[str] = mapped_column(String(200), nullable=False)
     phone_masked: Mapped[str] = mapped_column(String(50), nullable=False)
     email_masked: Mapped[str] = mapped_column(String(100), nullable=False)
+    phone: Mapped[str | None] = mapped_column(String(30))
+    email: Mapped[str | None] = mapped_column(String(254))
 
 
 class UnitPersonRelationship(IdentityTimestampMixin, Base):

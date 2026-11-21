@@ -106,7 +106,6 @@ export function createAuthenticatedAccount(user) {
     title: primary.title,
     summary: primary.summary,
     site: activeSite?.name || 'Chưa có site đang hoạt động',
-    scope: activeSite ? `${activeSite.name} · Phạm vi do máy chủ cấp` : 'Chưa có site đang hoạt động',
     menu,
     primary: canListRequests ? 'tasks' : canViewCleaning ? 'cleaning' : canViewSecurity ? 'security' : canViewUnits ? 'residents' : 'notifications',
     primaryLabel: canListRequests ? 'Mở danh sách yêu cầu' : canViewCleaning ? 'Mở ca vệ sinh' : canViewSecurity ? 'Mở ca trực an ninh' : canViewUnits ? 'Tra cứu căn hộ 360°' : 'Xem thông báo phiên',

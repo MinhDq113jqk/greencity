@@ -561,7 +561,7 @@ async function gf07(browser) {
     && new Date(residentPayments.as_of).toISOString() === asOf
     && new Date(residentSummary.as_of).toISOString() === asOf);
   counts.GF07 = Object.fromEntries(routes.map(([kind]) => [kind, live[kind].length]));
-  const { context, page } = await openRole(browser, 'accountant_west', 'Tài chính & Công nợ', 'Thiết lập phí và phát hành hóa đơn');
+  const { context, page } = await openRole(browser, 'accountant_west', 'Tài chính và công nợ', 'Tài chính và công nợ');
   try {
     await page.getByText(live.invoices[0].invoice_number, { exact: true }).first().waitFor();
     check('GF07 browser renders a PostgreSQL invoice snapshot', true);

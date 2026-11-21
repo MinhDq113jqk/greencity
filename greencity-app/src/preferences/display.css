@@ -1,0 +1,163 @@
+:root {
+  color-scheme: light;
+  --app-bg: #f5f7fa;
+  --surface: #fff;
+  --ink: #0f172a;
+  --muted: #475569;
+  --line: #e2e8f0;
+  --primary: #047857;
+  --focus: #076c57;
+  --action-primary: #047857;
+  --action-primary-hover: #065f46;
+  --action-primary-pressed: #064e3b;
+  --action-primary-label: #fff;
+  --action-danger: #b91c1c;
+  --action-danger-hover: #991b1b;
+  --action-danger-pressed: #7f1d1d;
+  --action-danger-label: #fff;
+  --action-secondary-border: #64748b;
+  --action-secondary-hover: #f1f5f9;
+  --action-secondary-pressed: #e2e8f0;
+  --action-disabled: #e2e8f0;
+  --action-disabled-label: #475569;
+}
+
+:root[data-theme="dark"] {
+  color-scheme: dark;
+  --app-bg: #111827;
+  --surface: #1f2937;
+  --ink: #f1f5f9;
+  --muted: #cbd5e1;
+  --line: #475569;
+  --primary: #6ee7b7;
+  --danger: #fda4af;
+  --focus: #a7f3d0;
+  --action-primary: #34d399;
+  --action-primary-hover: #6ee7b7;
+  --action-primary-pressed: #10b981;
+  --action-primary-label: #052e16;
+  --action-danger: #fca5a5;
+  --action-danger-hover: #fecaca;
+  --action-danger-pressed: #f87171;
+  --action-danger-label: #450a0a;
+  --action-secondary-border: #94a3b8;
+  --action-secondary-hover: #334155;
+  --action-secondary-pressed: #475569;
+  --action-disabled: #374151;
+  --action-disabled-label: #cbd5e1;
+
+  --surface-raised: #283548;
+  --surface-hover: #253246;
+  --surface-green: #16382e;
+  --surface-red: #47272d;
+  --surface-amber: #423322;
+  --surface-blue: #233959;
+  --surface-purple: #382a4e;
+  --ink-soft: #bbc9da;
+  --ink-green: #9aebc0;
+  --ink-red: #fec1c5;
+  --ink-amber: #f9d589;
+  --ink-blue: #acccfa;
+  --ink-purple: #ded0fd;
+  --line-green: #3d755d;
+  --line-red: #a65c65;
+  --line-amber: #896d3e;
+  --line-blue: #5278a4;
+  --line-purple: #766298;
+}
+
+:root[data-theme] body { background: var(--app-bg); color: var(--ink); }
+:root[data-theme] :focus-visible { outline-color: var(--focus) !important; }
+:root[data-theme="dark"] :is(.staff-login, .staff-login-form-side, .resident-shell, .resident-main) { color: var(--ink); }
+:root[data-theme="dark"] :is(.desktop-header, .resident-header, .staff-login-card) :is(.text-slate-900, .text-slate-500),
+:root[data-theme="dark"] .sidebar-brand :is(.text-slate-900, .text-slate-500),
+:root[data-theme="dark"] .staff-login-story :is(.text-slate-900, .text-slate-500) { color: var(--ink); }
+
+:root[data-theme] :is(.button-primary, .resident-primary, .button-danger, .button-secondary, .button-light) {
+  --button-fill: var(--surface);
+  --button-ink: var(--ink);
+  --button-border: var(--action-secondary-border);
+  --button-hover: var(--action-secondary-hover);
+  --button-pressed: var(--action-secondary-pressed);
+  background: var(--button-fill);
+  color: var(--button-ink);
+  border: 1px solid var(--button-border);
+  overflow-wrap: anywhere;
+}
+
+:root[data-theme] :is(.button-primary, .resident-primary) {
+  --button-fill: var(--action-primary);
+  --button-ink: var(--action-primary-label);
+  --button-border: var(--action-primary);
+  --button-hover: var(--action-primary-hover);
+  --button-pressed: var(--action-primary-pressed);
+}
+
+:root[data-theme] .button-danger {
+  --button-fill: var(--action-danger);
+  --button-ink: var(--action-danger-label);
+  --button-border: var(--action-danger);
+  --button-hover: var(--action-danger-hover);
+  --button-pressed: var(--action-danger-pressed);
+}
+
+:root[data-theme] :is(.button-primary, .resident-primary, .button-danger, .button-secondary, .button-light):hover:not(:disabled) {
+  background: var(--button-hover);
+}
+
+:root[data-theme] :is(.button-primary, .resident-primary, .button-danger, .button-secondary, .button-light):active:not(:disabled) {
+  background: var(--button-pressed);
+}
+
+:root[data-theme] :is(.button-primary, .resident-primary, .button-danger, .button-secondary, .button-light):disabled {
+  border-color: var(--line);
+  background: var(--action-disabled);
+  color: var(--action-disabled-label);
+  opacity: 1;
+  cursor: not-allowed;
+}
+
+:root[data-theme] :is(.button-primary, .resident-primary, .button-danger, .button-secondary, .button-light)[aria-busy="true"] {
+  cursor: progress;
+}
+
+.display-control { display: grid; gap: 4px; min-width: 0; color: var(--ink); font-size: 13px; }
+.display-control > span { font-weight: 600; }
+.display-control :is(select, input) {
+  min-height: 38px;
+  min-width: 0;
+  padding: 5px 8px;
+  border: 1px solid var(--action-secondary-border);
+  border-radius: 6px;
+  background-color: var(--surface);
+  color: var(--ink);
+}
+.login-preferences { display: flex; justify-content: flex-end; margin-bottom: 16px; }
+.display-settings-grid { display: grid; gap: 12px; grid-template-columns: repeat(auto-fit, minmax(min(220px, 100%), 1fr)); }
+.display-schedule { display: grid; gap: 14px; margin-top: 16px; }
+.display-schedule button { justify-self: start; }
+
+@media (max-width: 720px) {
+  .desktop-header .display-control { font-size: 12px; }
+  .desktop-header .display-control select { max-width: 110px; }
+  .resident-header-user { flex-wrap: wrap; }
+}
+:root[data-theme="dark"] {
+  --theme-ink: var(--ink);
+  --theme-surface: var(--surface);
+  --theme-line: var(--line);
+}
+:root[data-theme="dark"] .green-assistant {
+  --chat-ink: var(--ink);
+  --chat-muted: var(--muted);
+  --chat-accent: var(--primary);
+  --chat-line: var(--line);
+  --chat-wash: var(--surface-raised);
+}
+.dialog-language { margin-left: auto; flex-shrink: 0; }
+
+@media (max-width: 480px) {
+  .dialog-heading { flex-wrap: wrap; }
+  .dialog-heading > h2 { flex: 1 1 140px; }
+  .dialog-language select { max-width: 110px; }
+}

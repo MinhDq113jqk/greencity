@@ -26,8 +26,9 @@ const paymentView = (body, { unmatchedPayment = false } = {}) => ({ id: randomUU
 
 (async () => {
   const browser = await chromium.launch({ headless: true, channel: 'msedge' });
-  const context = await browser.newContext({ viewport: { width: 1440, height: 960 }, locale: 'vi-VN' });
+  const context = await browser.newContext({ viewport: { width: 1440, height: 960 }, locale: 'vi-VN', timezoneId: 'Asia/Ho_Chi_Minh' });
   const page = await context.newPage();
+  page.setDefaultTimeout(10000);
   const requests = [];
   const errors = [];
   page.on('pageerror', error => errors.push(error.message));
@@ -82,43 +83,52 @@ const paymentView = (body, { unmatchedPayment = false } = {}) => ({ id: randomUU
     await page.getByLabel('Tên đăng nhập').fill(user.username);
     await page.getByLabel('Mật khẩu').fill('browser-only-password');
     await page.getByRole('button', { name: 'Đăng nhập', exact: true }).click();
-    await page.getByRole('navigation', { name: 'Điều hướng chính' }).getByRole('button', { name: 'Tài chính & Công nợ', exact: true }).click();
-    const paymentPanel = page.getByLabel('Nhận payment thủ công');
-    await paymentPanel.getByRole('combobox').first().selectOption(accountId);
+    await page.getByRole('navigation', { name: 'Điều hướng chính' }).getByRole('button', { name: 'Tài chính và công nợ', exact: true }).click();
+    const paymentPanel = page.getByRole('region', { name: 'Ghi nhận khoản thu thủ công' });
+    assert.ok(await paymentPanel.getByLabel('Kỳ kế toán').isDisabled());
+    assert.equal(await paymentPanel.getByLabel('Ngày giờ nhận tiền', { exact: true }).getAttribute('placeholder'), '18/11/2026 14:30');
+    assert.doesNotMatch(await paymentPanel.innerText(), /\b(?:payment|Billing Account|OPEN|CLOSING|unmatched)\b/i);
+    await paymentPanel.getByRole('combobox', { name: /^Tài khoản phí/ }).selectOption(accountId);
     await paymentPanel.getByLabel('Kỳ kế toán').selectOption(periodId);
-    await paymentPanel.getByLabel('Source/reference').fill('bank-payment-browser-001');
+    await paymentPanel.getByLabel('Mã tham chiếu').fill('bank-payment-browser-001');
     await paymentPanel.getByLabel('Số biên lai').fill('RCPT-PAY-001');
-    await paymentPanel.getByLabel('Số tiền (VND)').fill('20000');
-    await paymentPanel.getByLabel('Thời gian nhận').fill('2030-01-10T09:30');
-    await paymentPanel.getByRole('button', { name: 'Ghi nhận payment', exact: true }).click();
+    await paymentPanel.getByLabel('Số tiền (đồng)').fill('20000');
+    const receivedAt = paymentPanel.getByLabel('Ngày giờ nhận tiền', { exact: true });
+    await receivedAt.fill('31/02/2030 09:30');
+    await paymentPanel.getByRole('button', { name: 'Ghi nhận khoản thu', exact: true }).click();
+    await page.getByRole('alert').filter({ hasText: 'Nhập ngày và giờ hợp lệ' }).waitFor();
+    assert.equal(requests.filter(item => item.method === 'POST' && item.path.endsWith('/billing/payments')).length, 0);
+    await receivedAt.fill('10/01/2030 09:30');
+    await paymentPanel.getByRole('button', { name: 'Ghi nhận khoản thu', exact: true }).click();
     await page.getByText('RCPT-PAY-001', { exact: true }).waitFor();
-    await page.getByLabel('Payment đã nhận').getByRole('button', { name: 'Phân bổ', exact: true }).click();
+    await page.getByLabel('Khoản thu đã ghi nhận').getByRole('button', { name: 'Phân bổ', exact: true }).click();
     await page.getByRole('heading', { name: 'Kiểm soát tài chính', exact: true }).waitFor();
     assert.equal(invoices[0].outstanding_vnd, 50_000, 'Receiving and opening allocation must not reduce debt');
 
-    await paymentPanel.getByLabel('Source/reference').fill('bank-offline-browser-001');
+    await paymentPanel.getByLabel('Mã tham chiếu').fill('bank-offline-browser-001');
     await paymentPanel.getByLabel('Số biên lai').fill('RCPT-OFFLINE-001');
-    await paymentPanel.getByLabel('Số tiền (VND)').fill('10000');
-    await paymentPanel.getByLabel('Thời gian nhận').fill('2030-01-10T10:30');
-    await paymentPanel.getByRole('button', { name: 'Ghi nhận payment', exact: true }).click();
+    await paymentPanel.getByLabel('Số tiền (đồng)').fill('10000');
+    await paymentPanel.getByLabel('Ngày giờ nhận tiền', { exact: true }).fill('10/01/2030 10:30');
+    await paymentPanel.getByRole('button', { name: 'Ghi nhận khoản thu', exact: true }).click();
     await page.getByRole('alert').waitFor();
     assert.equal(await page.getByText('RCPT-OFFLINE-001', { exact: true }).count(), 0);
-    await paymentPanel.getByRole('button', { name: 'Ghi nhận payment', exact: true }).click();
+    await paymentPanel.getByRole('button', { name: 'Ghi nhận khoản thu', exact: true }).click();
     await page.getByText('RCPT-OFFLINE-001', { exact: true }).waitFor();
 
-    await paymentPanel.getByLabel('Thiếu mã Billing Account').check();
+    await paymentPanel.getByLabel('Thiếu mã tài khoản phí').check();
     await paymentPanel.getByLabel('Tòa nhà').selectOption(buildingId);
     await paymentPanel.getByLabel('Kỳ kế toán').selectOption(periodId);
-    await paymentPanel.getByLabel('Source/reference').fill('bank-missing-browser-001');
+    await paymentPanel.getByLabel('Mã tham chiếu').fill('bank-missing-browser-001');
     await paymentPanel.getByLabel('Số biên lai').fill('RCPT-MISSING-001');
-    await paymentPanel.getByLabel('Số tiền (VND)').fill('10000');
-    await paymentPanel.getByLabel('Thời gian nhận').fill('2030-01-11T09:30');
-    await paymentPanel.getByRole('button', { name: 'Đưa vào unmatched', exact: true }).click();
-    const unmatchedPanel = page.getByLabel('Hàng đợi unmatched');
+    await paymentPanel.getByLabel('Số tiền (đồng)').fill('10000');
+    await paymentPanel.getByLabel('Ngày giờ nhận tiền', { exact: true }).fill('11/01/2030 09:30');
+    await paymentPanel.getByRole('button', { name: 'Ghi nhận để đối chiếu', exact: true }).click();
+    const unmatchedPanel = page.getByLabel('Khoản thu chờ xác định tài khoản phí');
     await unmatchedPanel.getByText('RCPT-MISSING-001', { exact: true }).waitFor();
-    await unmatchedPanel.getByLabel('Match RCPT-MISSING-001').selectOption(accountId);
-    await unmatchedPanel.getByRole('button', { name: 'Match', exact: true }).click();
-    await page.getByLabel('Payment đã nhận').getByRole('button', { name: 'Phân bổ', exact: true }).last().click();
+    await unmatchedPanel.getByText('Khoản thu chưa có mã tài khoản phí.', { exact: true }).waitFor();
+    await unmatchedPanel.getByLabel('Tài khoản phí cho biên lai RCPT-MISSING-001').selectOption(accountId);
+    await unmatchedPanel.getByRole('button', { name: 'Gắn tài khoản phí', exact: true }).click();
+    await page.getByLabel('Khoản thu đã ghi nhận').getByRole('button', { name: 'Phân bổ', exact: true }).last().click();
     await page.getByRole('button', { name: 'Hồ sơ tài chính', exact: true }).click();
     const proposal = page.locator('form').filter({ has: page.getByRole('heading', { name: 'Lập đề nghị tài chính', exact: true }) });
     await proposal.getByLabel('Kỳ kế toán', { exact: true }).selectOption(periodId);
@@ -126,12 +136,20 @@ const paymentView = (body, { unmatchedPayment = false } = {}) => ({ id: randomUU
     assert.equal(await proposal.getByLabel(/INV-PAY-01/).count(), 1, 'Matched payment lists the invoice for its account');
     await page.screenshot({ path: path.join(output, 'payment-golden-flow.png'), fullPage: true });
 
+    await page.getByRole('banner').getByLabel('Ngôn ngữ', { exact: true }).selectOption('en');
+    const englishPanel = page.getByRole('region', { name: 'Record a payment manually', exact: true });
+    await englishPanel.getByLabel('Date and time received', { exact: true }).waitFor();
+    assert.ok(await englishPanel.getByRole('button', { name: 'Record for matching', exact: true }).isVisible());
+    assert.ok(await englishPanel.getByRole('option', { name: 'Bank transfer', exact: true }).count());
+    assert.doesNotMatch(await englishPanel.innerText(), /khoản thu|tài khoản phí|đối chiếu/i);
+
     const commands = requests.filter(item => item.path.includes('/billing/') && item.method !== 'GET');
     assert.deepEqual(commands.map(item => item.method), ['POST', 'POST', 'POST', 'POST', 'POST']);
     assert.ok(commands.every(item => item.authorization === `Bearer ${token}`));
     assert.ok(commands.every(item => typeof item.idempotencyKey === 'string' && item.idempotencyKey.length > 0));
     assert.ok(commands.every(item => !/"(?:tenant_id|site_id|role)"/.test(JSON.stringify(item.body))));
     const offlineAttempts = commands.filter(item => item.body?.source_reference === 'bank-offline-browser-001');
+    assert.equal(commands[0].body.received_at, '2030-01-10T02:30:00.000Z');
     assert.equal(offlineAttempts.length, 2);
     assert.equal(offlineAttempts[0].idempotencyKey, offlineAttempts[1].idempotencyKey);
     assert.equal(payments.filter(item => item.source_reference === 'bank-offline-browser-001').length, 1);
@@ -140,7 +158,7 @@ const paymentView = (body, { unmatchedPayment = false } = {}) => ({ id: randomUU
     assert.equal(invoices[0].outstanding_vnd, 50_000);
     assert.equal(requests.filter(item => item.path.endsWith('/allocate')).length, 0, 'Allocation requires a reviewed financial command');
     assert.equal(errors.length, 0);
-    fs.writeFileSync(path.join(output, 'test-results.json'), JSON.stringify({ passed: 15, errors }, null, 2));
-    console.log('PAYMENT UX: 15 checks passed.');
+    fs.writeFileSync(path.join(output, 'test-results.json'), JSON.stringify({ status: 'passed', errors }, null, 2));
+    console.log('PAYMENT UX: All checks passed.');
   } finally { await browser.close(); }
 })().catch(error => { console.error(error); process.exitCode = 1; });

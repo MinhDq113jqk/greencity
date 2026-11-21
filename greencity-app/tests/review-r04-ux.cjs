@@ -130,10 +130,10 @@ const notice={id:id.notice,domain_event_id:randomUUID(),template_code:'MANDATORY
     await page.goto(process.env.UX_BASE_URL||'http://127.0.0.1:3100/');
     await page.getByLabel('Tên đăng nhập').fill(`${role}.review`);await page.getByLabel('Mật khẩu').fill('browser-only-password');await page.getByRole('button',{name:'Đăng nhập',exact:true}).click();
     await page.getByRole('navigation',{name:'Điều hướng chính'}).getByRole('button',{name:'Dịch vụ cư dân',exact:true}).click();
-    await page.getByLabel('Tòa nhà',{exact:true}).selectOption(id.building);await page.getByLabel('Căn hộ',{exact:true}).selectOption(id.unit);
     return page;
   };
   const tab=async (page,name) => page.getByRole('navigation',{name:'Phân hệ dịch vụ cư dân'}).getByRole('button',{name,exact:true}).click();
+  const openFinance = page => page.getByRole('navigation', { name: 'Điều hướng chính' }).getByRole('button', { name: 'Tài chính và công nợ', exact: true }).click();
   const shot=async (page,name)=>page.screenshot({path:path.join(output,name),fullPage:true});
   const decision=async (page,row,action) => {
     const card=page.locator('.portal-record').filter({has:page.getByRole('heading',{name:row,exact:true})});
@@ -142,7 +142,7 @@ const notice={id:id.notice,domain_event_id:randomUUID(),template_code:'MANDATORY
     await card.getByRole('button',{name:'Xác nhận',exact:true}).click();
   };
   try {
-    const admin=await open('admin');await tab(admin,'Kiểm soát tài chính');await admin.getByRole('button',{name:'Hồ sơ tài chính',exact:true}).click();
+    const admin=await open('admin');await openFinance(admin);await admin.getByRole('button',{name:'Hồ sơ tài chính',exact:true}).click();
     const proposal=admin.locator('form').filter({has:admin.getByRole('heading',{name:'Lập đề nghị tài chính',exact:true})});
     for(const kind of ['ALLOCATE','CREDIT_USE','INVOICE_VOID','CREDIT','WRITE_OFF','PAYMENT_REVERSE','PAYMENT_REFUND','DEPOSIT_DEDUCT','DEPOSIT_RELEASE','DEPOSIT_REFUND','PERIOD_LOCK','PERIOD_REOPEN','ACCOUNT_OPEN','ACCOUNT_SUSPEND','ACCOUNT_RESUME','ACCOUNT_CLOSE']) {
       await proposal.getByLabel('Nghiệp vụ',{exact:true}).selectOption(kind);await proposal.getByLabel('Kỳ kế toán',{exact:true}).selectOption(id.period);
@@ -162,13 +162,17 @@ const notice={id:id.notice,domain_event_id:randomUUID(),template_code:'MANDATORY
     rejectSave=false;await proposal.getByRole('button',{name:'Lưu đề nghị từ bản xem trước',exact:true}).click();await admin.locator('.portal-record').getByRole('heading',{name:'Phân bổ thu tiền',exact:true}).waitFor();
     await decision(admin,'Phân bổ thu tiền','SUBMIT');await admin.getByText('Đã gửi',{exact:true}).waitFor();await decision(admin,'Phân bổ thu tiền','APPROVE');await admin.getByRole('alert').filter({hasText:'Người lập không được tự duyệt.'}).waitFor();check('FE-21.05','Từ chối tự duyệt giữ trạng thái đã gửi');
     await shot(admin,'finance-maker-rejection.png');
-    const director=await open('director');await tab(director,'Kiểm soát tài chính');await director.getByRole('button',{name:'Hồ sơ tài chính',exact:true}).click();await decision(director,'Phân bổ thu tiền','APPROVE');await director.getByText('Đã duyệt',{exact:true}).waitFor();await decision(director,'Phân bổ thu tiền','EXECUTE');await director.getByText('Chứng từ thực hiện: CT-R04-01',{exact:true}).waitFor();check('FE-21.02','Duyệt độc lập rồi thực hiện cập nhật fixture công nợ',invoice.outstanding_vnd===90000);
+    const director=await open('director');await openFinance(director);await director.getByRole('button',{name:'Hồ sơ tài chính',exact:true}).click();await decision(director,'Phân bổ thu tiền','APPROVE');await director.getByText('Đã duyệt',{exact:true}).waitFor();await decision(director,'Phân bổ thu tiền','EXECUTE');await director.getByText('Chứng từ thực hiện: CT-R04-01',{exact:true}).waitFor();check('FE-21.02','Duyệt độc lập rồi thực hiện cập nhật fixture công nợ',invoice.outstanding_vnd===90000);
     await director.getByRole('button',{name:'Lịch sử quyết định',exact:true}).click();await director.getByText(/CREATE · Căn cứ kiểm tra/).waitFor();check('FE-21.03','Lịch sử quyết định còn đọc được');
     await director.getByRole('button',{name:'Công nợ',exact:true}).click();await director.getByRole('heading',{name:'Lập hồ sơ theo dõi nợ',exact:true}).waitFor();
     const ar=director.locator('form').filter({has:director.getByRole('heading',{name:'Lập hồ sơ theo dõi nợ',exact:true})});
     for(const kind of ['DISPUTE','PROMISE','REMINDER']){await ar.getByLabel('Loại',{exact:true}).selectOption(kind);await ar.getByLabel('Hóa đơn',{exact:true}).selectOption(id.invoice);await ar.getByLabel('Số tiền (VND)',{exact:true}).fill('10000');await ar.getByLabel('Lý do / nội dung').fill('Theo dõi số nợ');if(kind==='PROMISE')await ar.getByLabel('Ngày cam kết trả').fill('2030-01-01');if(kind==='REMINDER')await ar.getByLabel('Nhắc phần đang tranh chấp').selectOption('no');await ar.getByRole('button',{name:'Ghi nhận',exact:true}).click();await director.getByText(`${kind} · 10.000 ₫`,{exact:true}).waitFor();check('FE-22.02',`${kind} tải lại hồ sơ riêng, giữ nguyên số dư`,invoice.outstanding_vnd===90000);}
     await shot(director,'receivables.png');
-    await tab(admin,'Cọc');await admin.getByRole('heading',{name:'Cọc hợp đồng thuê',exact:true}).waitFor();check('FE-23.01','Cọc thuê hiển thị đúng loại nguồn');check('FE-23.02','Hiển thị tiền yêu cầu, đang giữ và được hoàn',await admin.getByText(/Yêu cầu 100.000/).count()>0);await shot(admin,'lease-deposit.png');
+    await admin.getByRole('navigation', { name: 'Điều hướng chính' }).getByRole('button', { name: 'Dịch vụ cư dân', exact: true }).click();
+    await tab(admin, 'Cọc');
+    await admin.getByLabel('Tòa nhà', { exact: true }).selectOption(id.building);
+    await admin.getByLabel('Căn hộ', { exact: true }).selectOption(id.unit);
+    await admin.getByRole('heading',{name:'Cọc hợp đồng thuê',exact:true}).waitFor();check('FE-23.01','Cọc thuê hiển thị đúng loại nguồn');check('FE-23.02','Hiển thị tiền yêu cầu, đang giữ và được hoàn',await admin.getByText(/Yêu cầu 100.000/).count()>0);await shot(admin,'lease-deposit.png');
     await tab(admin,'Tài liệu');const upload=admin.locator('form').filter({has:admin.getByLabel('Tên tài liệu',{exact:true})});await upload.getByLabel('Tên tài liệu',{exact:true}).fill('Tài liệu kiểm tra');await upload.getByLabel('Tệp PDF / PNG / JPEG (tối đa 10 MB)').setInputFiles({name:'bad.txt',mimeType:'text/plain',buffer:Buffer.from('invalid')});await admin.getByRole('alert').filter({hasText:'Chọn tệp PDF'}).waitFor();check('FE-24.01','Sai loại tệp bị chặn trước upload',documents.length===0);
     await upload.getByLabel('Tệp PDF / PNG / JPEG (tối đa 10 MB)').setInputFiles({name:'review.pdf',mimeType:'application/pdf',buffer:Buffer.from('%PDF-1.4\n%%EOF\n')});await upload.getByRole('button',{name:'Tải tài liệu',exact:true}).click();await admin.getByRole('heading',{name:'Tài liệu kiểm tra',exact:true}).waitFor();check('FE-24.01','Tài liệu hợp lệ tải lại trong danh sách và input được xóa',await upload.locator('input[type=file]').inputValue()==='');const download=admin.waitForEvent('download');await admin.getByRole('button',{name:'Tải xuống',exact:true}).click();await download;check('FE-24.01','Tải tài liệu qua lời gọi API được xác thực');await shot(admin,'documents.png');
     await tab(admin,'Nội dung');await admin.getByLabel('Loại nội dung').selectOption('NOTICE');await admin.getByLabel('Tiêu đề',{exact:true}).fill('Thông báo R04');await admin.getByLabel('Công bố từ').fill('2026-10-11T12:00');await admin.getByLabel('Nội dung',{exact:true}).fill('Nội dung kiểm tra');await admin.getByRole('button',{name:'Lưu bản nháp',exact:true}).click();await admin.getByRole('heading',{name:'Thông báo R04',exact:true}).waitFor();check('FE-24.02','Soạn nội dung tạo DRAFT, chưa coi là công bố',contents[0].status==='DRAFT');

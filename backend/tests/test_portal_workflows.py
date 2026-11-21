@@ -81,9 +81,175 @@ def resource(case, kind, capacity=1, deposit=0):
 
 
 @isolated
-def test_dossier_scope_replay_approval_and_proof_download(portal_case):
+def test_person_contact_create_preserves_full_values_and_legacy_clients(portal_case):
     case = portal_case
-    body = {'unit_id': str(case['unit'].id), 'kind': 'PROFILE_CHANGE', 'title': 'Update synthetic profile', 'data': {'full_name': 'Synthetic updated resident'}, 'valid_from': str(date.today())}
+    path = '/property/persons'
+    body = {'full_name': 'Synthetic new profile', 'phone': '+1 202 555 0100', 'email': 'new-contact@example.invalid'}
+    assert post(case, path, body).status_code == 403
+    assert post(case, path, {**body, 'phone': '***0100'}, 'cskh').status_code == 422
+    key = 'person-' + uuid4().hex
+    created = post(case, path, body, 'cskh', key=key)
+    assert created.status_code == 201
+    person = created.json()
+    assert person['phone'] == body['phone'] and person['email'] == body['email']
+    assert person['phone_masked'] == '***0100' and person['email_masked'] == 'n***@example.invalid'
+    assert post(case, path, body, 'cskh', key=key).json()['id'] == person['id']
+    legacy = post(case, path, {'full_name': 'Synthetic legacy profile',
+        'phone_masked': '***0101', 'email_masked': 'o***@example.invalid'}, 'cskh')
+    assert legacy.status_code == 201
+    assert legacy.json()['phone'] is None and legacy.json()['email'] is None
+    roster = case['client'].get('/api/v1/portal' + path, headers=case['auth']['cskh']).json()['items']
+    assert next(row for row in roster if row['id'] == person['id'])['email'] == body['email']
+    assert case['client'].get('/api/v1/portal' + path, headers=case['auth']['resident']).status_code == 403
+
+
+@isolated
+def test_person_lookup_requires_identifier_caps_results_and_respects_unit_grants(resident_request_case):
+    from app.core.security import hash_password
+    from app.models.account import Account
+    from app.models.person import Person, UnitPersonRelationship
+    case = resident_request_case
+    name = "Tra cứu người thuê kiểm thử"
+    password = secrets.token_urlsafe(24)
+    username = "synthetic_lookup_" + uuid4().hex
+    with case["database"].get_session() as session:
+        staff = Account(tenant_id=case["tenant"].id, username=username, full_name="Synthetic lookup staff",
+                        hashed_password=hash_password(password))
+        session.add(staff)
+        session.flush()
+        session.add(AccountRole(account_id=staff.id, role="cskh", site_id=case["site"].id,
+                                building_id=case["building"].id))
+        for index in range(8):
+            outside = index == 7
+            person = Person(tenant_id=case["tenant"].id, full_name=name.upper() if index % 2 else name, phone_masked="***0123",
+                            email_masked="t***@example.invalid", phone="+84 912 340 123",
+                            email="tenant@example.invalid")
+            session.add(person)
+            session.flush()
+            session.add(UnitPersonRelationship(
+                tenant_id=case["tenant"].id, person_id=person.id,
+                site_id=case["other_site" if outside else "site"].id,
+                building_id=case["other_building" if outside else "building"].id,
+                unit_id=case["other_unit" if outside else "unit"].id,
+                relationship_type="family_member", valid_from=date(2025, 1, 1)))
+        outside_id = str(person.id)
+        session.commit()
+    login = case["client"].post("/api/v1/auth/login", json={"username": username, "password": password})
+    assert login.status_code == 200
+    headers = {"Authorization": "Bearer " + login.json()["access_token"]}
+    case = {**case, "auth": {**case["auth"], "lookup_staff": headers}}
+    path = "/property/persons/search"
+    assert post(case, path, {"method": "name", "value": name}, "lookup_staff").status_code == 422
+    assert post(case, path, {"method": "phone", "value": "0912340123"}).status_code == 403
+    result = post(case, path, {"method": "phone", "value": "0912-340-123"}, "lookup_staff")
+    assert result.status_code == 200, result.text
+    assert "no-store" in result.headers["cache-control"]
+    matches = result.json()
+    assert len(matches["items"]) == 5 and matches["has_more"]
+    for row in matches["items"]:
+        assert row["id"] != outside_id
+        assert "phone" not in row and "email" not in row
+        assert row["phone_masked"] == "***0123"
+        assert [unit["id"] for unit in row["units"]] == [str(case["unit"].id)]
+    selected_id = matches["items"][1]["id"]
+    assert [row["id"] for row in post(case, path, {"method": "code", "value": selected_id}, "lookup_staff").json()["items"]] == [selected_id]
+    assert post(case, path, {"method": "code", "value": outside_id}, "lookup_staff").json() == {"items": [], "has_more": False}
+    email = post(case, path, {"method": "email", "value": "RESIDENT@EXAMPLE.INVALID"}, "lookup_staff").json()["items"]
+    assert [row["id"] for row in email] == [str(case["residents"]["resident"][1].id)]
+    assert email[0]["email_masked"] == "r***@example.invalid"
+    params = {"method": "name", "value": name.upper(), "unit_id": str(case["unit"].id)}
+    assert post(case, path, params, "lookup_staff").json()["has_more"]
+    history = case["client"].get(f'/api/v1/portal/property/units/{case["unit"].id}/history',
+                                 params={"person_id": selected_id}, headers=headers).json()
+    assert {row["person_id"] for row in history["relationships"]} == {selected_id}
+    assert "invoices" not in history
+
+
+@isolated
+def test_location_lookup_returns_only_matching_units_and_spaces(resident_request_case):
+    from app.models.property import PropertyNode
+    case = resident_request_case
+    with case["database"].get_session() as session:
+        for key, status in (("", "ACTIVE"), ("", "INACTIVE"), ("other_", "ACTIVE")):
+            session.add(PropertyNode(
+                tenant_id=case["tenant"].id, site_id=case[key + "site"].id,
+                building_id=case[key + "building"].id, account_id=case["staff"].id,
+                code="SPACE-" + key + status, name="TẦNG TRA CỨU", kind="FLOOR",
+                status=status, data={"floor_number": 1},
+            ))
+        session.commit()
+    client = case["client"]
+    headers = case["auth"]["cskh"]
+    code = case["unit"].unit_number.lower()
+    unit_path = "/api/v1/units/search"
+    response = client.get(unit_path, params={"code": code, "building_code": "b1"}, headers=headers)
+    assert response.status_code == 200, response.text
+    data = response.json()
+    assert [item["id"] for item in data["items"]] == [str(case["unit"].id)]
+    assert "residents" not in data["items"][0]
+    assert client.get(unit_path, params={"code": case["other_unit"].unit_number}, headers=headers).json()["items"] == []
+    assert client.get(unit_path, headers=headers).status_code == 422
+
+    nodes_path = "/api/v1/portal/property/nodes/search"
+    response = client.get(nodes_path, params={
+        "value": "tầng tra cứu", "building_id": str(case["building"].id), "kind": "FLOOR", "active_only": True,
+    }, headers=headers)
+    assert response.status_code == 200, response.text
+    assert [(row["code"], row["can_manage"]) for row in response.json()["items"]] == [("SPACE-ACTIVE", True)]
+    matches = client.get(nodes_path, params={"value": "tầng tra cứu"}, headers=headers).json()["items"]
+    assert {row["code"] for row in matches} == {"SPACE-ACTIVE", "SPACE-INACTIVE"}
+    buildings = client.get("/api/v1/portal/property/buildings", params={"include_units": False}, headers=headers).json()
+    assert len(buildings["items"]) == 1 and buildings["units"] == []
+
+
+@isolated
+def test_person_history_keeps_invoices_with_the_recorded_payer(portal_case):
+    from app.models.billing import BillingRun, FeePolicy, FeePolicyVersion
+    case = portal_case
+    scope = {field + "_id": case[field].id for field in ("tenant", "site", "building")}
+    former = str(case["residents"]["resident"][1].id)
+    current = str(case["residents"]["housemate"][1].id)
+    with case["database"].get_session() as session:
+        account = BillingAccount(**scope, unit_id=case["unit"].id, account_number="TEST-LOOKUP",
+                                 opened_on=date(2026, 1, 1))
+        policy = FeePolicy(**scope, code="TEST-LOOKUP", name="Synthetic fees")
+        session.add_all([account, policy])
+        session.flush()
+        version = FeePolicyVersion(**scope, fee_policy_id=policy.id, version_number=1,
+                                   effective_from=date(2026, 1, 1), unit_rate_vnd=100)
+        session.add(version)
+        session.flush()
+        for month, payers in enumerate(([former], [current], [former, current], []), start=1):
+            period = AccountingPeriod(**scope, period_key=f"2026-{month:02}", period_start=date(2026, month, 1),
+                                      period_end=date(2026, month, 28))
+            session.add(period)
+            session.flush()
+            run = BillingRun(**scope, accounting_period_id=period.id, fee_policy_version_id=version.id,
+                             run_key=f"synthetic-{month}", status="POSTED")
+            session.add(run)
+            session.flush()
+            session.add(BillingInvoice(**scope, billing_account_id=account.id, accounting_period_id=period.id,
+                billing_run_id=run.id, invoice_number=f"TEST-INVOICE-{month}", status="ISSUED", issued_on=period.period_end,
+                total_vnd=100, outstanding_vnd=100,
+                responsibility_snapshot={"episodes": [{"person_id": person_id} for person_id in payers]}))
+        session.commit()
+    path = f'/api/v1/portal/property/units/{case["unit"].id}/history'
+    response = case["client"].get(path, params={"person_id": former}, headers=case["auth"]["cskh"])
+    assert response.status_code == 200, response.text
+    invoices = {row["invoice_number"]: row for row in response.json()["invoices"]}
+    assert set(invoices) == {"TEST-INVOICE-1", "TEST-INVOICE-3"}
+    assert invoices["TEST-INVOICE-1"]["outstanding_vnd"] == 100
+    assert invoices["TEST-INVOICE-3"]["shared_responsibility"]
+    assert invoices["TEST-INVOICE-3"]["outstanding_vnd"] is None
+    assert case["client"].get(path, params={"person_id": former}, headers=case["auth"]["resident"]).status_code == 403
+
+
+@isolated
+def test_dossier_scope_replay_approval_and_proof_download(portal_case):
+    from app.models.resident_portal import PortalDossierEvent
+    case = portal_case
+    contacts = {'phone': '+1 202 555 0102', 'email': 'approved-contact@example.invalid'}
+    body = {'unit_id': str(case['unit'].id), 'kind': 'PROFILE_CHANGE', 'title': 'Update synthetic profile', 'data': {'full_name': 'Synthetic updated resident', **contacts}, 'valid_from': str(date.today())}
     denied = post(case, '/dossiers', {**body, 'unit_id': str(case['other_unit'].id)})
     assert denied.status_code == 404
     key = 'dossier-' + uuid4().hex
@@ -95,7 +261,19 @@ def test_dossier_scope_replay_approval_and_proof_download(portal_case):
     assert action(case, f"/dossiers/{row['id']}/actions", row, 'APPROVE', actor='resident').status_code == 403
     approved = action(case, f"/dossiers/{row['id']}/actions", row, 'APPROVE')
     assert approved.status_code == 200, approved.text
-    assert case['client'].get('/api/v1/portal/profile', headers=case['auth']['resident']).json()['person']['full_name'] == body['data']['full_name']
+    profile = case['client'].get('/api/v1/portal/profile', headers=case['auth']['resident']).json()['person']
+    assert {field: profile[field] for field in body['data']} == body['data']
+    housemate = case['client'].get('/api/v1/portal/profile', headers=case['auth']['housemate']).json()['person']
+    assert housemate['id'] != profile['id'] and housemate['email'] != contacts['email']
+    unit = case['client'].get(f"/api/v1/units/{case['unit'].id}/360", headers=case['auth']['cskh']).json()
+    projected = next(row for row in unit['residents'] if row['person_id'] == profile['id'])
+    assert not contacts.keys() & projected.keys()
+    assert projected['phone_masked'] == '***0102' and projected['email_masked'] == 'a***@example.invalid'
+    with case['database'].get_session() as session:
+        event = session.scalar(select(PortalDossierEvent).where(
+            PortalDossierEvent.dossier_id == row['id'], PortalDossierEvent.action == 'PROFILE_APPLIED'))
+        assert event is not None
+        assert not any(contacts.keys() & event.snapshot[key].keys() for key in ('before', 'after'))
     stale = action(case, f"/dossiers/{row['id']}/actions", row, 'REJECT')
     assert stale.status_code == 409
     uploaded = case['client'].post('/api/v1/portal/documents', params={'unit_id': str(case['unit'].id), 'title': 'Synthetic proof'}, content=b'%PDF-1.4\nsynthetic\n%%EOF',

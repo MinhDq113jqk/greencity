@@ -4,7 +4,7 @@ const path = require('node:path');
 const { randomUUID } = require('node:crypto');
 const { chromium } = require('playwright');
 
-const output = path.resolve(__dirname, '../artifacts/billing-ux');
+const output = process.env.BILLING_UX_ARTIFACT_DIR || path.resolve(__dirname, '../artifacts/billing-ux');
 fs.mkdirSync(output, { recursive: true });
 const token = randomUUID();
 const checkerToken = randomUUID();
@@ -67,6 +67,25 @@ function invoiceFor(run) {
     if (url.pathname.endsWith('/auth/login')) return respond({ access_token: body.username === checker.username ? checkerToken : token });
     if (url.pathname.endsWith('/auth/me')) return respond(actor);
     if (url.pathname.endsWith('/service-requests')) return respond({ items: [], page: 1, page_size: 20, total: 0 });
+    if (url.pathname.endsWith('/portal/options')) return respond({
+      buildings: [{ id: buildingId, name: 'Tòa B1' }], units: [{ id: billingAccount.unit_id, unit_number: 'B101', building_id: buildingId }],
+    });
+    if (url.pathname.endsWith('/portal/operations/catalog')) return respond({
+      items: [{ kind: 'FEE_PUBLICATION', schema: { properties: { fee_version_id: { type: 'string' } }, required: ['fee_version_id'] } }],
+    });
+    if (url.pathname.endsWith('/portal/operations/options')) return respond({
+      all_fee_versions: policies.flatMap(policy => policy.versions.map(version => ({
+        id: version.id, label: policy.code, building_id: policy.building_id,
+      }))),
+    });
+    if (url.pathname.endsWith('/portal/operations/records')) return respond({ items: [] });
+    if (url.pathname.endsWith('/portal/resources')) return respond({ items: [{
+      id: 'parking', building_id: buildingId, kind: 'PARKING', name: 'Bãi xe B1', capacity: 25, fee_vnd: 120000, deposit_vnd: 0, status: 'OPEN',
+      version: 1, policy: { quota_per_unit: 1, offer_minutes: 30, credential_days: 365 },
+    }] });
+    if (['/portal/payment-intents', '/portal/fee-sources', '/portal/invoices'].some(suffix => url.pathname.endsWith(suffix))) {
+      return respond({ items: [] });
+    }
     if (url.pathname.endsWith('/portal/finance/options')) return respond({ accounts: [billingAccount], periods, invoices, payments: [], credits: [], deposits: [], staff_accounts: [user, checker] });
     if (url.pathname.endsWith('/portal/finance/reviews')) return respond({ items: reviews });
     if (url.pathname.endsWith('/portal/finance/commands')) return respond({ items: [] });
@@ -121,8 +140,8 @@ function invoiceFor(run) {
     await page.getByLabel('Tên đăng nhập').fill(actor.username);
     await page.getByLabel('Mật khẩu').fill('browser-only-password');
     await page.getByRole('button', { name: 'Đăng nhập', exact: true }).click();
-    await page.getByRole('navigation', { name: 'Điều hướng chính' }).getByRole('button', { name: 'Tài chính & Công nợ', exact: true }).click();
-    await page.getByRole('heading', { name: 'Thiết lập phí và phát hành hóa đơn', exact: true }).waitFor();
+    await page.getByRole('navigation', { name: 'Điều hướng chính' }).getByRole('button', { name: 'Tài chính và công nợ', exact: true }).click();
+    await page.getByRole('heading', { name: 'Tài chính và công nợ', exact: true }).waitFor();
     return page;
   };
   const card = page => page.locator('#finance-control-panel article.portal-record').filter({ hasText: periods[0].id }).first();
@@ -135,26 +154,45 @@ function invoiceFor(run) {
   };
   try {
     const page = await openAs(user);
+    const financeNav = page.getByRole('navigation', { name: 'Phân hệ tài chính và công nợ' });
+    await financeNav.getByRole('button', { name: 'Thiết lập chi phí', exact: true }).click();
+    await page.getByLabel('Tòa nhà', { exact: true }).selectOption(buildingId);
     const policyForm = page.getByRole('heading', { name: 'Chính sách phí cơ bản', exact: true }).locator('..');
-    await policyForm.getByLabel('Tòa nhà').selectOption(buildingId);
-    await policyForm.getByLabel('Mã policy').fill('PHI-QL-NEXT');
-    await policyForm.getByLabel('Tên policy').fill('Biểu phí kỳ tiếp theo');
+    await policyForm.getByLabel('Cách tính').selectOption('SERVICE_UNIT');
+    await policyForm.getByLabel('Đơn giá (đồng/m³)').waitFor();
+    await policyForm.getByLabel('Loại đo').selectOption('ELECTRICITY');
+    await policyForm.getByLabel('Đơn giá (đồng/kWh)').waitFor();
+    await policyForm.getByLabel('Cách tính').selectOption('UNIT_AREA_M2');
+    await page.getByRole('heading', { name: 'Xem tác động và công bố biểu phí', exact: true }).waitFor();
+    await page.getByRole('heading', { name: 'Bãi xe B1', exact: true }).waitFor();
+    check('accountants can read parking rates without edit controls', await page.getByRole('button', { name: 'Sửa chính sách', exact: true }).count() === 0);
+    await policyForm.getByLabel('Mã biểu phí').fill('PHI-QL-NEXT');
+    await policyForm.getByLabel('Tên biểu phí').fill('Biểu phí kỳ tiếp theo');
     await policyForm.getByLabel('Hiệu lực từ').fill('2026-11-01');
-    await policyForm.getByLabel('Đơn giá (VND/m²)').fill('12000');
+    await policyForm.getByLabel('Đơn giá (đồng/m²)').fill('12000');
     await policyForm.getByLabel('Làm tròn (VND)').fill('1');
     await policyForm.getByRole('button', { name: 'Lưu biểu phí nháp', exact: true }).click();
     await page.getByText('Đã lưu bản nháp PHI-QL-NEXT.', { exact: false }).waitFor();
     check('new fee policy stays an unpublished draft', policies.length === 4 && policies.at(-1).versions[0].published_at === null);
+    await page.getByRole('option', { name: 'PHI-QL-NEXT', exact: true }).waitFor({ state: 'attached' });
+    check('the publication form immediately offers the saved draft', await page.getByRole('option', { name: 'PHI-TOA-KHAC', exact: true }).count() === 0);
+    await page.getByRole('heading', { name: 'Tài chính và công nợ', exact: true }).scrollIntoViewIfNeeded();
+    await page.screenshot({ path: path.join(output, 'finance-fee-settings.png') });
+    await page.setViewportSize({ width: 375, height: 812 });
+    check('finance tabs wrap within a narrow viewport', await financeNav.evaluate(node => node.scrollWidth <= node.clientWidth));
+    await page.screenshot({ path: path.join(output, 'finance-fee-settings-narrow.png') });
+    await page.setViewportSize({ width: 1440, height: 900 });
 
+    await financeNav.getByRole('button', { name: 'Hóa đơn và công nợ', exact: true }).click();
     const periodForm = page.getByRole('heading', { name: 'Mở kỳ kế toán', exact: true }).locator('..');
     await periodForm.getByLabel('Tòa nhà').selectOption(buildingId);
     await periodForm.getByLabel('Mã kỳ').fill('2026-10');
     await periodForm.getByLabel('Bắt đầu').fill('2026-10-01');
     await periodForm.getByLabel('Kết thúc').fill('2026-10-31');
-    await periodForm.getByLabel('Cutoff').fill('2026-10-15T00:00');
+    await periodForm.locator('input[type="datetime-local"]').fill('2026-10-15T00:00');
     await periodForm.getByRole('button', { name: 'Mở kỳ', exact: true }).click();
     const runPanel = page.getByRole('region', { name: 'Tính nháp định kỳ', exact: true });
-    await runPanel.getByRole('option', { name: /2026-10.*OPEN/ }).waitFor({ state: 'attached' });
+    await runPanel.getByRole('option', { name: /2026-10/ }).waitFor({ state: 'attached' });
     await runPanel.getByLabel('Kỳ', { exact: true }).selectOption(periods[0].id);
     check('unpublished policy is excluded from billing run choices', await runPanel.getByRole('option', { name: /PHI-QL-NEXT/ }).count() === 0);
     check('policy from another building is excluded', await runPanel.getByRole('option', { name: /PHI-TOA-KHAC/ }).count() === 0);
@@ -173,6 +211,12 @@ function invoiceFor(run) {
     check('maker cannot approve their own review and no debt is created', reviews[0].status === 'SUBMITTED' && invoices.length === 0);
 
     const checkerPage = await openAs(checker);
+    const checkerNav = checkerPage.getByRole('navigation', { name: 'Phân hệ tài chính và công nợ' });
+    await checkerNav.getByRole('button', { name: 'Thiết lập chi phí', exact: true }).click();
+    await checkerPage.getByLabel('Tòa nhà', { exact: true }).selectOption(buildingId);
+    await checkerPage.getByRole('button', { name: 'Sửa chính sách', exact: true }).click();
+    check('authorized managers can edit a parking fee in Finance', await checkerPage.getByRole('heading', { name: 'Cập nhật chính sách', exact: true }).isVisible());
+    await checkerNav.getByRole('button', { name: 'Hóa đơn và công nợ', exact: true }).click();
     await decide(checkerPage, 'APPROVE', 'Đã duyệt');
     check('approval comes from an independent account', reviews[0].approved_by_id === checker.account_id && checker.account_id !== reviews[0].account_id);
     await page.locator('#finance-control-panel').getByRole('button', { name: 'Làm mới', exact: true }).click();
@@ -183,6 +227,10 @@ function invoiceFor(run) {
     await page.getByLabel('Hóa đơn đã phát hành').scrollIntoViewIfNeeded();
     await page.screenshot({ path: path.join(output, 'billing-golden-flow.png'), fullPage: false });
     await card(page).screenshot({ path: path.join(output, 'billing-issued-review.png') });
+    await financeNav.getByRole('button', { name: 'Nguồn phí và thanh toán', exact: true }).click();
+    await page.getByRole('heading', { name: 'Nguồn phí đã đăng ký', exact: true }).waitFor();
+    await page.getByLabel('Căn hộ', { exact: true }).selectOption(billingAccount.unit_id);
+    check('charge sources and payment history live under Finance', await page.getByRole('heading', { name: 'Lịch sử lệnh thanh toán', exact: true }).isVisible());
 
     const financialRequests = requests.filter(item => item.path.includes('/billing/') || item.path.includes('/portal/finance/'));
     const commands = financialRequests.filter(item => item.method === 'POST');

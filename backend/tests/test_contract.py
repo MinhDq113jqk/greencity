@@ -422,11 +422,11 @@ def test_r6_resident_openapi_surface_has_only_intended_methods(contract_client):
 
 def test_readiness_requires_exact_schema_head(contract_client):
     http, database = contract_client
-    database.current_revision.return_value = "0026"
+    database.current_revision.return_value = "0027"
     response = http.get("/api/v1/readiness")
     assert response.status_code == 200
     assert response.json() == {
-        "status": "ready", "database": "connected", "schema_revision": "0026",
+        "status": "ready", "database": "connected", "schema_revision": "0027",
     }
     database.current_revision.return_value = "0019"
     response = http.get("/api/v1/readiness")

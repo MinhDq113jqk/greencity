@@ -1,3 +1,4 @@
+import { message as copyText } from "../preferences/messages.js";
 import React from 'react';
 
 export const GreenCityLogo = ({ collapsed = false, className = "" }) => {
@@ -39,13 +40,8 @@ export const GreenCityLogo = ({ collapsed = false, className = "" }) => {
             <span className="font-bold text-lg tracking-tight text-slate-900 leading-none">
               Green<span className="text-emerald-600">City</span>
             </span>
-            <span className="text-[10px] uppercase font-semibold tracking-wider px-1.5 py-0.5 rounded bg-emerald-100/70 text-emerald-800 leading-none">
-              Urban
-            </span>
           </div>
-          <span className="text-[11px] text-slate-500 font-medium tracking-normal mt-0.5 leading-tight">
-            Quản trị Vận hành Đô thị
-          </span>
+          <span className="text-[11px] text-slate-500 font-medium tracking-normal mt-0.5 leading-tight">{copyText("Quản trị Vận hành Đô thị ")}</span>
         </div>
       )}
     </div>

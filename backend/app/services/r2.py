@@ -75,7 +75,7 @@ def audit(
     action: str,
     resource_type: str,
     resource_id: UUID,
-    building_id: UUID | None,
+    building_id: UUID | None = None,
     before: dict | None = None,
     after: dict | None = None,
     reason: str | None = None,

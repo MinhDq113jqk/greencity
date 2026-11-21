@@ -67,6 +67,28 @@ const jsonResponse = (payload, status = 200, id = correlationId) => new Response
   headers: { 'Content-Type': 'application/json', 'X-Correlation-ID': id },
 });
 
+test('lookup distinguishes a missing backend route from scope errors and supports building codes', async () => {
+  const unitId = randomUUID();
+  const calls = [];
+  const responses = [
+    jsonResponse({ error: { code: 'ERR-NOTFOUND' } }, 404),
+    jsonResponse({ error: { code: 'ERR-SCOPE-NOTFOUND' } }, 404),
+    jsonResponse({ items: [{ id: unitId, unit_number: 'TEST-01' }], has_more: false }),
+  ];
+  const client = createApiClient({ baseUrl: '/api/v1', fetchImpl: async (url, options) => {
+    calls.push({ url, options });
+    return responses.shift();
+  } });
+  const identity = { method: 'code', value: randomUUID() };
+  await assert.rejects(client.lookupPerson(identity), { code: 'ERR-PERSON-LOOKUP-UNAVAILABLE' });
+  await assert.rejects(client.lookupPerson(identity), { code: 'ERR-SCOPE-NOTFOUND' });
+  const units = await client.lookupUnits({ code: 'TEST-01', building_code: 'B1' });
+  assert.equal(units.items[0].id, unitId);
+  assert.equal(calls[0].url, '/api/v1/portal/property/persons/search');
+  assert.equal(calls[0].options.method, 'POST');
+  assert.equal(calls[2].url, '/api/v1/units/search?code=TEST-01&building_code=B1');
+});
+
 test('fee preview passes its server version/hash to posting and exposes a stale calculation error', async () => {
   const sourceId = randomUUID(); const periodId = randomUUID(); const token = randomUUID(); const calls = [];
   const preview = { source_version: 3, calculation_hash: 'a'.repeat(64), posted_invoice_id: null,
@@ -664,7 +686,7 @@ test('account menus are derived only from roles returned by /auth/me', () => {
   assert.ok(canViewTab(cskh, 'residents'));
   assert.ok(canViewTab(cskh, 'settings'));
   assert.ok(!canViewTab(cskh, 'refund-form'));
-  assert.match(cskh.scope, /Phạm vi do máy chủ cấp/);
+  assert.equal(cskh.site, userInfo().allowed_sites[0].name);
 
   const siteTwo = '66666666-6666-4666-8666-666666666666';
   const switched = createAuthenticatedAccount({

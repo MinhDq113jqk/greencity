@@ -160,7 +160,8 @@ fs.mkdirSync(output, { recursive: true });
 
     // Verify Executive Dashboard is rendered on overview
     await page.locator('.executive-dashboard').waitFor();
-    check('Director sees Executive Dashboard', await page.getByText('BẢNG ĐIỀU HÀNH TỔNG HỢP CAP-BI (R5)').isVisible());
+    check('Director sees Executive Dashboard', await page.locator('.executive-scope-banner').getByText('Bảng điều hành', { exact: true }).isVisible());
+    check('Dashboard does not show internal reference codes', !/CAP-BI|\(R5\)|AC-25/.test(await page.locator('.executive-dashboard').innerText()));
     check('Scope banner shows active site', await page.getByRole('heading', { name: 'GreenCity Central' }).isVisible());
 
     // Verify 5 real KPI cards
@@ -194,7 +195,8 @@ fs.mkdirSync(output, { recursive: true });
     // Click Open Incidents KPI card
     await page.getByRole('button', { name: /Sự cố an ninh đang mở/i }).click();
     await page.locator('.drilldown-dialog').waitFor();
-    check('Drill-down dialog opens on click', await page.getByText('ĐỐI SOÁT BẢN GHI NGUỒN (AC-25)').isVisible());
+    check('Drill-down dialog opens on click', await page.locator('.drilldown-dialog').getByText('Đối soát bản ghi nguồn', { exact: true }).isVisible());
+    check('Drill-down does not show internal reference codes', !/AC-25/.test(await page.locator('.drilldown-dialog').innerText()));
     check('Drill-down displays source records', await page.getByText('INC-2026-09-001').isVisible());
     check('Drill-down displays second source record', await page.getByText('INC-2026-09-002').isVisible());
 
@@ -203,7 +205,8 @@ fs.mkdirSync(output, { recursive: true });
     // Click Audit button in row
     await page.getByRole('button', { name: 'Xem lịch sử thay đổi của tài nguyên này' }).first().click();
     await page.locator('.audit-dialog').waitFor();
-    check('Audit Explorer dialog opens from drill-down row', await page.getByText('SecurityIncidentReported').isVisible());
+    await page.locator('.audit-dialog').getByText('Đã ghi nhận sự cố an ninh', { exact: true }).waitFor();
+    check('Audit Explorer displays the localized event name');
     check('Audit timeline keeps drill-down resource and cutoff filters',
       auditRequest?.searchParams.get('resource_type') === 'SecurityIncident'
       && auditRequest?.searchParams.get('resource_id') === incidentId

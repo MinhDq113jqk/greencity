@@ -9,7 +9,7 @@ export const navItems = [
   { id: 'parcels', label: 'Bưu phẩm & Bàn giao', icon: 'Package' },
   { id: 'residents', label: 'Khách hàng & Cư dân', icon: 'Users' },
   { id: 'portal', label: 'Dịch vụ cư dân', icon: 'Users' },
-  { id: 'assistant', label: 'Trợ lý & CSKH', icon: 'Sparkles' },
+  { id: 'assistant', label: 'GreenAssistant', icon: 'Sparkles' },
   { id: 'finance', label: 'Tài chính & Công nợ', icon: 'BadgePercent' },
   { id: 'imports', label: 'Nhập dữ liệu căn hộ', icon: 'Upload' },
   { id: 'notifications', label: 'Thông báo', icon: 'Bell' },

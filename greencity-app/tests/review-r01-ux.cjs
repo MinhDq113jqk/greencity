@@ -102,7 +102,7 @@ const check = (name, value = true) => { assert.ok(value, name); checks.push(name
     check('missing-unit notice fits within the mobile viewport', await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth));
     await screenshot('resident-missing-unit-mobile.png');
     await notice.getByRole('button', { name: 'Mở Trợ lý & CSKH', exact: true }).click();
-    await page.getByRole('heading', { name: 'Trợ lý & hỗ trợ trực tiếp', exact: true }).waitFor();
+    await page.getByRole('heading', { name: 'GreenAssistant', exact: true }).waitFor();
     check('support navigation works without an effective unit', await page.getByLabel('Nội dung cần hỗ trợ').isVisible() && privateRequests.length === 0);
     await screenshot('resident-support-mobile.png');
 

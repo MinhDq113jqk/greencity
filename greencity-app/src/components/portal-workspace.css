@@ -1,41 +1,66 @@
 .portal-page { display: grid; gap: 20px; }
 .portal-form, .portal-record, .portal-empty { padding: 22px; border-radius: 14px; }
 .portal-grid { display: grid; grid-template-columns: repeat(auto-fit,minmax(min(100%,240px),1fr)); gap: 16px; margin: 16px 0; }
-.portal-field { display: flex; flex-direction: column; gap: 7px; color: var(--text-primary,#263830); font-size: 14px; }
+.person-lookup { grid-column: 1 / -1; min-inline-size: 0; margin: 0; padding: 12px; border: 1px solid var(--line); border-radius: 8px; }
+.person-lookup legend { padding-inline: 6px; font-weight: 650; }
+.person-lookup-fields { display: grid; grid-template-columns: repeat(auto-fit,minmax(min(100%,180px),1fr)); align-items: end; gap: 12px; }
+.person-lookup-fields button, .person-lookup-row button { min-height: 44px; }
+.person-lookup-results { display: grid; gap: 8px; margin-top: 12px; }
+.person-lookup-row { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 12px; padding: 8px 0; }
+.person-lookup-row + .person-lookup-row { border-top: 1px solid var(--line); }
+.person-summary { display: grid; gap: 4px; min-width: 0; overflow-wrap: anywhere; }
+.resident-page.property-workflow { gap: 14px; padding: 12px 0 24px; }
+.property-workflow .resident-page-heading { margin-bottom: 0; }
+.property-lookups { display: grid; grid-template-columns: repeat(auto-fit,minmax(min(100%,600px),1fr)); align-items: start; gap: 12px; }
+.property-lookups > .person-lookup { grid-column: auto; background: var(--theme-surface, white); }
+.property-lookups .person-lookup-fields { display: flex; flex-wrap: wrap; }
+.property-lookups .person-lookup-fields > .portal-field { flex: 1 1 146px; min-width: 0; }
+.property-lookups .person-lookup-fields > button { flex: 0 0 auto; min-width: 92px; }
+.property-actions { display: flex; flex-wrap: wrap; gap: 8px; }
+.property-history { display: grid; gap: 12px; }
+.property-history summary { cursor: pointer; font-weight: 650; }
+.portal-field { display: flex; flex-direction: column; gap: 7px; color: var(--text-primary, var(--ink-green, #263830)); font-size: 14px; }
 .portal-field > span { font-weight: 600; }
-.portal-field input, .portal-field select, .portal-field textarea { width: 100%; min-height: 44px; padding: 10px 12px; border: 1px solid var(--border,#cbd8d0); border-radius: 8px; background: var(--surface,#fff); color: inherit; font: inherit; box-sizing: border-box; }
+.portal-field input, .portal-field select, .portal-field textarea { width: 100%; min-height: 44px; padding: 10px 12px; border: 1px solid var(--border, var(--theme-line, #cbd8d0)); border-radius: 8px; background: var(--theme-surface, var(--theme-surface, #fff)); color: inherit; font: inherit; box-sizing: border-box; }
 .portal-field textarea { resize: vertical; }
-.portal-field input:focus-visible, .portal-field select:focus-visible, .portal-field textarea:focus-visible, .portal-page button:focus-visible { outline: 3px solid #70ad87; outline-offset: 3px; }
+.portal-field input:focus-visible, .portal-field select:focus-visible, .portal-field textarea:focus-visible, .portal-page button:focus-visible { outline: 3px solid var(--line-green, #70ad87); outline-offset: 3px; }
 .portal-page button { min-height: 44px; cursor: pointer; }
 .portal-page button:disabled { opacity: .6; cursor: wait; }
 .portal-records { display: grid; gap: 14px; }
 .portal-record-head { display: flex; gap: 12px; justify-content: space-between; align-items: flex-start; flex-wrap: wrap; }
 .portal-record-head h2, .portal-record-head h3 { display: flex; gap: 8px; align-items: center; font-size: 18px; margin: 0 0 8px; }
 .portal-record p, .portal-form p { line-height: 1.6; overflow-wrap: anywhere; }
-.portal-record small, .portal-help { color: #52685c; }
-.portal-badge { padding: 6px 10px; border-radius: 20px; background: #edf3ef; color: #315340; font-size: 13px; font-weight: 600; }
-.portal-badge.status-rejected, .portal-badge.status-failed, .portal-badge.status-lost { background: #fff0ee; color: #923a31; }
-.portal-badge.status-waiting_info, .portal-badge.status-reconciliation, .portal-badge.status-awaiting_deposit { background: #fff4d9; color: #745319; }
+.portal-record small, .portal-help { color: var(--ink-green, #52685c); }
+.portal-badge { padding: 6px 10px; border-radius: 20px; background: var(--surface-raised, #edf3ef); color: var(--ink-green, #315340); font-size: 13px; font-weight: 600; }
+.portal-badge.status-rejected, .portal-badge.status-failed, .portal-badge.status-lost { background: var(--surface-red, #fff0ee); color: var(--ink-red, #923a31); }
+.portal-badge.status-waiting_info, .portal-badge.status-reconciliation, .portal-badge.status-awaiting_deposit { background: var(--surface-amber, #fff4d9); color: var(--ink-amber, #745319); }
 .portal-actions { display: flex; flex-wrap: wrap; gap: 10px; margin-top: 14px; align-items: flex-start; }
-.portal-action-form, .portal-upload { display: grid; gap: 12px; margin-top: 12px; padding: 14px; background: #f5f8f6; border-radius: 10px; }
+.portal-action-form, .portal-upload { display: grid; gap: 12px; margin-top: 12px; padding: 14px; background: var(--surface-hover, #f5f8f6); border-radius: 10px; }
 .portal-inline-action { max-width: 100%; }
-.portal-error, .portal-notice { padding: 14px; border-radius: 10px; background: #fff0ee; color: #8b3028; }
-.portal-notice { background: #e9f5ed; color: #20593a; }
+.portal-error, .portal-notice { padding: 14px; border-radius: 10px; background: var(--surface-red, #fff0ee); color: var(--ink-red, #8b3028); }
+.portal-notice { background: var(--surface-raised, #e9f5ed); color: var(--ink-green, #20593a); }
 .portal-loading { display: flex; align-items: center; gap: 8px; }
 .portal-facts { display: grid; grid-template-columns: repeat(auto-fit,minmax(180px,1fr)); gap: 14px; }
-.portal-facts dt { color: #52685c; font-size: 13px; }
+.portal-facts dt { color: var(--ink-green, #52685c); font-size: 13px; }
 .portal-facts dd { margin: 5px 0 0; overflow-wrap: anywhere; }
 .portal-history { display: grid; gap: 10px; padding-left: 22px; }
 .portal-history li strong, .portal-history li span { display: block; line-height: 1.6; overflow-wrap: anywhere; }
-.portal-history li strong { color: #52685c; font-size: 13px; }
-.portal-detail, .portal-conversation { border-top: 1px solid #dce5df; margin-top: 16px; padding-top: 16px; }
-.portal-permissions { border: 1px solid #dce5df; border-radius: 10px; padding: 12px; }
+.portal-history li strong { color: var(--ink-green, #52685c); font-size: 13px; }
+.portal-detail, .portal-conversation { border-top: 1px solid var(--theme-line, #dce5df); margin-top: 16px; padding-top: 16px; }
+.portal-permissions { border: 1px solid var(--theme-line, #dce5df); border-radius: 10px; padding: 12px; }
 .portal-permissions label { display: flex; align-items: center; gap: 8px; min-height: 44px; }
-.portal-terms { padding: 14px; background: #f3f7f4; border-radius: 10px; }
+.portal-terms { padding: 14px; background: var(--surface-hover, #f3f7f4); border-radius: 10px; }
 .portal-tabs { display: flex; gap: 8px; flex-wrap: wrap; margin: 16px 0; }
 .portal-tabs button[aria-selected="true"] { background: #266844; color: white; }
+.portal-tabs.finance-tabs > button, .finance-approval :is(.portal-form, .portal-record) > button { min-height: 44px; }
+.finance-tabs > button { transition: none; }
+.finance-approval { display: grid; gap: 16px; }
+.finance-approval .portal-form h2 { color: var(--ink); font-size: 18px; font-weight: 700; }
+.finance-approval .portal-permissions legend { padding-inline: 6px; font-size: 14px; font-weight: 600; }
+.finance-approval .portal-permissions label { cursor: pointer; }
+.finance-approval .portal-permissions input:focus-visible { outline: 2px solid var(--focus); outline-offset: 2px; }
 .portal-content-body { white-space: pre-wrap; }
-.portal-unit-selector { padding: 14px 24px; background: #f3f7f4; }
-.portal-unit-selector select { max-width: 100%; min-height: 44px; padding: 8px; border: 1px solid #cbd8d0; border-radius: 8px; margin-left: 12px; }
+.portal-unit-selector { padding: 14px 24px; background: var(--surface-hover, #f3f7f4); }
+.portal-unit-selector select { max-width: 100%; min-height: 44px; padding: 8px; border: 1px solid var(--theme-line, #cbd8d0); border-radius: 8px; margin-left: 12px; }
 .portal-recovery { margin: 18px 0; }
 @media (max-width: 640px) { .portal-form, .portal-record { padding: 16px; } .portal-unit-selector select { margin: 8px 0 0; width: 100%; } .portal-action-form { width: 100%; } }

@@ -8,7 +8,7 @@ from sqlalchemy import and_, func, or_, select
 from app.core.exceptions import AppError
 from app.core.policy import scope_not_found
 from app.models.building import Building
-from app.models.person import UnitPersonRelationship
+from app.models.person import Person, UnitPersonRelationship
 from app.models.site import Site
 from app.models.unit import Unit
 from app.services.r2 import audit, emit, idempotency_replay, remember_idempotency, validate_idempotency_key
@@ -90,6 +90,8 @@ def scope_values(context, unit=None, *, account_id=None, building_id=None):
 
 def view(row):
     hidden = {"storage_key", "token_hash", "verification_reference", "pin_hash", "hashed_password"}
+    if isinstance(row, Person):
+        hidden.update(("phone", "email"))
     return {column.name: getattr(row, column.name) for column in row.__table__.columns
             if column.name not in hidden}
 

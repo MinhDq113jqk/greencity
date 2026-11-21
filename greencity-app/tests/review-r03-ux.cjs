@@ -52,6 +52,8 @@ const scoped = (rows, url) => rows.filter(r => !url.searchParams.get('unit_id') 
       if (api === '/service-requests') return respond({ items: [], page: 1, page_size: 20, total: 0 });
       if (api === '/notifications') return respond({ items: [] });
       if (api === '/dashboard') return respond({ as_of: url.searchParams.get('as_of') || '2026-10-11T00:00:00Z', sla_overdue_count: 0, maintenance_due_count: 0, cleaning_rework_count: 0, open_incident_count: 0, ar_debt_vnd: 0 });
+      if (api === '/units/search') return respond({ items: units.filter(unit => unit.unit_number === url.searchParams.get('code')),
+        has_more: false });
       if (api === `/units/${ids.unitA}/360`) return respond({ ...units[0], floor: 1, version: 1, status: 'OCCUPIED', building_code: 'A', building_name: 'Tòa A', site_id: ids.site, site_code: 'GC', site_name: 'GreenCity', residents_visible: true, residents: [{ person_id: ids.person, full_name: 'Cư dân kiểm tra', phone_masked: '09******00', email_masked: 'r***@example.test', relationship_type: 'owner', is_active: true, ownership_ratio: '1.0000', valid_from: '2026-01-01', valid_to: null }] });
       if (api === '/resident/service-request-options') return respond({ buildings, units, categories: [] });
       if (api === '/resident/notifications') return respond({ items: [], total: 0, unread_count: 0, page: 1, page_size: 50 });
@@ -64,7 +66,12 @@ const scoped = (rows, url) => rows.filter(r => !url.searchParams.get('unit_id') 
       if (p === '/capabilities') return respond({ items: [] });
       if (p === '/property/persons') return respond({ items: [{ id: ids.person, full_name: 'Cư dân kiểm tra' }] });
       if (p === '/property/duplicates') return respond({ items: [] });
-      if (p === '/property/buildings') return respond({ items: buildings, units });
+      if (p === '/property/leases') return respond({ items: [{ id: 'lease-source', reference: 'LEASE-01',
+        valid_from: '2026-01-01', valid_to: '2026-12-31', status: 'ACTIVE' }] });
+      if (p === '/property/buildings') return respond({ items: buildings, units: url.searchParams.get('include_units') === 'false' ? [] : units });
+      if (p === '/property/nodes/search') return respond({ items: nodes.filter(node =>
+        (!url.searchParams.get('building_id') || node.building_id === url.searchParams.get('building_id')) &&
+        node.code === url.searchParams.get('value')), has_more: false });
       if (p === '/property/nodes') {
         if (request.method() === 'POST') { const row = { id: randomUUID(), ...body, status: 'ACTIVE', version: 1 }; nodes.push(row); return respond(row, 201); }
         return respond({ items: nodes });
@@ -131,34 +138,49 @@ const scoped = (rows, url) => rows.filter(r => !url.searchParams.get('unit_id') 
   try {
     const admin = await open('admin');
     const nav = admin.getByRole('navigation', { name: 'Điều hướng chính' });
-    await nav.getByRole('button', { name: 'Khách hàng & Cư dân', exact: true }).click();
+    await nav.getByRole('button', { name: 'Tra cứu căn hộ', exact: true }).click();
     await admin.locator('#unit-lookup-id').fill(ids.unitA); await admin.getByRole('button', { name: 'Tra cứu', exact: true }).click();
-    await admin.getByRole('heading', { name: 'Căn A-101', exact: true }).waitFor();
+    await admin.getByRole('heading', { name: 'Căn hộ A-101', exact: true }).waitFor();
     check('FE-12.01', 'Unit 360 hiển thị căn và dữ liệu liên hệ đã che', await admin.getByText('09******00', { exact: false }).isVisible());
     await nav.getByRole('button', { name: 'Dịch vụ cư dân', exact: true }).click();
     await admin.getByRole('heading', { name: 'Quản lý dịch vụ cư dân', exact: true }).waitFor();
     const top = admin.locator('.desktop-page.portal-page > .portal-grid');
-    await top.getByLabel('Tòa nhà').selectOption(ids.buildingA); await top.getByLabel('Căn hộ').selectOption(ids.unitA);
-    const spatial = formFor(admin, 'Tạo không gian');
-    await spatial.getByLabel('Tòa', { exact: true }).selectOption(ids.buildingA);
-    check('FE-12.02', 'Tầng chỉ chọn phân khu đã gán của tòa', (await spatial.getByLabel('Không gian cha').locator('option').allTextContents()).join('|') === 'Chưa chọn|ZA · Phân khu A');
-    await spatial.getByLabel('Không gian cha').selectOption(ids.zoneA);
-    await spatial.getByLabel('Tòa', { exact: true }).selectOption(ids.buildingB);
-    check('FE-12.02', 'Đổi tòa xóa nguồn cha cũ', await spatial.getByLabel('Không gian cha').inputValue() === '');
-    await spatial.getByLabel('Loại', { exact: true }).selectOption('COMMON_AREA');
-    check('FE-12.02', 'Khu chung chỉ chọn tầng cùng tòa', (await spatial.getByLabel('Không gian cha').locator('option').allTextContents()).join('|') === 'Chưa chọn|FB · Tầng B2');
-    await spatial.getByLabel('Loại', { exact: true }).selectOption('ZONE');
-    check('FE-12.02', 'Phân khu không gửi tòa hoặc tầng cha', await spatial.getByLabel('Tòa', { exact: true }).isDisabled() && await spatial.getByLabel('Không gian cha').isDisabled());
+    const lookup = admin.getByRole('group', { name: 'Tra cứu căn hộ và khu vực' });
+    await lookup.waitFor();
+    check('FE-12.02', 'Mở Căn hộ và hợp đồng hiển thị ngay cả hai ô tra cứu', await admin.getByRole('group', { name: 'Tra cứu hồ sơ cá nhân' }).isVisible() && await top.count() === 0);
+    await lookup.getByLabel('Mã căn hộ').fill(units[0].unit_number);
+    await lookup.getByRole('button', { name: 'Tra cứu', exact: true }).click();
+    await lookup.getByRole('button', { name: 'Chọn căn hộ', exact: true }).click();
+    await admin.getByRole('group', { name: 'Thao tác hồ sơ' }).getByRole('button', { name: 'Thêm khu vực', exact: true }).click();
+    const spatial = admin.getByRole('form', { name: 'Thêm khu vực' });
+    await spatial.getByLabel('Loại khu vực').selectOption('COMMON_AREA');
+    await spatial.getByLabel('Tòa nhà', { exact: true }).selectOption(ids.buildingA);
+    const parentFloor = spatial.getByRole('group', { name: 'Tra cứu tầng cha' });
+    await parentFloor.getByLabel('Mã hoặc tên khu vực').fill('FA');
+    await parentFloor.getByRole('button', { name: 'Tra cứu', exact: true }).click();
+    await parentFloor.getByRole('button', { name: 'Chọn khu vực', exact: true }).click();
+    check('FE-12.02', 'Khu chung chọn tầng cùng tòa theo mã', await parentFloor.getByText('FA · Tầng A1').isVisible());
+    await spatial.getByLabel('Tòa nhà', { exact: true }).selectOption(ids.buildingB);
+    check('FE-12.02', 'Đổi tòa xóa tầng cha cũ', await parentFloor.getByLabel('Mã hoặc tên khu vực').inputValue() === '');
+    await spatial.getByLabel('Loại khu vực').selectOption('ZONE');
+    check('FE-12.02', 'Phân khu không chọn tòa hoặc tầng cha', await spatial.getByLabel('Tòa nhà', { exact: true }).count() === 0 && await parentFloor.count() === 0);
+    await admin.getByRole('button', { name: 'Lập hồ sơ bất động sản', exact: true }).click();
     const property = formFor(admin, 'Lập hồ sơ bất động sản');
     await property.getByLabel('Nghiệp vụ').selectOption('LEASE_RENEW');
+    await property.getByLabel('Hợp đồng gốc').locator('option[value="lease-source"]').waitFor({ state: 'attached' });
     check('FE-13.03', 'Gia hạn chọn hợp đồng gốc trong lịch sử', await property.getByLabel('Hợp đồng gốc').locator('option').count() === 2);
     await property.getByLabel('Nghiệp vụ').selectOption('HANDOVER');
     check('FE-12.04', 'Bàn giao có biên bản, hạng mục và tồn tại', await property.getByLabel('Mã biên bản').isVisible() && await property.getByLabel('Tồn tại / lỗi, mỗi dòng một mục').isVisible());
     await property.getByLabel('Nghiệp vụ').selectOption('PERSON_MERGE');
-    check('FE-12.05', 'BQL có form xác minh hợp nhất người', await property.getByLabel('Hồ sơ người giữ lại').isVisible());
+    check('FE-12.05', 'BQL có form xác minh hợp nhất người', await property.getByRole('group', { name: /giữ lại/ }).isVisible());
     await shot(admin, 'property.png');
 
-    await tab(admin, 'Chính sách');
+    const openFeeSettings = async () => {
+      await admin.getByRole('navigation', { name: 'Điều hướng chính' }).getByRole('button', { name: 'Tài chính và công nợ', exact: true }).click();
+      await admin.getByRole('navigation', { name: 'Phân hệ tài chính và công nợ' }).getByRole('button', { name: 'Thiết lập chi phí', exact: true }).click();
+      await admin.getByLabel('Tòa nhà', { exact: true }).selectOption(ids.buildingA);
+    };
+    await openFeeSettings();
     const resource = formFor(admin, 'Thêm tài nguyên');
     await resource.getByLabel('Tên', { exact: true }).fill('Chính sách kiểm tra');
     for (const [kind, policy] of [['PARKING', { 'Quota xe / căn hộ': '2', 'Thời hạn nhận suất (phút)': '30', 'Hạn thẻ (ngày)': '365' }], ['FACILITY', { 'Độ dài khung (phút)': '60', 'Thời lượng tối đa (phút)': '120', 'Hạn hủy trước giờ đặt (phút)': '30', 'Phí hủy muộn (VND)': '10000', 'Phí không đến (VND)': '20000', 'Quota lượt đặt / căn': '3', 'Cửa sổ hạn mức (ngày)': '7' }], ['SERVICE', {}]]) {
@@ -178,7 +200,10 @@ const scoped = (rows, url) => rows.filter(r => !url.searchParams.get('unit_id') 
     await shot(admin, 'resources.png');
     // Open again so resident vehicle registration can use this parking resource.
     await perform(parkingCard, 'Mở nhận đăng ký'); await parkingCard.getByRole('button', { name: 'Ngừng nhận đăng ký mới', exact: true }).waitFor();
-    await tab(admin, 'Xe & thẻ');
+    await admin.getByRole('navigation', { name: 'Điều hướng chính' }).getByRole('button', { name: 'Dịch vụ cư dân', exact: true }).click();
+    await tab(admin, 'Xe và thẻ');
+    await admin.getByLabel('Tòa nhà', { exact: true }).selectOption(ids.buildingA);
+    await admin.getByLabel('Căn hộ', { exact: true }).selectOption(ids.unitA);
     const vehicleCard = admin.locator('.resident-page article.portal-record').filter({ has: admin.getByRole('heading', { name: '30A-12345', exact: true }) });
     await perform(vehicleCard, 'Duyệt đăng ký'); await vehicleCard.getByText('Đang hoạt động', { exact: true }).waitFor();
     check('FE-15.01', 'Duyệt xe gửi version rồi tải trạng thái mới', vehicles[0].version === 2);
@@ -217,12 +242,16 @@ const scoped = (rows, url) => rows.filter(r => !url.searchParams.get('unit_id') 
     check('FE-18.03', 'Dịch vụ định kỳ tạm dừng và tiếp tục tải lại trạng thái');
 
     await tab(admin, 'Vận hành & nguồn lực');
-    for (const [kind, task] of [['PARCEL_CUSTODY', 'FE-11.05'], ['LOST_FOUND', 'FE-11.05'], ['ORGANIZATION', 'FE-12.03'], ['BUILDING_ZONE', 'FE-12.02'], ['BUILDING_PROFILE', 'FE-12.03'], ['SITE_PROFILE', 'FE-12.03'], ['parking-slots', 'FE-15.02'], ['card-blanks', 'FE-15.03'], ['access-cards', 'FE-15.03'], ['visitor-parking', 'FE-16.01'], ['FEE_PUBLICATION', 'FE-19.02'], ['FEE_BENEFIT', 'FE-19.04']]) {
+    for (const [kind, task] of [['PARCEL_CUSTODY', 'FE-11.05'], ['LOST_FOUND', 'FE-11.05'], ['ORGANIZATION', 'FE-12.03'], ['BUILDING_ZONE', 'FE-12.02'], ['BUILDING_PROFILE', 'FE-12.03'], ['SITE_PROFILE', 'FE-12.03'], ['parking-slots', 'FE-15.02'], ['card-blanks', 'FE-15.03'], ['access-cards', 'FE-15.03'], ['visitor-parking', 'FE-16.01'], ['FEE_BENEFIT', 'FE-19.04']]) {
       await admin.getByLabel('Nghiệp vụ', { exact: true }).selectOption(kind);
       await admin.locator('.resident-page form').getByRole('button', { name: 'Lưu hồ sơ', exact: true }).waitFor();
       check(task, `Form ${kind} render từ schema backend, không nhập JSON thô`, await admin.locator('.resident-page form input, .resident-page form select, .resident-page form textarea').count() > 0);
     }
     await shot(admin, 'fee-benefit.png');
+    await openFeeSettings();
+    const publicationForm = admin.locator('.resident-page form').filter({ has: admin.getByRole('button', { name: 'Lưu hồ sơ', exact: true }) });
+    await publicationForm.waitFor();
+    check('FE-19.02', 'Biểu mẫu công bố biểu phí xuất hiện trong Thiết lập chi phí', await publicationForm.locator('input, select, textarea').count() > 0);
 
     const resident = await open('resident');
     await resident.getByRole('heading', { name: 'Cư dân kiểm tra', exact: true }).waitFor();

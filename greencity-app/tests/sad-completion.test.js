@@ -14,7 +14,7 @@ test('SAD workflow UI renders forms and all management destinations without brow
   const code = await bundle(`import React from 'react'; import {renderToStaticMarkup} from 'react-dom/server'; import {PortalManagementView} from './PortalManagementView'; import {SlaControlPanel,InitDatasetPanel,CommunityTasksPanel} from './SadCompletionPanels'; import {SadReportsPanel} from './SadReportsPanel'; export function render(){ const client={};return renderToStaticMarkup(<><PortalManagementView client={client} account={{id:'synthetic',roles:['admin']}}/><SlaControlPanel client={client} buildingId="synthetic" roles={['admin']}/><InitDatasetPanel client={client} buildingId="synthetic"/><CommunityTasksPanel client={client} buildingId="synthetic"/><SadReportsPanel client={client} buildingId="synthetic" roles={['admin']}/></>);}`);
   const module = { exports: {} }; new Function('require', 'module', 'exports', code)(createRequire(import.meta.url), module, module.exports);
   const html = module.exports.render();
-  for (const label of ['Quyết định &amp; nhiệm vụ', 'SLA &amp; chất lượng', 'Dữ liệu khởi tạo', 'KPI, chi tiết &amp; chứng từ', 'Căn cứ chính sách BQL đã xác nhận', 'Giá trị kỳ vọng', 'Batch CSV']) assert.ok(html.includes(label), label);
+  for (const label of ['Quyết định và nhiệm vụ', 'Thời hạn xử lý và chất lượng dịch vụ', 'Dữ liệu khởi tạo', 'Chỉ tiêu, số liệu chi tiết và chứng từ', 'Căn cứ chính sách Ban quản lý đã xác nhận', 'Giá trị kỳ vọng', 'Đợt nhập tệp dữ liệu']) assert.ok(html.includes(label), label);
   assert.ok(html.includes('Đang tải')); assert.ok(!html.includes('textarea placeholder="JSON'));
 });
 

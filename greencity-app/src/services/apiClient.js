@@ -809,7 +809,7 @@ function assertAuditEventList(payload, correlationId = '') {
 
 function assertAssistantChatResponse(payload, correlationId = '') {
   if (!payload || typeof payload.reply !== 'string' || !payload.reply.trim()) {
-    throw new ApiError('Phản hồi Green Assistant không đúng định dạng.', {
+    throw new ApiError('Phản hồi GreenAssistant không đúng định dạng.', {
       code: 'ERR-INVALID-RESPONSE', correlationId,
     });
   }
@@ -969,6 +969,33 @@ export function createApiClient({
       const query = new URLSearchParams(Object.entries(params).filter(([, value]) => value !== undefined && value !== null && value !== '').map(([key, value]) => [key, String(value)]));
       const result = await request(`/portal${path}${query.size ? `?${query}` : ''}`, { signal });
       if (!result.payload || typeof result.payload !== 'object') throw new ApiError('Không đọc được dữ liệu cổng cư dân.', { code: 'ERR-INVALID-RESPONSE', correlationId: result.correlationId });
+      return result.payload;
+    },
+
+    async lookupPerson(body, { signal } = {}) {
+      let result;
+      try {
+        result = await request('/portal/property/persons/search', { method: 'POST', body, signal });
+      } catch (error) {
+        if (error.code !== 'ERR-NOTFOUND') throw error;
+        throw new ApiError('Dịch vụ tra cứu hồ sơ chưa được nạp trên máy chủ.', {
+          code: 'ERR-PERSON-LOOKUP-UNAVAILABLE', status: error.status, correlationId: error.correlationId,
+        });
+      }
+      if (!Array.isArray(result.payload?.items)) {
+        throw new ApiError('Không đọc được dữ liệu cổng cư dân.', { code: 'ERR-INVALID-RESPONSE', correlationId: result.correlationId });
+      }
+      return result.payload;
+    },
+
+    async lookupUnits({ code, building_id, building_code }, { signal } = {}) {
+      const query = new URLSearchParams({ code });
+      if (building_id) query.set('building_id', building_id);
+      if (building_code) query.set('building_code', building_code);
+      const result = await request('/units/search?' + query.toString(), { signal });
+      if (!Array.isArray(result.payload?.items)) {
+        throw new ApiError('Không đọc được kết quả tra cứu căn hộ.', { code: 'ERR-INVALID-RESPONSE', correlationId: result.correlationId });
+      }
       return result.payload;
     },
 

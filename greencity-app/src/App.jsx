@@ -1,6 +1,8 @@
+import { errorMessage, message as copyText, phrase } from "./preferences/messages.js";
+import { usePreferences } from './preferences/Preferences.jsx';
 import { MyWorkPanel } from './components/SadWorkDetails';
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { Info, ShieldCheck } from 'lucide-react';
+import { ShieldCheck } from 'lucide-react';
 import { Sidebar } from './components/Sidebar';
 import { Header } from './components/Header';
 import { TasksDesktopView } from './components/TasksDesktopView';
@@ -18,11 +20,10 @@ import { CreateServiceRequestForm } from './components/staff/CreateServiceReques
 import { CleaningDesktopView } from './components/CleaningDesktopView';
 import { SecurityDesktopView } from './components/SecurityDesktopView';
 import { ParcelDeskView } from './components/ParcelDeskView';
-import { BillingDesktopView } from './components/BillingDesktopView';
 import { navItems } from './data/navigation';
 import { ASSISTANT_STORAGE_KEY, clearAssistantHistoryForAccount } from './data/assistantStore';
 import { canViewTab, createAuthenticatedAccount, getAllowedNav, getStaffTabFromHash } from './data/authSession';
-import { mapServiceRequest } from './data/serviceRequestView';
+import { formatRequestDate, mapServiceRequest } from './data/serviceRequestView';
 import { createApiClient } from './services/apiClient';
 import { requestAssistantReply } from './services/greenAssistant';
 
@@ -31,6 +32,7 @@ const ImportRunsView = React.lazy(() => import('./components/ImportRunsView').th
 const MaintenanceDesktopView = React.lazy(() => import('./components/MaintenanceDesktopView').then(module => ({ default: module.MaintenanceDesktopView })));
 
 const PortalManagementView = React.lazy(() => import('./components/PortalManagementView').then(module => ({ default: module.PortalManagementView })));
+const FinanceWorkspace = React.lazy(() => import('./components/FinanceWorkspace').then(module => ({ default: module.FinanceWorkspace })));
 const GroundedAssistantWorkspace = React.lazy(() => import('./components/SadExtensionPanels').then(module => ({ default: module.GroundedAssistantWorkspace })));
 const ResidentPortalView = React.lazy(() => import('./components/ResidentPortalView').then(module => ({ default: module.ResidentPortalView })));
 const SettingsPanel = React.lazy(() => import('./components/PortalExtraPanels').then(module => ({ default: module.SettingsPanel })));
@@ -40,7 +42,7 @@ const tabFromLocation = () => getStaffTabFromHash(window.location.hash);
 const loginErrorView = error => ({
   message: error?.code === 'ERR-NETWORK'
     ? 'Không thể kết nối backend. Kiểm tra cấu hình API và kết nối mạng rồi thử lại.'
-    : error?.message || 'Không thể hoàn tất đăng nhập.',
+    : errorMessage(error) || 'Không thể hoàn tất đăng nhập.',
   correlationId: error?.correlationId || '',
 });
 
@@ -49,13 +51,14 @@ const siteSwitchErrorView = error => ({
     ? 'Site này không còn nằm trong phạm vi phiên hiện tại.'
     : error?.code === 'ERR-NETWORK'
       ? 'Không thể đổi site vì mất kết nối. Phạm vi cũ vẫn được giữ.'
-      : error?.message || 'Không thể đổi site làm việc.',
+      : errorMessage(error) || 'Không thể đổi site làm việc.',
   correlationId: error?.correlationId || '',
 });
 
 export default function App() {
+  usePreferences();
   const [account, setAccount] = useState(null);
-  const [sessionNotice, setSessionNotice] = useState('');
+  const [sessionNotice, setSessionNotice] = useState([]);
   const [loginError, setLoginError] = useState(null);
   const [isLoggingIn, setIsLoggingIn] = useState(false);
   const [isSwitchingSite, setIsSwitchingSite] = useState(false);
@@ -83,7 +86,11 @@ export default function App() {
         setAccount(null);
         setLoginError(null);
         setSiteSwitchError(null);
-        setSessionNotice(`Phiên đã hết hạn. Vui lòng đăng nhập lại.${historyCleared ? '' : ' Không xóa được lịch sử trợ lý; hãy xóa dữ liệu website trong cài đặt trình duyệt.'}${error.correlationId ? ` Mã đối chiếu: ${error.correlationId}` : ''}`);
+        setSessionNotice([
+          ["Phiên đã hết hạn. Vui lòng đăng nhập lại."],
+          ...(!historyCleared ? [["Không xóa được lịch sử GreenAssistant. Hãy xóa dữ liệu trang web trong cài đặt trình duyệt."]] : []),
+          ...(error.correlationId ? [["Mã đối chiếu: {0}", error.correlationId]] : []),
+        ]);
       },
     });
   }
@@ -91,7 +98,7 @@ export default function App() {
   const login = async ({ username, password }) => {
     setIsLoggingIn(true);
     setLoginError(null);
-    setSessionNotice('');
+    setSessionNotice([]);
     try {
       const user = await clientRef.current.authenticate(username, password);
       setAccount(createAuthenticatedAccount(user));
@@ -118,7 +125,11 @@ export default function App() {
     window.history.replaceState(null, '', '#/overview');
     setLoginError(null);
     setSiteSwitchError(null);
-    setSessionNotice(`Đã đăng xuất.${sessionRevoked ? ' Phiên đã được thu hồi trên máy chủ.' : ' Máy chủ chưa xác nhận thu hồi phiên; hãy đăng xuất lại khi có kết nối.'}${historyCleared ? '' : ' Không xóa được lịch sử trợ lý; hãy xóa dữ liệu website trong cài đặt trình duyệt.'}`);
+    setSessionNotice([
+      ["Đã đăng xuất."],
+      [sessionRevoked ? "Phiên đã được thu hồi trên máy chủ." : "Máy chủ chưa xác nhận thu hồi phiên. Hãy đăng xuất lại khi có kết nối."],
+      ...(!historyCleared ? [["Không xóa được lịch sử GreenAssistant. Hãy xóa dữ liệu trang web trong cài đặt trình duyệt."]] : []),
+    ]);
     setAccount(null);
   };
 
@@ -131,7 +142,10 @@ export default function App() {
       window.history.replaceState(null, '', '#/overview');
       setLoginError(null);
       setAccount(null);
-      setSessionNotice(`Mật khẩu đã được đổi. Hãy đăng nhập lại bằng mật khẩu mới.${historyCleared ? '' : ' Không xóa được lịch sử trợ lý; hãy xóa dữ liệu website trong cài đặt trình duyệt.'}`);
+      setSessionNotice([
+        ["Mật khẩu đã được đổi. Hãy đăng nhập lại bằng mật khẩu mới."],
+        ...(!historyCleared ? [["Không xóa được lịch sử GreenAssistant. Hãy xóa dữ liệu trang web trong cài đặt trình duyệt."]] : []),
+      ]);
     } catch (error) {
       setPasswordChangeError({
         message: error?.message || 'Không thể đổi mật khẩu. Hãy thử lại.',
@@ -160,16 +174,17 @@ export default function App() {
     }
   };
 
-  if (!account) return <StaffLogin client={clientRef.current} onLogin={login} notice={sessionNotice} error={loginError} isLoading={isLoggingIn} />;
+  if (!account) return <StaffLogin client={clientRef.current} onLogin={login} notice={sessionNotice.map(([key, ...args]) => phrase(key, ...args)).join(" ")} error={loginError} isLoading={isLoggingIn} />;
   if (account.mustChangePassword) return <PasswordChange username={account.username} onChangePassword={changePassword}
     onLogout={logout} error={passwordChangeError} isLoading={isChangingPassword} />;
-  if (account.isResident) return <React.Suspense fallback={<p role="status">Đang mở cổng cư dân…</p>}><ResidentPortalView key={`${account.workspaceKey}:${workspaceReset}`} onChangePassword={changePassword} passwordChangeError={passwordChangeError} onLogoutAll={() => { clearAccountAssistantHistory(); setAccount(null); setSessionNotice("Đã thu hồi tất cả phiên. Hãy đăng nhập lại."); }} account={account} client={clientRef.current}
+  if (account.isResident) return <React.Suspense fallback={<p role="status">{copyText("Đang mở cổng cư dân…")}</p>}><ResidentPortalView key={`${account.workspaceKey}:${workspaceReset}`} onChangePassword={changePassword} passwordChangeError={passwordChangeError} onLogoutAll={() => { clearAccountAssistantHistory(); setAccount(null); setSessionNotice([["Đã thu hồi tất cả phiên. Hãy đăng nhập lại."]]); }} account={account} client={clientRef.current}
     onLogout={logout} onSwitchSite={switchSite} isSwitchingSite={isSwitchingSite} siteSwitchError={siteSwitchError} /></React.Suspense>;
-  return <StaffWorkspace onChangePassword={changePassword} passwordChangeError={passwordChangeError} onLogoutAll={() => { clearAccountAssistantHistory(); setAccount(null); setSessionNotice("Phiên đã được thu hồi. Hãy đăng nhập lại."); }} key={`${account.workspaceKey}:${workspaceReset}`} account={account} client={clientRef.current}
+  return <StaffWorkspace onChangePassword={changePassword} passwordChangeError={passwordChangeError} onLogoutAll={() => { clearAccountAssistantHistory(); setAccount(null); setSessionNotice([["Phiên đã được thu hồi. Hãy đăng nhập lại."]]); }} key={`${account.workspaceKey}:${workspaceReset}`} account={account} client={clientRef.current}
     onLogout={logout} onSwitchSite={switchSite} isSwitchingSite={isSwitchingSite} siteSwitchError={siteSwitchError} />;
 }
 
 function StaffWorkspace({ account, client, onLogout, onSwitchSite, isSwitchingSite, siteSwitchError, onChangePassword, onLogoutAll, passwordChangeError }) {
+  const { language } = usePreferences();
   const availableNav = useMemo(() => getAllowedNav(account), [account]);
   const [currentTab, setCurrentTab] = useState(tabFromLocation);
   const [collapsed, setCollapsed] = useState(false);
@@ -188,7 +203,12 @@ function StaffWorkspace({ account, client, onLogout, onSwitchSite, isSwitchingSi
   const mainRef = useRef(null);
   const positions = useRef({});
 
-  const tasks = requestState.items;
+  const tasks = useMemo(() => requestState.items.map(item => ({
+    ...item, status: copyText(item.status), priorityLabel: copyText(item.priorityLabel),
+    location: [item.building, item.unitNumber ? phrase("Căn {0}", item.unitNumber) : copyText("Khu vực chung")].join(" · "),
+    deadline: item.deadlineOrder === Number.MAX_SAFE_INTEGER ? copyText('Không xác định') : formatRequestDate(item.deadlineOrder),
+    createdAt: item.createdAtOrder ? formatRequestDate(item.createdAtOrder) : copyText('Không xác định'),
+  })), [requestState.items, language]);
   const showToast = useCallback((message, type = 'success') => setToast({ message, type, id: Date.now() }), []);
   const assistantReply = useCallback(args => requestAssistantReply({ client, ...args }), [client]);
 
@@ -246,7 +266,6 @@ function StaffWorkspace({ account, client, onLogout, onSwitchSite, isSwitchingSi
 
   useEffect(() => {
     if (window.location.hash !== `#/${currentTab}`) window.history.replaceState(null, '', `#/${currentTab}`);
-    document.title = `${navItems.find(item => item.id === currentTab)?.label || 'Tổng quan'} · GreenCity`;
     mainRef.current?.focus({ preventScroll: true });
     if (mainRef.current) mainRef.current.scrollTop = positions.current[currentTab] || 0;
   }, [currentTab]);
@@ -290,19 +309,10 @@ function StaffWorkspace({ account, client, onLogout, onSwitchSite, isSwitchingSi
     showToast(`Đã tạo yêu cầu ${created.code}.`);
   };
   const activeName = navItems.find(item => item.id === currentTab)?.label || 'Tổng quan';
+  useEffect(() => { document.title = `${copyText(activeName)} · GreenCity`; }, [activeName, language]);
   const allowed = canViewTab(account, currentTab);
-  const scopeNotice = currentTab === 'cleaning'
-    ? 'Ca, checklist và quyền thao tác vệ sinh đều do backend quyết định theo phiên hiện tại.'
-      : currentTab === 'security'
-        ? 'Ca trực, tuần tra, ngoại lệ và quyền thao tác an ninh đều do backend quyết định theo phiên hiện tại.'
-      : currentTab === 'parcels'
-        ? 'Bưu phẩm, PIN và quyền bàn giao đều do backend quyết định theo phiên hiện tại; PIN không được lưu ở frontend.'
-      : currentTab === 'finance'
-        ? 'Biểu phí, kỳ, Billing Run và hóa đơn đều do backend quyết định theo phiên hiện tại; giao diện không tự tính tiền.'
-      : 'CSKH có thể tạo yêu cầu bằng lựa chọn máy chủ cấp; danh tính, danh sách và Unit 360° tiếp tục dùng cùng phiên thật.';
-
   return <>
-    <a className="skip-link" href="#main-content" onClick={event => { event.preventDefault(); mainRef.current?.focus(); }}>Đến nội dung chính</a>
+    <a className="skip-link" href="#main-content" onClick={event => { event.preventDefault(); mainRef.current?.focus(); }}>{copyText("Đến nội dung chính")}</a>
     <div className="desktop-shell">
       <Sidebar currentTab={currentTab} setCurrentTab={changeTab} navItems={availableNav} collapsed={collapsed} setCollapsed={setCollapsed}
         activeSite={account.site} activeSiteId={account.activeSiteId} allowedSites={account.allowedSites}
@@ -311,22 +321,21 @@ function StaffWorkspace({ account, client, onLogout, onSwitchSite, isSwitchingSi
       <div className="desktop-content">
         <Header onSearch={() => setSearchOpen(true)} onNotifications={() => changeTab('notifications')} unreadCount={unreadCount} activeBreadcrumb={allowed ? activeName : 'Ngoài phạm vi'} roleLabel={account.label} />
         <main id="main-content" ref={mainRef} tabIndex={-1} className="desktop-main">
-          <div className="scope-notice"><Info size={16} aria-hidden="true" /><span><strong>Phiên và phạm vi do backend quyết định.</strong> {scopeNotice}</span></div>
           {allowed ? <>
-            {currentTab === 'settings' && <React.Suspense fallback={<p role="status">Đang mở thông tin tài khoản…</p>}><StateForAccount error={passwordChangeError} /><SettingsPanel client={client} onChangePassword={onChangePassword} onLogoutAll={onLogoutAll} /></React.Suspense>}{currentTab === 'workforce' && <MyWorkPanel client={client} />}{currentTab === 'overview' && (account.canViewExecutiveDashboard
+            {currentTab === 'settings' && <React.Suspense fallback={<p role="status">{copyText("Đang mở thông tin tài khoản…")}</p>}><StateForAccount error={passwordChangeError} /><SettingsPanel client={client} onChangePassword={onChangePassword} onLogoutAll={onLogoutAll} /></React.Suspense>}{currentTab === 'workforce' && <MyWorkPanel client={client} />}{currentTab === 'overview' && (account.canViewExecutiveDashboard
               ? <ExecutiveDashboardView account={account} client={client} onToast={showToast} onNavigate={changeTab}
                 initialAsOf={dashboardAsOf} onAsOfChange={setDashboardAsOf} />
               : <SessionDashboard account={account} items={tasks} total={requestState.total} loading={requestState.loading} error={requestState.error} onRetry={() => setRetryKey(value => value + 1)} onNavigate={changeTab} onSelectTask={setSelectedTask} onFilterTasks={filterFromDashboard} />)}
-            {currentTab === 'tasks' && <TasksDesktopView tasks={tasks} scopeLabel={account.scope} filters={filters} onFiltersChange={updateFilters} onSelectTask={setSelectedTask} loading={requestState.loading} error={requestState.error} onRetry={() => setRetryKey(value => value + 1)} pagination={{ page, pageSize, total: requestState.total }} onPageChange={setPage} canCreate={account.canCreateServiceRequests} onCreate={() => setCreateRequestOpen(true)} />}
-            {currentTab === 'maintenance' && <React.Suspense fallback={<div className="desktop-page" role="status">Đang mở không gian bảo trì…</div>}><MaintenanceDesktopView account={account} client={client} /></React.Suspense>}
+            {currentTab === 'tasks' && <TasksDesktopView tasks={tasks} filters={filters} onFiltersChange={updateFilters} onSelectTask={setSelectedTask} loading={requestState.loading} error={requestState.error} onRetry={() => setRetryKey(value => value + 1)} pagination={{ page, pageSize, total: requestState.total }} onPageChange={setPage} canCreate={account.canCreateServiceRequests} onCreate={() => setCreateRequestOpen(true)} />}
+            {currentTab === 'maintenance' && <React.Suspense fallback={<div className="desktop-page" role="status">{copyText("Đang mở không gian bảo trì…")}</div>}><MaintenanceDesktopView account={account} client={client} /></React.Suspense>}
             {currentTab === 'cleaning' && <CleaningDesktopView account={account} client={client} onToast={showToast} />}
             {currentTab === 'security' && <SecurityDesktopView account={account} client={client} onToast={showToast} />}
             {currentTab === 'parcels' && <ParcelDeskView account={account} client={client} onToast={showToast} />}
-            {currentTab === 'finance' && <BillingDesktopView account={account} client={client} onToast={showToast} />}
-            {currentTab === 'imports' && <React.Suspense fallback={<div className="desktop-page" role="status">Đang mở màn nhập dữ liệu…</div>}><ImportRunsView account={account} client={client} /></React.Suspense>}
-            {currentTab === 'portal' && <React.Suspense fallback={<p role="status">Đang mở dịch vụ cư dân…</p>}><PortalManagementView account={account} client={client} /></React.Suspense>}
-            {currentTab === 'assistant' && <React.Suspense fallback={<p role="status">Đang mở trợ lý…</p>}><GroundedAssistantWorkspace client={client} roles={account.roles} /></React.Suspense>}
-            {currentTab === 'residents' && <Unit360View client={client} scopeLabel={account.scope} />}
+            {currentTab === 'finance' && <React.Suspense fallback={<p role="status">{copyText("Đang mở tài chính và công nợ…")}</p>}><FinanceWorkspace account={account} client={client} onToast={showToast} /></React.Suspense>}
+            {currentTab === 'imports' && <React.Suspense fallback={<div className="desktop-page" role="status">{copyText("Đang mở màn nhập dữ liệu…")}</div>}><ImportRunsView account={account} client={client} /></React.Suspense>}
+            {currentTab === 'portal' && <React.Suspense fallback={<p role="status">{copyText("Đang mở dịch vụ cư dân…")}</p>}><PortalManagementView account={account} client={client} /></React.Suspense>}
+            {currentTab === 'assistant' && <React.Suspense fallback={<p role="status">{copyText("Đang mở GreenAssistant…")}</p>}><GroundedAssistantWorkspace client={client} roles={account.roles} /></React.Suspense>}
+            {currentTab === 'residents' && <Unit360View client={client} />}
             {currentTab === 'notifications' && <NotificationsDesktopView account={account} client={client} onToast={showToast} onUnreadChange={setUnreadCount}
               asOf={account.canViewExecutiveDashboard ? dashboardAsOf : undefined} onOpen={item => {
               const taskId = item.taskId || item.template_snapshot?.task_id;
@@ -335,23 +344,23 @@ function StaffWorkspace({ account, client, onLogout, onSwitchSite, isSwitchingSi
                 if (matched) setSelectedTask(matched);
               }
             }} />}
-          </> : <div className="desktop-page"><section className="surface empty-state"><ShieldCheck size={38} aria-hidden="true" /><h1>Không có quyền xem phân hệ này</h1><p>Menu của phiên chỉ gồm các bề mặt được suy ra từ vai trò mà <code>/auth/me</code> trả về. Frontend không thể tự mở rộng phạm vi.</p><button className="button-primary" onClick={() => changeTab('overview')}>Về không gian của tôi</button></section></div>}
+          </> : <div className="desktop-page"><section className="surface empty-state"><ShieldCheck size={38} aria-hidden="true" /><h1>{copyText("Không có quyền xem phân hệ này")}</h1><p>{copyText("Bạn có thể mở các mục được cấp quyền trong thanh điều hướng.")}</p><button className="button-primary" onClick={() => changeTab('overview')}>{copyText("Về không gian của tôi")}</button></section></div>}
         </main>
-        <footer className="desktop-statusbar"><span>{account.scope} · Phiên xác thực</span><span>Ctrl K · Tìm trong trang dữ liệu hiện tại</span></footer>
+        <footer className="desktop-statusbar"><span>{phrase("{0} · Phiên xác thực", copyText(account.site))}</span><span>{copyText("Ctrl K · Tìm trong trang dữ liệu hiện tại")}</span></footer>
       </div>
     </div>
     <SearchDialog navItems={availableNav} tasks={tasks} open={searchOpen} onClose={() => setSearchOpen(false)} onNavigate={changeTab} onSelectTask={setSelectedTask} />
-    <Dialog open={Boolean(selectedTask)} onClose={() => setSelectedTask(null)} title={selectedTask?.id || 'Chi tiết yêu cầu'}>
-      {selectedTask && <React.Suspense fallback={<div className="dialog-body" role="status">Đang tải hồ sơ công việc…</div>}><WorkOrderWorkspace account={account} client={client} selectedTask={selectedTask} /></React.Suspense>}
-      <div className="dialog-actions"><button className="button-secondary" onClick={() => setSelectedTask(null)}>Đóng chi tiết</button></div>
+    <Dialog open={Boolean(selectedTask)} onClose={() => setSelectedTask(null)} title={selectedTask?.id || copyText("Chi tiết yêu cầu")}>
+      {selectedTask && <React.Suspense fallback={<div className="dialog-body" role="status">{copyText("Đang tải hồ sơ công việc…")}</div>}><WorkOrderWorkspace account={account} client={client} selectedTask={selectedTask} /></React.Suspense>}
+      <div className="dialog-actions"><button className="button-secondary" onClick={() => setSelectedTask(null)}>{copyText("Đóng chi tiết")}</button></div>
     </Dialog>
-    <Dialog open={logoutOpen} onClose={() => setLogoutOpen(false)} title="Đăng xuất GreenCity?"><div className="dialog-body"><p>Token chỉ tồn tại trong bộ nhớ của phiên hiện tại. Khi đăng xuất, ứng dụng sẽ thử xóa lịch sử trợ lý của tài khoản trên thiết bị này.</p></div><div className="dialog-actions"><button className="button-secondary" onClick={() => setLogoutOpen(false)}>Ở lại</button><button className="button-danger" onClick={onLogout}>Đăng xuất</button></div></Dialog>
-    <Dialog open={createRequestOpen} onClose={() => setCreateRequestOpen(false)} title="Tạo yêu cầu dịch vụ" busy={false} wide initialFocusId="service-request-building">
+    <Dialog open={logoutOpen} onClose={() => setLogoutOpen(false)} title={copyText("Đăng xuất GreenCity?")}><div className="dialog-body"><p>{copyText("Khi đăng xuất, ứng dụng sẽ thử xóa lịch sử GreenAssistant của tài khoản trên thiết bị này.")}</p></div><div className="dialog-actions"><button className="button-secondary" onClick={() => setLogoutOpen(false)}>{copyText("Ở lại")}</button><button className="button-danger" onClick={onLogout}>{copyText("Đăng xuất")}</button></div></Dialog>
+    <Dialog open={createRequestOpen} onClose={() => setCreateRequestOpen(false)} title={copyText("Tạo yêu cầu dịch vụ")} busy={false} wide initialFocusId="service-request-building">
       {createRequestOpen && <CreateServiceRequestForm client={client} onCreated={handleServiceRequestCreated} onClose={() => setCreateRequestOpen(false)} />}
     </Dialog>
-    <Toast message={toast.message} type={toast.type} onClose={() => setToast(previous => ({ ...previous, message: '' }))} />
-    <GreenAssistant accountId={account.accountId} contextKey={currentTab} historyKey={`${ASSISTANT_STORAGE_KEY}:${account.workspaceKey}`} requestReply={assistantReply} suggestions={['Xem công việc quá hạn', 'Hướng dẫn xem thông báo']} />
+    <Toast message={copyText(toast.message)} type={toast.type} onClose={() => setToast(previous => ({ ...previous, message: '' }))} />
+    <GreenAssistant accountId={account.accountId} historyKey={`${ASSISTANT_STORAGE_KEY}:${account.workspaceKey}`} requestReply={assistantReply} suggestions={['Xem công việc quá hạn', 'Hướng dẫn xem thông báo']} />
   </>;
 }
 
-function StateForAccount({ error }) { return error ? <p role="alert">{error.message}</p> : null; }
+function StateForAccount({ error }) { return error ? <p role="alert">{errorMessage(error)}</p> : null; }
