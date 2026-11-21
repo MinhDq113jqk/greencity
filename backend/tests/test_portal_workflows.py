@@ -242,6 +242,10 @@ def test_person_history_keeps_invoices_with_the_recorded_payer(portal_case):
     assert invoices["TEST-INVOICE-3"]["shared_responsibility"]
     assert invoices["TEST-INVOICE-3"]["outstanding_vnd"] is None
     assert case["client"].get(path, params={"person_id": former}, headers=case["auth"]["resident"]).status_code == 403
+    personal = case["client"].get(path, headers=case["auth"]["resident"])
+    assert personal.status_code == 200
+    assert {row["person_id"] for row in personal.json()["relationships"]} == {former}
+    assert "invoices" not in personal.json()
 
 
 @isolated
@@ -420,22 +424,32 @@ def test_supplemental_fee_signed_ipn_credit_and_refund(portal_case, monkeypatch,
 
 @isolated
 def test_recovery_smtp_without_provider_connection(portal_case, monkeypatch):
+    from app.models.account import Account
+
     case = portal_case; captured = {}
+    target = case['residents']['housemate'][0]
+    verified_email = 'resident@example.invalid'
+    with case['database'].get_session() as session:
+        account = session.get(Account, target.id)
+        account.email = verified_email
+        account.email_verified_at = datetime.now(UTC)
+        session.commit()
     def deliver(settings, email, request_id, token, expires_at):
+        assert email == verified_email
         captured.update(request_id=str(request_id), token=token)
     monkeypatch.setattr('app.api.portal_accounts.send_recovery', deliver)
     settings = case['settings']; settings.smtp_enabled = True; settings.smtp_host = 'smtp.example.invalid'; settings.smtp_from_email = 'greencity@example.invalid'
-    response = case['client'].post('/api/v1/auth/recovery/request', json={'username': case['residents']['housemate'][0].username})
+    response = case['client'].post('/api/v1/auth/recovery/request', json={'username': target.username})
     assert response.status_code == 200, response.text
     requests = case['client'].get('/api/v1/portal/recovery-requests', headers=case['auth']['cskh']).json()['items']
-    selected = next(r for r in requests if r['username'] == case['residents']['housemate'][0].username)
+    selected = next(r for r in requests if r['username'] == target.username)
     verified = case['client'].post(f"/api/v1/portal/recovery-requests/{selected['id']}/verify", headers=case['auth']['cskh'],
         json={'reference': 'Synthetic identity evidence', 'current_password': 'invalid', 'verified_email': 'resident@example.invalid'})
     assert verified.status_code == 403
     # Reauthentication logic is exercised above; replace only password verification for synthetic setup.
     monkeypatch.setattr('app.api.portal_accounts.verify_password', lambda *args: True)
     verified = case['client'].post(f"/api/v1/portal/recovery-requests/{selected['id']}/verify", headers=case['auth']['cskh'],
-        json={'reference': 'Synthetic identity evidence', 'current_password': 'synthetic', 'verified_email': 'resident@example.invalid'})
+        json={'reference': 'Synthetic identity evidence', 'current_password': 'synthetic'})
     assert verified.status_code == 200, verified.text
     assert 'token' not in verified.json() and captured['request_id'] == selected['id']
     monkeypatch.setattr('app.api.portal_accounts.verify_password', lambda *args: False)

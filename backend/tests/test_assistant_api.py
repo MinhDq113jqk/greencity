@@ -46,8 +46,8 @@ def assistant_case(monkeypatch):
     calls = []
 
     class FakeGeminiClient:
-        def generate_content(self, prompt, *, correlation_id):
-            calls.append((prompt, correlation_id))
+        def generate_content(self, prompt, *, system_instruction, correlation_id):
+            calls.append((prompt, system_instruction, correlation_id))
             return "Câu trả lời từ Gemini"
 
     monkeypatch.setattr(assistant_api, "GeminiClient", FakeGeminiClient)
@@ -102,7 +102,7 @@ def test_assistant_enabled_defaults_to_false():
     assert settings.assistant_enabled is False
 
 
-def test_assistant_chat_uses_server_derived_scope(assistant_case):
+def test_assistant_chat_sends_general_guidance_without_account_identifiers(assistant_case):
     client, context, building_id, calls = assistant_case
     correlation_id = str(uuid4())
 
@@ -117,11 +117,11 @@ def test_assistant_chat_uses_server_derived_scope(assistant_case):
     assert response.headers["x-correlation-id"] == correlation_id
     assert response.headers["cache-control"] == "private, no-store"
     assert len(calls) == 1
-    prompt, sent_correlation_id = calls[0]
-    assert str(context.tenant_id) in prompt
-    assert str(context.active_site_id) in prompt
-    assert str(building_id) in prompt
-    assert '"roles": ["cskh"]' in prompt
+    prompt, instruction, sent_correlation_id = calls[0]
+    assert prompt == "Tôi có thể xem công việc nào?"
+    assert instruction == assistant_api.SYSTEM_INSTRUCTION
+    for identifier in (context.tenant_id, context.active_site_id, context.account_id, building_id):
+        assert str(identifier) not in instruction
     assert sent_correlation_id == correlation_id
 
 
@@ -149,7 +149,7 @@ def test_assistant_chat_hides_gemini_failure(assistant_case, monkeypatch):
     client, _, _, _ = assistant_case
     private_detail = "server-only-gemini-key"
 
-    def fail(self, prompt, *, correlation_id):
+    def fail(self, prompt, *, system_instruction, correlation_id):
         raise GeminiClientError(private_detail, correlation_id=correlation_id)
 
     monkeypatch.setattr(assistant_api.GeminiClient, "generate_content", fail)

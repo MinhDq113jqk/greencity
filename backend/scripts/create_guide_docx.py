@@ -253,71 +253,71 @@ def build_document(output_path):
     
     p_acc = doc.add_paragraph()
     p_acc.paragraph_format.space_after = Pt(6)
-    p_acc.add_run("Dưới đây là bảng tra cứu đầy đủ 100% tài khoản đã được thiết lập sẵn và kiểm thử đăng nhập hợp lệ trên hệ thống:").font.name = "Arial"
+    p_acc.add_run("Bảng dưới đây liệt kê các tài khoản trình diễn. Mật khẩu được cấp riêng.").font.name = "Arial"
 
     acc_groups = [
         (
             "1. Ban Quản trị & Điều hành cấp cao",
             [
-                ["Quản trị hệ thống (Admin)", "admin_gc", "qaRd8MBwuJqxwdKEf1AK2xWxsX3IvKUe", "Toàn hệ thống (West & East)"],
-                ["Giám đốc khu West", "director_west", "hX6QTDt7BlhKaVsEZMXaCqzvedQfvcSz", "Toàn phân khu West (W1, W2)"],
-                ["Giám đốc khu East", "director_east", "cZ4EbKMTCcst24cdNIBAO2ezncdcUpQN", "Toàn phân khu East (E1, E2)"]
+                ["Quản trị hệ thống (Admin)", "admin_gc", "Cấp riêng", "Toàn hệ thống (West & East)"],
+                ["Giám đốc khu West", "director_west", "Cấp riêng", "Toàn phân khu West (W1, W2)"],
+                ["Giám đốc khu East", "director_east", "Cấp riêng", "Toàn phân khu East (E1, E2)"]
             ]
         ),
         (
             "2. Kế toán & Quản lý Tài chính công nợ",
             [
-                ["Kế toán khu West", "accountant_west", "rEtyYUN4xqj4idRTaqFSuAVekMUcwVa_", "Tài chính & công nợ khu West"],
-                ["Kế toán khu East", "accountant_east", "Q6bzup11JvrZJ0lFFG3x1AmYPi4QhifQ", "Tài chính & công nợ khu East"]
+                ["Kế toán khu West", "accountant_west", "Cấp riêng", "Tài chính & công nợ khu West"],
+                ["Kế toán khu East", "accountant_east", "Cấp riêng", "Tài chính & công nợ khu East"]
             ]
         ),
         (
             "3. Chăm sóc khách hàng (CSKH & Lễ tân tiếp dân)",
             [
-                ["CSKH Tòa W1", "cskh_west", "gx93YVxoVQsiwJzSKkuAn8LqwS7lb6yU", "Tòa Tháp Ruby W1"],
-                ["CSKH Tòa W2", "cskh_w2", "9C0H1zjC1XEL1daFwA_UwwDk7uh5Wp46", "Tòa Tháp Sapphire W2"],
-                ["CSKH Tòa E1", "cskh_east", "qAqZpz4YkmC-jT1VpPYbgowUE1uHsEJi", "Tòa Tháp Diamond E1"]
+                ["CSKH Tòa W1", "cskh_west", "Cấp riêng", "Tòa Tháp Ruby W1"],
+                ["CSKH Tòa W2", "cskh_w2", "Cấp riêng", "Tòa Tháp Sapphire W2"],
+                ["CSKH Tòa E1", "cskh_east", "Cấp riêng", "Tòa Tháp Diamond E1"]
             ]
         ),
         (
             "4. Kỹ thuật, Bảo trì & Sửa chữa công trình",
             [
-                ["Trưởng kỹ thuật West", "techlead_west", "FeHa-fFrhxJ1iW7qQsksJGtr7sHInGv1", "Tòa Tháp Ruby W1"],
-                ["Trưởng kỹ thuật East", "techlead_east", "USU2VRxs7Mjcr6OulROXwpMNuQoh9WYr", "Tòa Tháp Diamond E1"],
-                ["Kỹ thuật viên Tòa W1", "technician_west", "FeHa-fFrhxJ1iW7qQsksJGtr7sHInGv1", "Tòa Tháp Ruby W1"],
-                ["Kỹ thuật viên Tòa W2", "technician_w2", "vLL6p1T8ydcxYJIIAcHtnVxCOQj_SZ0S", "Tòa Tháp Sapphire W2"],
-                ["Kỹ thuật viên Tòa E1", "technician_east", "UqWqbQ_oqA8UdOdt1di9EXBkbFmHG0yX", "Tòa Tháp Diamond E1"]
+                ["Trưởng kỹ thuật West", "techlead_west", "Cấp riêng", "Tòa Tháp Ruby W1"],
+                ["Trưởng kỹ thuật East", "techlead_east", "Cấp riêng", "Tòa Tháp Diamond E1"],
+                ["Kỹ thuật viên Tòa W1", "technician_west", "Cấp riêng", "Tòa Tháp Ruby W1"],
+                ["Kỹ thuật viên Tòa W2", "technician_w2", "Cấp riêng", "Tòa Tháp Sapphire W2"],
+                ["Kỹ thuật viên Tòa E1", "technician_east", "Cấp riêng", "Tòa Tháp Diamond E1"]
             ]
         ),
         (
             "5. An ninh & Tuần tra bảo vệ",
             [
-                ["An ninh Tòa W1", "security_west", "fgZSMQ0zMrSM_JpnIVrIGg7HE3g67omG", "Tòa Tháp Ruby W1"],
-                ["An ninh Tòa E1", "security_east", "R4pREuAy5ePwrHNKPH7-rPurXvFmgcwd", "Tòa Tháp Diamond E1"]
+                ["An ninh Tòa W1", "security_west", "Cấp riêng", "Tòa Tháp Ruby W1"],
+                ["An ninh Tòa E1", "security_east", "Cấp riêng", "Tòa Tháp Diamond E1"]
             ]
         ),
         (
             "6. Vệ sinh môi trường & Cảnh quan",
             [
-                ["Vệ sinh Tòa W1", "cleaning_west", "NN7jC4zM-FtLGNV5FvWTEdfLRIUbZkRU", "Tòa Tháp Ruby W1"],
-                ["Vệ sinh Tòa W2", "cleaning_w2", "VSpa-YSczb88Ynie21IbdN_voKIeItXa", "Tòa Tháp Sapphire W2"],
-                ["Vệ sinh Tòa E1", "cleaning_east", "Pd7jHtimNPvmkIcM5QI2RQ5hCtfBYsxL", "Tòa Tháp Diamond E1"]
+                ["Vệ sinh Tòa W1", "cleaning_west", "Cấp riêng", "Tòa Tháp Ruby W1"],
+                ["Vệ sinh Tòa W2", "cleaning_w2", "Cấp riêng", "Tòa Tháp Sapphire W2"],
+                ["Vệ sinh Tòa E1", "cleaning_east", "Cấp riêng", "Tòa Tháp Diamond E1"]
             ]
         ),
         (
             "7. Cư dân đại diện các căn hộ (Residents)",
             [
-                ["Căn W1-0101 (Dương Minh Quang)", "cudan_cd_0001", "sexP8MOGzro3TS-O10ankwdYCl4UzBin", "Căn W1-0101"],
-                ["Căn W1-0102 (Trần Thị Bình)", "cudan_cd_0002", "NZYjnB6qbCf2OS1GWNMc4gerDq8Lg2RS", "Căn W1-0102"],
-                ["Căn W1-0103 (Lê Minh Châu)", "cudan_cd_0003", "gW5GhPjE7wjMNEHyPeUQBhhJ4WtzRYaF", "Căn W1-0103"],
-                ["Căn W1-0201 (Hoàng Văn Dũng)", "cudan_cd_0005", "Jke7pfxkfeMSN33tGzHfKR7e8btD_8fh", "Căn W1-0201"],
-                ["Căn W1-0202 (Vũ Thị Hương)", "cudan_cd_0006", "dbv6eiCE38kGYLUOa36kZiGQho5aWnze", "Căn W1-0202"],
-                ["Căn W1-0301 (Đặng Minh Toàn)", "cudan_cd_0007", "oXsaalkiB1SL396UySV2R-UQssuuXSiK", "Căn W1-0301"],
-                ["Căn W2-0101 (Bùi Ngọc Diệu)", "cudan_cd_0008", "mMjvlF0fR0xX4-fotp_WLVTGx1NSvVeu", "Căn W2-0101"],
-                ["Căn W2-0102 (Đỗ Hữu Kiên)", "cudan_cd_0009", "R88lgHvI5120Gcn4TligXhsTAMp8ogRc", "Căn W2-0102"],
-                ["Căn E1-0201 (Phạm Quốc Bình)", "cudan_cd_0004", "MaznFSKMQ9aCUtXiEtYZdMQdjH_wFp4S", "Căn E1-0201"],
-                ["Căn E1-0301 (Phan Thanh Lâm)", "cudan_cd_0010", "gxajMWzIZETpX5-0zVV_LuFHoVAqQ8Ho", "Căn E1-0301"],
-                ["Căn E2-0101 (Lý Kim Uyên)", "cudan_cd_0012", "cxpp4TD6VcfyriE7JjbiYWd8utsoudcP", "Căn E2-0101"]
+                ["Căn W1-0101 (Dương Minh Quang)", "cudan_cd_0001", "Cấp riêng", "Căn W1-0101"],
+                ["Căn W1-0102 (Trần Thị Bình)", "cudan_cd_0002", "Cấp riêng", "Căn W1-0102"],
+                ["Căn W1-0103 (Lê Minh Châu)", "cudan_cd_0003", "Cấp riêng", "Căn W1-0103"],
+                ["Căn W1-0201 (Hoàng Văn Dũng)", "cudan_cd_0005", "Cấp riêng", "Căn W1-0201"],
+                ["Căn W1-0202 (Vũ Thị Hương)", "cudan_cd_0006", "Cấp riêng", "Căn W1-0202"],
+                ["Căn W1-0301 (Đặng Minh Toàn)", "cudan_cd_0007", "Cấp riêng", "Căn W1-0301"],
+                ["Căn W2-0101 (Bùi Ngọc Diệu)", "cudan_cd_0008", "Cấp riêng", "Căn W2-0101"],
+                ["Căn W2-0102 (Đỗ Hữu Kiên)", "cudan_cd_0009", "Cấp riêng", "Căn W2-0102"],
+                ["Căn E1-0201 (Phạm Quốc Bình)", "cudan_cd_0004", "Cấp riêng", "Căn E1-0201"],
+                ["Căn E1-0301 (Phan Thanh Lâm)", "cudan_cd_0010", "Cấp riêng", "Căn E1-0301"],
+                ["Căn E2-0101 (Lý Kim Uyên)", "cudan_cd_0012", "Cấp riêng", "Căn E2-0101"]
             ]
         )
     ]
@@ -364,7 +364,7 @@ def build_document(output_path):
         "Mục tiêu: Nhân viên tra cứu hồ sơ người có sẵn để tránh tạo trùng, tạo hồ sơ mới khi cần, tạo căn hộ trong không gian và lập biên bản bàn giao.",
         "Vai trò thực hiện: director_west hoặc admin_gc.",
         "Quy trình thực hiện chuẩn:",
-        "   a) Bước 1: Đăng nhập tài khoản director_west (pass: hX6QTDt7BlhKaVsEZMXaCqzvedQfvcSz).",
+        "   a) Bước 1: Đăng nhập tài khoản director_west (pass: Cấp riêng).",
         "   b) Bước 2: Vào menu Dịch vụ cư dân -> Tab 'Căn & hợp đồng'.",
         "   c) Bước 3: Tại form 'Tạo hồ sơ người' trên cùng, nhập Họ tên (ví dụ: 'Trần Thị Mai'), SĐT đã che ('098****321'), Email đã che ('mai***@gmail.com') -> Bấm nút 'Tạo hồ sơ người'.",
         "   d) Bước 4: Cuộn xuống mục 'Người nghi trùng cần xác minh' để trình diễn thuật toán chống trùng tên của GreenCity.",
@@ -400,9 +400,9 @@ def build_document(output_path):
         "Mục tiêu: Cư dân gửi phản ánh sự cố phát sinh tại căn hộ hoặc khu vực chung, nhân viên tiếp nhận và kỹ thuật viên hoàn thành sửa chữa.",
         "Vai trò phối hợp: cudan_cd_0001 -> cskh_west -> technician_west.",
         "Quy trình thực hiện chuẩn:",
-        "   a) Bước 1 (Cư dân gửi yêu cầu): Đăng nhập cudan_cd_0001 (pass: sexP8MOGzro3TS-O10ankwdYCl4UzBin). Vào mục gửi yêu cầu dịch vụ, chọn căn W1-0101, vị trí 'Đèn hành lang gần căn hộ', nhập tiêu đề, mô tả sự cố và mức ưu tiên -> Bấm Gửi yêu cầu.",
-        "   b) Bước 2 (CSKH tiếp nhận): Đăng nhập cskh_west (pass: gx93YVxoVQsiwJzSKkuAn8LqwS7lb6yU). Mở danh sách yêu cầu dịch vụ mới tiếp nhận, kiểm tra tính hợp lệ và phân công Work Order cho kỹ thuật viên Đặng Minh Khoa (technician_west).",
-        "   c) Bước 3 (Kỹ thuật viên hoàn thành): Đăng nhập technician_west (pass: FeHa-fFrhxJ1iW7qQsksJGtr7sHInGv1). Mở tab công việc được phân công, xác nhận tiếp nhận việc, tiến hành khắc phục và bấm 'Hoàn thành công việc'."
+        "   a) Bước 1 (Cư dân gửi yêu cầu): Đăng nhập cudan_cd_0001 (pass: Cấp riêng). Vào mục gửi yêu cầu dịch vụ, chọn căn W1-0101, vị trí 'Đèn hành lang gần căn hộ', nhập tiêu đề, mô tả sự cố và mức ưu tiên -> Bấm Gửi yêu cầu.",
+        "   b) Bước 2 (CSKH tiếp nhận): Đăng nhập cskh_west (pass: Cấp riêng). Mở danh sách yêu cầu dịch vụ mới tiếp nhận, kiểm tra tính hợp lệ và phân công Work Order cho kỹ thuật viên Đặng Minh Khoa (technician_west).",
+        "   c) Bước 3 (Kỹ thuật viên hoàn thành): Đăng nhập technician_west (pass: Cấp riêng). Mở tab công việc được phân công, xác nhận tiếp nhận việc, tiến hành khắc phục và bấm 'Hoàn thành công việc'."
     ]
     for sc in s2_content:
         p = doc.add_paragraph()
@@ -426,9 +426,9 @@ def build_document(output_path):
         "Mục tiêu: Kế toán thực hiện Billing Run tính toán phí dịch vụ định kỳ, Giám đốc duyệt độc lập và phát hành hóa đơn; cư dân xem công nợ tức thì.",
         "Vai trò phối hợp: accountant_west -> director_west -> cudan_cd_0001.",
         "Quy trình thực hiện chuẩn:",
-        "   a) Bước 1 (Kế toán tính phí nháp): Đăng nhập accountant_west (pass: rEtyYUN4xqj4idRTaqFSuAVekMUcwVa_). Vào menu 'Tài chính & Công nợ' -> Tab 'Kỳ & Đợt tính phí' -> Chọn kỳ tháng 11/2026 -> Bấm 'Tính nháp' -> Sau khi hệ thống sinh bảng kê, bấm 'Trình duyệt'.",
-        "   b) Bước 2 (Giám đốc phê duyệt độc lập): Đăng nhập director_west (pass: hX6QTDt7BlhKaVsEZMXaCqzvedQfvcSz). Vào 'Tài chính & Công nợ' -> Tab 'Kỳ & Đợt tính phí' -> Chọn đợt tính phí ở trạng thái SUBMITTED -> Bấm 'Duyệt độc lập' (Trạng thái chuyển sang APPROVED) -> Bấm tiếp 'Phát hành hóa đơn' (Trạng thái chuyển sang ISSUED).",
-        "   c) Bước 3 (Cư dân xem công nợ): Đăng nhập cudan_cd_0001 (pass: sexP8MOGzro3TS-O10ankwdYCl4UzBin). Trên trang chủ Cổng cư dân, mục Công nợ sẽ ngay lập tức ghi nhận khoản phí quản lý mới phát hành (942.000 ₫)."
+        "   a) Bước 1 (Kế toán tính phí nháp): Đăng nhập accountant_west (pass: Cấp riêng). Vào menu 'Tài chính & Công nợ' -> Tab 'Kỳ & Đợt tính phí' -> Chọn kỳ tháng 11/2026 -> Bấm 'Tính nháp' -> Sau khi hệ thống sinh bảng kê, bấm 'Trình duyệt'.",
+        "   b) Bước 2 (Giám đốc phê duyệt độc lập): Đăng nhập director_west (pass: Cấp riêng). Vào 'Tài chính & Công nợ' -> Tab 'Kỳ & Đợt tính phí' -> Chọn đợt tính phí ở trạng thái SUBMITTED -> Bấm 'Duyệt độc lập' (Trạng thái chuyển sang APPROVED) -> Bấm tiếp 'Phát hành hóa đơn' (Trạng thái chuyển sang ISSUED).",
+        "   c) Bước 3 (Cư dân xem công nợ): Đăng nhập cudan_cd_0001 (pass: Cấp riêng). Trên trang chủ Cổng cư dân, mục Công nợ sẽ ngay lập tức ghi nhận khoản phí quản lý mới phát hành (942.000 ₫)."
     ]
     for sc in s3_content:
         p = doc.add_paragraph()

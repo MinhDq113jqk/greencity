@@ -115,8 +115,40 @@ export function RecoveryForm({ client }) {
 }
 
 export function RecoveryManagementPanel({ client }) {
-  const state = usePortalData(client, '/recovery-requests'); const [form, setForm] = useState({ reference: '', current_password: '', verified_email: '' }); const [result, setResult] = useState(null); const [command, setCommand] = useState({});
-  return <Page title={copyText("Khôi phục tài khoản nhân viên và cư dân")} description={copyText("Xác minh danh tính theo hồ sơ và phát hành mã có thời hạn.")} onRefresh={state.refresh}><State state={state} /><State state={command} />{result && <div className="portal-terms"><p>{phrase("Mã yêu cầu: {0} · Hết hạn ", result.request_id)}{when(result.expires_at)}</p>{result.token ? <><p>{copyText("Mã chỉ hiển thị trong phiên này. Chuyển trực tiếp cho chủ tài khoản sau xác minh.")}</p><Field label={copyText("Mã khôi phục một lần")} readOnly value={result.token} /></> : <p>{copyText(result.message)}</p>}<button className="button-secondary" onClick={() => setResult(null)}>{copyText("Ẩn kết quả")}</button></div>}
-    {!state.loading && !state.error && <Records items={state.data?.items}>{r => <><div className="portal-record-head"><h2>{r.username}</h2><Badge status={r.status} /></div><form className="portal-action-form" onSubmit={async e => { e.preventDefault(); setCommand({ loading: true }); setResult(null); try { const response = await client.verifyAccountRecovery(r.id, { ...form, verified_email: form.verified_email || null }); setForm({ reference: '', current_password: '', verified_email: '' }); setResult(response); setCommand({}); state.refresh(); } catch (error) { setCommand({ error }); } }}><Field label={copyText("Mã hồ sơ / căn cứ xác minh danh tính")} minLength={10} maxLength={300} value={form.reference} onChange={e => setForm(v => ({ ...v, reference: e.target.value }))} required /><Field label={copyText("Email đã xác minh với chủ tài khoản (khi dùng SMTP)")} type="email" maxLength={254} value={form.verified_email} onChange={e => setForm(v => ({ ...v, verified_email: e.target.value }))} /><Field label={copyText("Mật khẩu BQL xác thực lại")} type="password" autoComplete="current-password" value={form.current_password} onChange={e => setForm(v => ({ ...v, current_password: e.target.value }))} required /><button className="resident-primary" disabled={command.loading}>{copyText("Xác minh và cấp mã")}</button></form></>}</Records>}
+  const state = usePortalData(client, '/recovery-requests');
+  const [form, setForm] = useState({ reference: '', current_password: '' });
+  const [result, setResult] = useState(null);
+  const [command, setCommand] = useState({});
+
+  async function verify(event, identifier) {
+    event.preventDefault();
+    setCommand({ loading: true });
+    setResult(null);
+    try {
+      const response = await client.verifyAccountRecovery(identifier, form);
+      setForm({ reference: '', current_password: '' });
+      setResult(response);
+      setCommand({});
+      state.refresh();
+    } catch (error) {
+      setCommand({ error });
+    }
+  }
+
+  return <Page title={copyText("Khôi phục tài khoản nhân viên và cư dân")} description={copyText("Xác minh danh tính để gửi mã đến địa chỉ thư điện tử đã xác minh của chủ tài khoản.")} onRefresh={state.refresh}>
+    <State state={state} /><State state={command} />
+    {result && <div className="portal-terms">
+      <p>{phrase("Mã yêu cầu: {0} · Hết hạn ", result.request_id)}{when(result.expires_at)}</p>
+      <p>{copyText(result.message)}</p>
+      <button className="button-secondary" onClick={() => setResult(null)}>{copyText("Ẩn kết quả")}</button>
+    </div>}
+    {!state.loading && !state.error && <Records items={state.data?.items}>{row => <>
+      <div className="portal-record-head"><h2>{row.username}</h2><Badge status={row.status} /></div>
+      <form className="portal-action-form" onSubmit={event => verify(event, row.id)}>
+        <Field label={copyText("Mã hồ sơ / căn cứ xác minh danh tính")} minLength={10} maxLength={300} value={form.reference} onChange={event => setForm(values => ({ ...values, reference: event.target.value }))} required />
+        <Field label={copyText("Mật khẩu xác thực lại của người xử lý")} type="password" autoComplete="current-password" value={form.current_password} onChange={event => setForm(values => ({ ...values, current_password: event.target.value }))} required />
+        <button className="resident-primary" disabled={command.loading}>{copyText("Xác minh và gửi mã")}</button>
+      </form>
+    </>}</Records>}
   </Page>;
 }

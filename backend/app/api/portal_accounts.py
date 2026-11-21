@@ -91,41 +91,39 @@ def verify_recovery(identifier: UUID, body: RecoveryVerify, request: Request,
         if target is None or not recovery_authority(session, context, target):
             raise scope_not_found()
         settings = request.app.state.settings
-        if settings.smtp_enabled:
-            require_smtp(settings)
-            if not body.verified_email:
-                raise AppError("ERR-VERIFIED-EMAIL", "Cần nhập địa chỉ email đã xác minh với chủ tài khoản.", 422)
-            if target.email and body.verified_email.lower() != target.email.lower():
-                raise AppError("ERR-VERIFIED-EMAIL", "Email cần trùng địa chỉ đã xác minh của tài khoản.", 422)
+        require_smtp(settings)
+        if not target.email or target.email_verified_at is None:
+            raise AppError("ERR-VERIFIED-EMAIL", "Tài khoản chưa có địa chỉ thư điện tử đã xác minh.", 422)
+        if body.verified_email and body.verified_email.lower() != target.email.lower():
+            raise AppError("ERR-VERIFIED-EMAIL", "Địa chỉ thư điện tử cần trùng với địa chỉ đã xác minh của tài khoản.", 422)
+        recipient = target.email
         token = secrets.token_urlsafe(48)
         row.token_hash = token_digest('account-recovery', row.id, token)
         row.issued_session_version = target.session_version
         row.expires_at = utc_now() + timedelta(seconds=request.app.state.settings.recovery_token_ttl_seconds)
         row.status = "VERIFIED"; row.verification_reference = body.reference; row.verified_by_id = context.account_id
-        row.delivery_status = "PENDING" if settings.smtp_enabled else "SUPPORT"
+        row.delivery_status = "PENDING"
         issued_digest, issued_expiry = row.token_hash, row.expires_at
         audit(session, context, request, event_type="ResidentRecoveryVerified", action="verify",
             resource_type="AccountRecovery", resource_id=row.id, building_id=None,
             after={"status": "VERIFIED"}, reason="Đã xác minh danh tính theo hồ sơ hỗ trợ.")
         session.commit()
-        if settings.smtp_enabled:
-            try:
-                send_recovery(settings, body.verified_email, row.id, token, row.expires_at)
-            except (smtplib.SMTPException, OSError):
-                row = session.scalar(select(AccountRecovery).where(AccountRecovery.id == identifier).with_for_update().execution_options(populate_existing=True))
-                if row.token_hash == issued_digest and row.status == 'VERIFIED':
-                    row.delivery_status = "FAILED"; row.token_hash = None
-                session.commit()
-                # Do not expose provider messages, recipient or token in errors.
-                raise AppError("ERR-MAIL-DELIVERY", "SMTP chưa xác nhận gửi. BQL có thể xác minh lại để cấp mã mới.", 502) from None
+        try:
+            send_recovery(settings, recipient, identifier, token, issued_expiry)
+        except (smtplib.SMTPException, OSError):
             row = session.scalar(select(AccountRecovery).where(AccountRecovery.id == identifier).with_for_update().execution_options(populate_existing=True))
-            if row.token_hash == issued_digest and row.status == 'VERIFIED':
-                row.delivery_status = "SENT"
+            if row is not None and row.token_hash == issued_digest and row.status == 'VERIFIED':
+                row.delivery_status = "FAILED"
+                row.token_hash = None
             session.commit()
-            return {"request_id": row.id, "expires_at": issued_expiry,
-                    "message": "SMTP đã tiếp nhận email chứa mã khôi phục. Việc thư đến hộp thư cần kiểm chứng riêng."}
-        # Returned once to the authenticated verifier, never stored in plaintext/logs.
-        return {"request_id": row.id, "token": token, "expires_at": row.expires_at}
+            raise AppError("ERR-MAIL-DELIVERY", "Máy chủ thư chưa xác nhận gửi mã. Hãy xác minh lại để cấp mã mới.", 502) from None
+        row = session.scalar(select(AccountRecovery).where(AccountRecovery.id == identifier).with_for_update().execution_options(populate_existing=True))
+        if row is None or row.token_hash != issued_digest or row.status != 'VERIFIED':
+            raise AppError("ERR-STATE-TRANSITION", "Mã khôi phục đã được thay thế hoặc yêu cầu đã kết thúc.", 409)
+        row.delivery_status = "SENT"
+        session.commit()
+        return {"request_id": identifier, "expires_at": issued_expiry,
+                "message": "Máy chủ thư đã tiếp nhận mã khôi phục để gửi đến chủ tài khoản."}
 
 
 @router.post("/auth/recovery/complete")
@@ -135,11 +133,12 @@ def complete_recovery(body: RecoveryComplete, request: Request):
         supplied = token_digest('account-recovery', body.request_id, body.token)
         expected = row.token_hash if row and row.token_hash else "0" * 64
         if (not secrets.compare_digest(supplied, expected) or row is None or row.status != "VERIFIED"
-                or row.expires_at is None or row.expires_at <= utc_now()):
+                or row.delivery_status != "SENT" or row.expires_at is None or row.expires_at <= utc_now()):
             raise AppError("ERR-RECOVERY-TOKEN", "Mã khôi phục không hợp lệ hoặc đã hết hạn.", 400)
         account = session.scalar(select(Account).where(Account.id == row.account_id,
             Account.tenant_id == row.tenant_id, Account.is_active.is_(True)).with_for_update())
         if (account is None or account.session_version != row.issued_session_version
+                or not account.email or account.email_verified_at is None
             or not session.scalar(select(AccountRole.id).where(AccountRole.account_id == account.id, AccountRole.effective_at()).limit(1))):
             raise AppError("ERR-RECOVERY-TOKEN", "Mã khôi phục không hợp lệ hoặc đã hết hạn.", 400)
         if verify_password(body.new_password, account.hashed_password):

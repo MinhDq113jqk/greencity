@@ -137,6 +137,7 @@ class GeminiClient:
         self,
         prompt: str,
         *,
+        system_instruction: str | None = None,
         correlation_id: str | UUID | None = None,
     ) -> str:
         """Generate text for prompt and return the first candidate's text."""
@@ -158,6 +159,9 @@ class GeminiClient:
             "x-goog-api-key": api_key,
         }
         payload = {"contents": [{"parts": [{"text": prompt}]}]}
+        if system_instruction is not None:
+            payload["contents"][0]["role"] = "user"
+            payload["systemInstruction"] = {"parts": [{"text": system_instruction}]}
 
         try:
             response = httpx.post(

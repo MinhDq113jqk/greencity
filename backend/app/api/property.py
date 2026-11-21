@@ -24,7 +24,7 @@ from app.services.person_contacts import EMAIL_PATTERN, PHONE_PATTERN, contact_d
 from app.services.person_lookup import normalized_name, search_people
 from app.services.property import person_family
 from app.services.r2 import audit, idempotency_replay, remember_idempotency, require_version, validate_idempotency_key
-from app.services.resident_portal import FINANCE, MANAGERS, command, scope_values, scoped, staff_conditions, unit_for, view, visible_conditions
+from app.services.resident_portal import FINANCE, MANAGERS, command, resident, scope_values, scoped, staff_conditions, unit_for, view, visible_conditions
 
 router = APIRouter(prefix='/portal/property',tags=['Property and leases'])
 ROLES = (*MANAGERS,*FINANCE)
@@ -148,8 +148,12 @@ def unit_history(unit_id: UUID, request: Request, person_id: UUID | None = None,
         context.assert_role(*ROLES)
     with request.app.state.database.get_session() as session:
         unit=unit_for(session,context,unit_id,roles=ROLES)
+        resident_request = resident(context)
+        if resident_request and context.resident_person_id is None:
+            raise scope_not_found()
+        history_person_id = context.resident_person_id if resident_request else person_id
         result={'unit':view(unit)}
-        family = person_family(session, context.tenant_id, person_id) if person_id is not None else None
+        family = person_family(session, context.tenant_id, history_person_id) if history_person_id is not None else None
         for name,model in [('profiles',UnitProfileEpisode),('leases',LeaseContract),('liabilities',LiabilityEpisode),('relationships',UnitPersonRelationship)]:
             query = select(model).where(model.unit_id == unit.id, model.tenant_id == context.tenant_id)
             if family and model is LeaseContract:
@@ -159,7 +163,7 @@ def unit_history(unit_id: UUID, request: Request, person_id: UUID | None = None,
             result[name] = [view(row) for row in session.scalars(query.order_by(model.created_at))]
         dossier_query = select(PortalDossier).where(
             PortalDossier.unit_id == unit.id, *visible_conditions(context, PortalDossier, roles=ROLES))
-        if family:
+        if person_id is not None:
             keys = ("target_person_id", "liable_person_id", "source_person_id")
             dossier_query = dossier_query.where(or_(PortalDossier.person_id.in_(family), *(
                 PortalDossier.data[key].as_string().in_([str(identifier) for identifier in family]) for key in keys)))
@@ -167,7 +171,7 @@ def unit_history(unit_id: UUID, request: Request, person_id: UUID | None = None,
         result['dossiers']=[{'id':r.id,'kind':r.kind,'status':r.status,'title':r.title} for r in dossiers]
         result['events']=[{'id':e.id,'dossier_id':e.dossier_id,'action':e.action,'message':e.message,'created_at':e.created_at}
             for e in session.scalars(select(PortalDossierEvent).where(PortalDossierEvent.dossier_id.in_([r.id for r in dossiers])).order_by(PortalDossierEvent.created_at))]
-        if family and context.matching_grants(frozenset(FINANCE), unit.building_id):
+        if person_id is not None and context.matching_grants(frozenset(FINANCE), unit.building_id):
             result["invoices"] = _person_invoice_history(session, context, unit.id, family)
         return result
 

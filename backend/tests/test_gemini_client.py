@@ -34,14 +34,17 @@ def test_generate_content_reads_key_from_backend_env_and_sends_correlation(monke
     correlation_id = "2f7e9b1a-9f47-4c17-9d8c-9b2c4e2c0f11"
 
     result = GeminiClient(model="gemini-test", timeout=7.5).generate_content(
-        "Viết lời chào ngắn.", correlation_id=correlation_id,
+        "Viết lời chào ngắn.", system_instruction="Trả lời bằng tiếng Việt.", correlation_id=correlation_id,
     )
 
     assert result == "Xin chào"
     assert seen["url"].endswith("/models/gemini-test:generateContent")
     assert seen["headers"]["x-goog-api-key"] == "file-key"
     assert seen["headers"]["X-Correlation-ID"] == correlation_id
-    assert seen["json"] == {"contents": [{"parts": [{"text": "Viết lời chào ngắn."}]}]}
+    assert seen["json"] == {
+        "contents": [{"role": "user", "parts": [{"text": "Viết lời chào ngắn."}]}],
+        "systemInstruction": {"parts": [{"text": "Trả lời bằng tiếng Việt."}]},
+    }
     assert seen["timeout"] == 7.5
 
 
