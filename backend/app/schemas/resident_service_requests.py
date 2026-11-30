@@ -4,7 +4,20 @@ from uuid import UUID
 
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
-from app.schemas.r2 import InputModel
+from app.schemas.r2 import InputModel, ResidentRecheckView
+
+
+class RecheckPhotoInput(InputModel):
+    model_config = ConfigDict(extra='forbid')
+    mime_type: Literal['image/png', 'image/jpeg']
+    content: str
+
+
+class ResidentRecheckInput(InputModel):
+    model_config = ConfigDict(extra='forbid')
+    expected_version: int = Field(ge=1)
+    reason: str = Field(min_length=3, max_length=2000)
+    photo: RecheckPhotoInput | None = None
 
 
 class ApiModel(BaseModel):
@@ -32,6 +45,16 @@ class ResidentServiceRequestUpdate(InputModel):
         return self
 
 
+class ResidentRequestResult(ApiModel):
+    summary: str | None = None
+    photo_id: UUID | None = None
+
+
+class PreviousRequestResult(ResidentRequestResult):
+    id: UUID
+    published_at: datetime
+
+
 class ResidentServiceRequestView(ApiModel):
     id: UUID
     code: str
@@ -41,6 +64,11 @@ class ResidentServiceRequestView(ApiModel):
     description: str
     priority: str
     status: str
+    technical_stage: Literal["PREPARING", "WAITING_ACK", "ASSIGNED", "PROCESSING", "ON_HOLD",
+                             "WAITING_ACCEPTANCE", "RECHECK_COMPLETE", "RECHECK_CANCELLED"] | None = None
+    resident_result: ResidentRequestResult | None = None
+    previous_results: list[PreviousRequestResult] = Field(default_factory=list)
+    resident_recheck: ResidentRecheckView | None = None
     sla_deadline: datetime
     sla_breached_at: datetime | None
     resolved_at: datetime | None

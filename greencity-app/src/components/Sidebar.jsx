@@ -1,52 +1,74 @@
+import { errorMessage, roleLabels, message as copyText, phrase } from "../preferences/messages.js";
 import React from 'react';
-import { LayoutDashboard, CheckSquare, Wrench, Sparkles, ShieldCheck, Package, Users, BadgePercent, Upload, Bell, PanelLeftClose, PanelLeftOpen, Building, LogOut } from 'lucide-react';
+import { LayoutDashboard, CalendarDays, CheckSquare, Wrench, Sparkles, ShieldCheck, Package, Users, BadgePercent, Upload, Bell, PanelLeftClose, PanelLeftOpen, Building, LogOut, ChevronRight } from 'lucide-react';
 import { GreenCityLogo } from './GreenCityLogo';
 
-const icons = { LayoutDashboard, CheckSquare, Wrench, Sparkles, ShieldCheck, Package, Users, BadgePercent, Upload, Bell };
+const icons = { LayoutDashboard, CalendarDays, CheckSquare, Wrench, Sparkles, ShieldCheck, Package, Users, BadgePercent, Upload, Bell };
 const groups = [
-  { label: 'Không gian làm việc', ids: ['overview', 'tasks', 'workforce', 'assistant'] },
+  { label: 'Không gian làm việc', ids: ['overview', 'schedule', 'tasks', 'workforce', 'assistant'] },
   { label: 'Vận hành khu đô thị', ids: ['maintenance', 'cleaning', 'security', 'parcels', 'residents', 'portal', 'finance'] },
   { label: 'Dữ liệu căn hộ', ids: ['imports'] },
-  { label: 'Thông báo', ids: ['settings', 'notifications'] },
+  { label: 'Thông báo', ids: ['notifications'] },
 ];
+
+function SidebarAccount({ account, settings, currentTab, setCurrentTab }) {
+  const Control = settings ? 'button' : 'div';
+  const action = settings ? {
+    type: 'button',
+    onClick: () => setCurrentTab(settings.id),
+    'aria-current': currentTab === settings.id ? 'page' : undefined,
+    'aria-label': copyText(settings.label),
+    title: copyText(settings.label),
+  } : {};
+
+  return <Control className={`sidebar-user${settings ? ' sidebar-user-action' : ''}`} {...action}>
+    <span className="user-avatar" aria-hidden="true">{account.initials}</span>
+    <span className="sidebar-copy">
+      <strong>{account.name}</strong>
+      <span>{phrase("{0} · Phiên xác thực", roleLabels(account.label))}</span>
+    </span>
+    {settings && <ChevronRight className="sidebar-copy sidebar-user-arrow" size={16} aria-hidden="true" />}
+  </Control>;
+}
+
 export const Sidebar = ({ currentTab, setCurrentTab, navItems, collapsed, setCollapsed, activeSite, activeSiteId,
   allowedSites = [], onSwitchSite, isSwitchingSite = false, siteSwitchError, taskCount, unreadCount, account, onLogout }) => (
-  <aside className={`desktop-sidebar ${collapsed ? 'is-collapsed' : ''}`} aria-label="Thanh bên GreenCity">
+  <aside className={`desktop-sidebar ${collapsed ? 'is-collapsed' : ''}`} aria-label={copyText("Thanh bên GreenCity")}>
     <div className="sidebar-brand"><GreenCityLogo collapsed={collapsed} /></div>
-    <div className="sidebar-site" title={`${activeSite} · Phạm vi phiên hiện tại`}><Building size={18} aria-hidden="true" />
+    <div className="sidebar-site" title={copyText(activeSite)}><Building size={18} aria-hidden="true" />
       <div className="sidebar-copy sidebar-site-control">
-        <label htmlFor="active-site-select">Site đang hoạt động</label>
+        <label htmlFor="active-site-select">{copyText("Site đang hoạt động")}</label>
         <select id="active-site-select" value={activeSiteId || ''} disabled={isSwitchingSite || allowedSites.length < 2}
           aria-describedby={siteSwitchError ? 'active-site-error' : undefined}
           onChange={event => onSwitchSite?.(event.target.value)}>
-          {allowedSites.length === 0 && <option value="">Chưa có site</option>}
+          {allowedSites.length === 0 && <option value="">{copyText("Chưa có site")}</option>}
           {allowedSites.map(site => <option key={site.id} value={site.id}>{site.name}</option>)}
         </select>
-        <span>{isSwitchingSite ? 'Đang xác minh phạm vi…' : 'Phạm vi do máy chủ cấp'}</span>
-        {siteSwitchError && <small id="active-site-error" role="alert">{siteSwitchError.message}{siteSwitchError.correlationId ? ` · ${siteSwitchError.correlationId}` : ''}</small>}
+        {isSwitchingSite && <span role="status">{copyText("Đang đổi khu đô thị…")}</span>}
+        {siteSwitchError && <small id="active-site-error" role="alert">{errorMessage(siteSwitchError)}{siteSwitchError.correlationId ? ` · ${siteSwitchError.correlationId}` : ''}</small>}
       </div>
     </div>
-    <nav className="sidebar-navigation" aria-label="Điều hướng chính">
+    <nav className="sidebar-navigation" aria-label={copyText("Điều hướng chính")}>
       {groups.filter(group => group.ids.some(id => navItems.some(item => item.id === id))).map(group => <div className="nav-group" key={group.label}>
-        <p className="nav-group-label sidebar-copy">{group.label}</p>
+        <p className="nav-group-label sidebar-copy">{copyText(group.label)}</p>
         {group.ids.map(id => {
           const item = navItems.find(entry => entry.id === id);
           if (!item) return null;
           const Icon = icons[item.icon];
           const count = id === 'tasks' ? taskCount : id === 'notifications' ? unreadCount : null;
-          return <button key={id} type="button" onClick={() => setCurrentTab(id)} aria-current={currentTab === id ? 'page' : undefined}
-            aria-label={item.label} title={item.label} className={`nav-item ${currentTab === id ? 'is-active' : ''}`}>
-            <Icon size={19} aria-hidden="true" /><span className="sidebar-copy nav-label">{item.label}</span>
+          return <button key={id} type="button" data-nav={id} onClick={() => setCurrentTab(id)} aria-current={currentTab === id ? 'page' : undefined}
+            aria-label={copyText(item.label)} title={copyText(item.label)} className={`nav-item ${currentTab === id ? 'is-active' : ''}`}>
+            <Icon size={19} aria-hidden="true" /><span className="sidebar-copy nav-label">{copyText(item.label)}</span>
             {count > 0 && <span className="nav-count sidebar-copy">{count}</span>}
           </button>;
         })}
       </div>)}
     </nav>
     <div className="sidebar-footer">
-      <div className="sidebar-user"><span className="user-avatar">{account.initials}</span><div className="sidebar-copy"><strong>{account.name}</strong><span>{account.label} · Phiên xác thực</span></div></div>
-      {onLogout && <button className="sidebar-toggle staff-logout" onClick={onLogout} aria-label="Đăng xuất" title="Đăng xuất"><LogOut size={18} aria-hidden="true" /><span className="sidebar-copy">Đăng xuất</span></button>}
-      <button type="button" className="sidebar-toggle" onClick={() => setCollapsed(!collapsed)} aria-label={collapsed ? 'Mở rộng thanh bên' : 'Thu gọn thanh bên'} aria-expanded={!collapsed}>
-        {collapsed ? <PanelLeftOpen size={18} aria-hidden="true" /> : <PanelLeftClose size={18} aria-hidden="true" />}<span className="sidebar-copy">Thu gọn thanh bên</span>
+      <SidebarAccount account={account} settings={navItems.find(item => item.id === 'settings')} currentTab={currentTab} setCurrentTab={setCurrentTab} />
+      {onLogout && <button className="sidebar-toggle staff-logout" onClick={onLogout} aria-label={copyText("Đăng xuất")} title={copyText("Đăng xuất")}><LogOut size={18} aria-hidden="true" /><span className="sidebar-copy">{copyText("Đăng xuất")}</span></button>}
+      <button type="button" className="sidebar-toggle" onClick={() => setCollapsed(!collapsed)} aria-label={collapsed ? copyText("Mở rộng thanh bên") : copyText("Thu gọn thanh bên")} aria-expanded={!collapsed}>
+        {collapsed ? <PanelLeftOpen size={18} aria-hidden="true" /> : <PanelLeftClose size={18} aria-hidden="true" />}<span className="sidebar-copy">{copyText("Thu gọn thanh bên")}</span>
       </button>
     </div>
   </aside>

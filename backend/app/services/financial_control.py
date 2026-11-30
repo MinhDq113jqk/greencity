@@ -141,13 +141,14 @@ def event(session,row,actor,action,reason):
             'hash':getattr(row,'calculation_hash',None),'snapshot':getattr(row,'snapshot',{})})))
 
 
-def check_approver(session,context,row,purpose,amount=0):
-    from app.services.resident_portal import FINANCE, staff_conditions
+def check_approver(session,context,row,purpose,amount=0, *, lock_policy=True):
+    from app.services.resident_portal import FINANCE
     if row.account_id == context.account_id:
         raise AppError('ERR-MAKER-CHECKER','Người lập không được tự duyệt.',403)
     context.assert_building_role(row.building_id,*FINANCE)
-    policy=session.scalar(select(FinancePolicy).where(FinancePolicy.tenant_id==row.tenant_id,
-        FinancePolicy.site_id==row.site_id,FinancePolicy.code==purpose,FinancePolicy.status=='ACTIVE').with_for_update())
+    query=select(FinancePolicy).where(FinancePolicy.tenant_id==row.tenant_id,
+        FinancePolicy.site_id==row.site_id,FinancePolicy.code==purpose,FinancePolicy.status=='ACTIVE')
+    policy=session.scalar(query.with_for_update() if lock_policy else query)
     if policy is None: return
     data=policy.data
     if amount > data['max_amount_vnd']:
@@ -254,7 +255,12 @@ def command_snapshot(session,context,row,period):
                 PortalFinancialAdjustment.invoice_id==target.id,PortalFinancialAdjustment.kind=='CREDIT',PortalFinancialAdjustment.status=='COMPLETED')) or 0)
         if target.status in {'DRAFT','VOID'} or row.amount_vnd > (target.outstanding_vnd if kind=='WRITE_OFF' else target.total_vnd-credited):
             raise AppError('ERR-ADJUSTMENT-AMOUNT','Điều chỉnh vượt phần hóa đơn có thể điều chỉnh.',409)
-        return {**result,'outstanding_vnd':target.outstanding_vnd,'credited_vnd':credited}
+        if kind == 'CREDIT' and row.data.get('debt_reduction') and (
+            target.status not in ('ISSUED', 'PARTIALLY_PAID') or row.amount_vnd > target.outstanding_vnd
+        ):
+            raise AppError('ERR-ADJUSTMENT-AMOUNT', 'Số tiền giảm vượt khoản còn phải thu của hóa đơn.', 409)
+        debt_reduction = {'debt_reduction_vnd': row.amount_vnd} if kind == 'CREDIT' and row.data.get('debt_reduction') else {}
+        return {**result,'outstanding_vnd':target.outstanding_vnd,'credited_vnd':credited,**debt_reduction}
     payment=financial_record(session,context,Payment,target.payment_id if kind=='CREDIT_USE' else target.id,period.building_id)
     if payment.status in {'REVERSED','UNMATCHED'}:raise AppError('ERR-PAYMENT-STATE','Thu tiền nguồn không đủ điều kiện.',409)
     guard_payment_decisions(session,payment.id,command_id=row.id,operation=kind)
@@ -276,6 +282,8 @@ def command_snapshot(session,context,row,period):
     elif kind=='PAYMENT_REFUND':
         if credit is None or credit.status!='OPEN' or row.amount_vnd>credit.remaining_vnd:
             raise AppError('ERR-REFUND-BALANCE','Số dư có nguồn khả dụng không đủ để hoàn.',409)
+        if row.data.get('receipt_refund'):
+            result['receipt_refund_vnd'] = row.amount_vnd
     elif kind=='PAYMENT_REVERSE':
         if session.scalar(select(FinanceCommand.id).where(FinanceCommand.target_id==payment.id,FinanceCommand.kind=='PAYMENT_REFUND',FinanceCommand.status=='EXECUTED').limit(1)):
             raise AppError('ERR-PAYMENT-REVERSE','Thu tiền đã hoàn một phần; cần chứng từ điều chỉnh riêng.',409)

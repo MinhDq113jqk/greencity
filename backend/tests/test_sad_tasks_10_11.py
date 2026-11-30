@@ -6,6 +6,7 @@ from concurrent.futures import ThreadPoolExecutor
 from datetime import UTC, datetime, timedelta
 from uuid import UUID, uuid4
 import pytest
+from fastapi.testclient import TestClient
 from sqlalchemy import select, func
 from app.core.security import hash_password
 from app.models.account import Account, AccountRole
@@ -48,13 +49,22 @@ def get(c, path, actor='cskh', **params):
 
 
 def verify(c, target, actor, monkeypatch):
-    tokens = []
-    monkeypatch.setattr('app.api.portal_accounts.send_recovery', lambda settings, email, identifier, token, expiry: tokens.append((identifier, token)))
+    deliveries = []
+    verified_email = 'verified@example.invalid'
+    with c['database'].get_session() as session:
+        account = session.get(Account, target.id)
+        account.email = verified_email
+        account.email_verified_at = datetime.now(UTC)
+        session.commit()
+    monkeypatch.setattr('app.api.portal_accounts.send_recovery',
+        lambda settings, email, identifier, token, expiry: deliveries.append((email, identifier, token)))
     r = c['client'].post('/api/v1/auth/recovery/request', json={'username': target.username}); assert r.status_code == 200
     rows = get(c, '/recovery-requests', actor)['items']; row = next(r for r in rows if r['username'] == target.username)
-    r = post(c, f"/recovery-requests/{row['id']}/verify", {'reference': 'SYNTHETIC verification evidence', 'current_password': c['password'], 'verified_email': 'verified@example.invalid'}, actor)
+    r = post(c, f"/recovery-requests/{row['id']}/verify", {'reference': 'SYNTHETIC verification evidence', 'current_password': c['password']}, actor)
     assert r.status_code == 200, r.text; assert 'token' not in r.json()
-    return {'request_id': str(tokens[-1][0]), 'token': tokens[-1][1], 'new_password': secrets.token_urlsafe(24)}
+    recipient, identifier, token = deliveries[-1]
+    assert recipient == verified_email
+    return {'request_id': str(identifier), 'token': token, 'new_password': secrets.token_urlsafe(24)}
 
 
 def test_profile_whitelist_version_and_reauth(case):
@@ -125,8 +135,48 @@ def test_worker_recovery_authority_public_response_and_no_role_restore(case, mon
     assert post(c, f'/recovery-requests/{identifier}/verify', {'reference': 'SYNTHETIC verification evidence', 'current_password': c['password'], 'verified_email': 'verified@example.invalid'}, 'director').status_code == 404
     verify(c, c['maker'], 'admin', monkeypatch)
 
+def test_recovery_requires_configured_delivery(case, monkeypatch):
+    case['settings'].smtp_enabled = False
+    deliveries = []
+    monkeypatch.setattr('app.api.portal_accounts.send_recovery', lambda *args: deliveries.append(args))
+    assert case['client'].post('/api/v1/auth/recovery/request',
+        json={'username': case['worker'].username}).status_code == 200
+    row = next(item for item in get(case, '/recovery-requests', 'director')['items']
+               if item['username'] == case['worker'].username)
+    response = post(case, f"/recovery-requests/{row['id']}/verify", {
+        'reference': 'Synthetic identity evidence', 'current_password': case['password'],
+    }, 'director')
+    assert response.status_code == 503
+    assert not deliveries
+    with case['database'].get_session() as session:
+        request = session.get(AccountRecovery, UUID(row['id']))
+        assert request.status == 'PENDING' and request.token_hash is None
 
-@pytest.mark.parametrize('invalidate', ['sessions', 'roles', 'locked', 'purpose', 'expired'])
+
+def test_recovery_request_budget_is_source_scoped_and_keeps_one_pending_request(case):
+    client = case['client']
+    target = case['worker']
+    path = '/api/v1/auth/recovery/request'
+    body = {'username': target.username}
+    for _ in range(case['settings'].login_throttle_failure_threshold):
+        accepted = client.post(path, json=body)
+        assert accepted.status_code == 200
+    limited = client.post(path, json=body)
+    assert limited.status_code == 429
+    assert limited.json()['error']['code'] == 'ERR-RECOVERY-THROTTLED'
+    assert 1 <= int(limited.headers['retry-after']) <= case['settings'].login_throttle_base_backoff_seconds
+    with TestClient(client.app, client=('192.0.2.21', 50000)) as other_source:
+        other_response = other_source.post(path, json=body)
+    assert other_response.status_code == 200
+    assert other_response.json() == accepted.json()
+    with case['database'].get_session() as session:
+        pending_count = session.scalar(select(func.count()).select_from(AccountRecovery).where(
+            AccountRecovery.account_id == target.id, AccountRecovery.status == 'PENDING',
+        ))
+        assert pending_count == 1
+
+
+@pytest.mark.parametrize('invalidate', ['sessions', 'roles', 'locked', 'purpose', 'expired', 'not-delivered'])
 def test_recovery_rejects_stale_or_repurposed_tokens(case, monkeypatch, invalidate):
     c = case; body = verify(c, c['worker'], 'director', monkeypatch)
     with c['database'].get_session() as s:
@@ -136,6 +186,7 @@ def test_recovery_rejects_stale_or_repurposed_tokens(case, monkeypatch, invalida
             for role in s.scalars(select(AccountRole).where(AccountRole.account_id == a.id)): role.valid_to = datetime.now(UTC)-timedelta(seconds=1)
         elif invalidate == 'locked': a.is_active = False
         elif invalidate == 'purpose': row.token_hash = token_digest('email-change', row.id, body['token'])
+        elif invalidate == 'not-delivered': row.delivery_status = 'PENDING'
         else: row.expires_at = datetime.now(UTC)-timedelta(seconds=1)
         s.commit()
     assert c['client'].post('/api/v1/auth/recovery/complete', json=body).status_code == 400

@@ -57,6 +57,7 @@ class AccountRole(IdentityTimestampMixin, Base):
     building_id: Mapped[UUID | None] = mapped_column(Uuid, nullable=True, index=True)
     valid_from: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     valid_to: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    can_provision_staff: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False, server_default="false")
 
     @classmethod
     def effective_at(cls, moment=None):

@@ -1,5 +1,7 @@
+import { codeLabel, message as copyText, phrase } from "../preferences/messages.js";
 import React, { useEffect, useRef, useState } from 'react';
-import { AlertCircle, Building2, Home, LoaderCircle, RefreshCw, Search, ShieldCheck, UserRound } from 'lucide-react';
+import { AlertCircle, Home, LoaderCircle, RefreshCw, Search, ShieldCheck, UserRound } from 'lucide-react';
+import { LocationResults } from './LocationLookup';
 
 const UUID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
 
@@ -41,85 +43,107 @@ const displayValue = (value, fallback = 'Ẩn theo quyền phiên') => (
   value === null || value === undefined || value === '' ? fallback : value
 );
 
-export function Unit360View({ client, scopeLabel = 'Phạm vi hiện tại' }) {
+export function Unit360View({ client }) {
   const [unitId, setUnitId] = useState('');
   const [fieldError, setFieldError] = useState('');
-  const [lastUnitId, setLastUnitId] = useState('');
   const [state, setState] = useState({ status: 'idle', data: null, error: null });
   const controllerRef = useRef(null);
+  const retryRef = useRef(null);
 
   useEffect(() => () => controllerRef.current?.abort(), []);
 
-  const loadUnit = async id => {
+  const load = async (read, status) => {
     controllerRef.current?.abort();
     const controller = new AbortController();
     controllerRef.current = controller;
-    setLastUnitId(id);
+    retryRef.current = () => load(read, status);
     setState({ status: 'loading', data: null, error: null });
     try {
-      const data = await client.getUnit360(id, { signal: controller.signal });
+      const data = await read(controller.signal);
       if (controllerRef.current !== controller || controller.signal.aborted) return;
-      setState({ status: 'success', data, error: null });
+      setState({ status, data, error: null });
     } catch (error) {
       if (error?.name === 'AbortError' || controller.signal.aborted || controllerRef.current !== controller) return;
       setState({ status: 'error', data: null, error });
     }
   };
 
+  const loadUnit = id => load(signal => client.getUnit360(id, { signal }), 'success');
+
+  const changeLookup = event => {
+    setUnitId(event.target.value);
+    setFieldError('');
+    if (state.status === 'matches' || state.status === 'loading') {
+      controllerRef.current?.abort();
+      setState({ status: 'idle', data: null, error: null });
+    }
+  };
+
   const submit = event => {
     event.preventDefault();
     const normalized = unitId.trim();
-    if (!UUID_PATTERN.test(normalized)) {
-      setFieldError('Unit ID phải là UUID hợp lệ, ví dụ 123e4567-e89b-42d3-a456-426614174000.');
+    if (UUID_PATTERN.test(normalized)) {
+      setFieldError('');
+      loadUnit(normalized);
+      return;
+    }
+    const segments = normalized.split(':').map(segment => segment.trim());
+    if (segments.length > 2 || segments.some(segment => !/^[a-z0-9][a-z0-9._/-]{0,49}$/i.test(segment))) {
+      setFieldError(copyText('Nhập mã căn hộ hợp lệ hoặc mã hồ sơ căn hộ đầy đủ.'));
       return;
     }
     setFieldError('');
-    loadUnit(normalized);
+    const code = segments.at(-1);
+    const building_code = segments.length === 2 ? segments[0] : undefined;
+    load(signal => client.lookupUnits({ code, building_code }, { signal }), 'matches');
   };
 
   const errorCopy = unitErrorCopy(state.error);
   const unit = state.data;
 
   return <div className="desktop-page unit-360-page">
-    <div className="page-heading"><div><p className="eyebrow">Hồ sơ không gian</p><h1>Tra cứu Căn hộ 360°</h1><p>{scopeLabel} · Máy chủ tự áp dụng tenant, site, tòa nhà và projection theo phiên.</p></div><span className="subtle-badge">Chỉ đọc</span></div>
+    <div className="page-heading"><div><p className="eyebrow">{copyText("Hồ sơ không gian")}</p><h1>{copyText("Tra cứu Căn hộ 360°")}</h1></div><span className="subtle-badge">{copyText("Chỉ đọc")}</span></div>
 
-    <section className="surface unit-search-panel" aria-label="Tra cứu căn hộ theo Unit ID">
+    <section className="surface unit-search-panel" aria-label={copyText("Tra cứu căn hộ theo mã")}>
       <form onSubmit={submit} noValidate>
-        <label className="field-label" htmlFor="unit-lookup-id">Unit ID</label>
+        <label className="field-label" htmlFor="unit-lookup-id">{copyText("Mã căn hộ hoặc mã hồ sơ căn hộ")}</label>
         <div className="unit-search-row">
-          <div className="search-field"><Search size={17} aria-hidden="true" /><input id="unit-lookup-id" name="unit_id" autoComplete="off" spellCheck="false" aria-describedby="unit-id-help unit-id-error" aria-invalid={Boolean(fieldError)} placeholder="Nhập UUID của căn hộ" value={unitId} onChange={event => { setUnitId(event.target.value); if (fieldError) setFieldError(''); }} /></div>
-          <button className="button-primary unit-search-submit" type="submit" disabled={state.status === 'loading'}>{state.status === 'loading' ? <LoaderCircle className="request-spinner" size={17} aria-hidden="true" /> : <Search size={17} aria-hidden="true" />}Tra cứu</button>
+          <div className="search-field"><Search size={17} aria-hidden="true" /><input id="unit-lookup-id" name="unit_id" autoComplete="off" spellCheck="false" maxLength={105} aria-describedby="unit-id-help unit-id-error" aria-invalid={Boolean(fieldError)} value={unitId} onChange={changeLookup} /></div>
+          <button className="button-primary unit-search-submit" type="submit" disabled={state.status === 'loading'}>{state.status === 'loading' ? <LoaderCircle className="request-spinner" size={17} aria-hidden="true" /> : <Search size={17} aria-hidden="true" />}{copyText("Tra cứu")}</button>
         </div>
-        <p id="unit-id-help" className="helper-text">Chỉ Unit ID được gửi lên API. Giao diện không gửi tenant, role, site hay building scope.</p>
+        <p id="unit-id-help" className="helper-text">{copyText("Nếu trùng mã căn, thêm mã tòa và dấu hai chấm trước mã căn.")}</p>
         {fieldError && <p id="unit-id-error" className="field-error" role="alert"><AlertCircle size={15} aria-hidden="true" />{fieldError}</p>}
       </form>
     </section>
 
-    {state.status === 'idle' && <section className="surface empty-state unit-empty-state"><Home size={34} aria-hidden="true" /><h2>Chưa có căn hộ được chọn</h2><p>Nhập Unit ID để tải hồ sơ 360° trong đúng phạm vi mà phiên hiện tại được phép xem.</p></section>}
-    {state.status === 'loading' && <section className="surface request-state request-loading unit-request-state" role="status" aria-live="polite"><LoaderCircle className="request-spinner" size={20} aria-hidden="true" /><span>Đang tải căn hộ đúng phạm vi…</span></section>}
-    {state.status === 'error' && <section className="surface request-state request-error unit-request-state" role="alert"><AlertCircle size={22} aria-hidden="true" /><div><strong>{errorCopy.title}</strong><p>{errorCopy.message}</p>{state.error?.correlationId && <small>Mã đối chiếu: {state.error.correlationId}</small>}</div><button className="button-secondary" type="button" onClick={() => loadUnit(lastUnitId)}><RefreshCw size={16} aria-hidden="true" />Thử lại</button></section>}
+    {state.status === 'idle' && <section className="surface empty-state unit-empty-state"><Home size={34} aria-hidden="true" /><h2>{copyText("Chưa có căn hộ được chọn")}</h2><p>{copyText("Nhập mã căn hộ để tra cứu.")}</p></section>}
+    {state.status === 'loading' && <section className="surface request-state request-loading unit-request-state" role="status" aria-live="polite"><LoaderCircle className="request-spinner" size={20} aria-hidden="true" /><span>{copyText("Đang tải căn hộ đúng phạm vi…")}</span></section>}
+    {state.status === 'error' && <section className="surface request-state request-error unit-request-state" role="alert"><AlertCircle size={22} aria-hidden="true" /><div><strong>{copyText(errorCopy.title)}</strong><p>{copyText(errorCopy.message)}</p>{state.error?.correlationId && <small>{phrase("Mã đối chiếu: {0}", state.error.correlationId)}</small>}</div><button className="button-secondary" type="button" onClick={() => retryRef.current?.()}><RefreshCw size={16} aria-hidden="true" />{copyText("Thử lại")}</button></section>}
+
+    {state.status === 'matches' && <section className="surface portal-form">
+      <LocationResults result={state.data} onSelect={row => loadUnit(row.id)} />
+    </section>}
 
     {state.status === 'success' && unit && <div className="unit-result-grid">
       <section className="surface unit-profile" aria-labelledby="unit-profile-title">
-        <div className="section-heading"><div><p className="eyebrow">{unit.site_code} · {unit.building_code}</p><h2 id="unit-profile-title">Căn {unit.unit_number}</h2><p>{unit.building_name} · {unit.site_name}</p></div><Home size={24} aria-hidden="true" /></div>
+        <div className="section-heading"><div><p className="eyebrow">{unit.site_code} · {unit.building_code}</p><h2 id="unit-profile-title">{phrase("Căn {0}", unit.unit_number)}</h2><p>{unit.building_name} · {unit.site_name}</p></div><Home size={24} aria-hidden="true" /></div>
         <dl className="unit-summary-grid">
-          <div><dt>Tầng</dt><dd>{unit.floor}</dd></div>
-          <div><dt>Diện tích</dt><dd>{unit.area_m2 === null ? 'Ẩn theo quyền phiên' : `${unit.area_m2} m²`}</dd></div>
-          <div><dt>Trạng thái</dt><dd>{displayValue(STATUS_LABELS[unit.status] || unit.status)}</dd></div>
-          <div><dt>Phiên bản hồ sơ</dt><dd>{unit.version}</dd></div>
-          <div><dt>Unit ID</dt><dd className="technical-value">{unit.id}</dd></div>
-          <div><dt>Building ID</dt><dd className="technical-value">{unit.building_id}</dd></div>
+          <div><dt>{copyText("Tầng")}</dt><dd>{unit.floor}</dd></div>
+          <div><dt>{copyText("Diện tích")}</dt><dd>{unit.area_m2 === null ? copyText("Ẩn theo quyền phiên") : `${unit.area_m2} m²`}</dd></div>
+          <div><dt>{copyText("Trạng thái")}</dt><dd>{displayValue(copyText(STATUS_LABELS[unit.status]) || codeLabel(unit.status))}</dd></div>
+          <div><dt>{copyText("Phiên bản hồ sơ")}</dt><dd>{unit.version}</dd></div>
+          <div><dt>{copyText("Unit ID")}</dt><dd className="technical-value">{unit.id}</dd></div>
+          <div><dt>{copyText("Building ID")}</dt><dd className="technical-value">{unit.building_id}</dd></div>
         </dl>
-        <p className="context-note"><Building2 size={16} aria-hidden="true" />Thông tin hiển thị là projection do backend quyết định cho đúng record và quyền phiên.</p>
       </section>
 
       <section className="surface unit-residents" aria-labelledby="unit-residents-title">
-        <div className="section-heading"><div><h2 id="unit-residents-title">Cư dân liên quan</h2><p>{unit.residents_visible ? `${unit.residents.length} hồ sơ được phép hiển thị` : 'Danh sách được ẩn theo quyền phiên'}</p></div><UserRound size={22} aria-hidden="true" /></div>
-        {!unit.residents_visible && <div className="unit-projection-note"><ShieldCheck size={26} aria-hidden="true" /><div><strong>Thông tin cư dân đã được ẩn</strong><p>Điều này không có nghĩa căn hộ đang trống. Backend không trả quan hệ cư dân cho vai trò hiện tại.</p></div></div>}
-        {unit.residents_visible && unit.residents.length === 0 && <div className="empty-state unit-resident-empty"><UserRound size={28} aria-hidden="true" /><h3>Chưa có cư dân đang hiển thị</h3><p>Hồ sơ căn hộ hợp lệ nhưng API không trả quan hệ cư dân đang hoạt động trong projection hiện tại.</p></div>}
+        <div className="section-heading"><div><h2 id="unit-residents-title">{copyText("Cư dân liên quan")}</h2><p>{unit.residents_visible ? phrase("{0} hồ sơ được phép hiển thị", unit.residents.length) : copyText("Danh sách được ẩn theo quyền phiên")}</p></div><UserRound size={22} aria-hidden="true" /></div>
+        {!unit.residents_visible && <div className="unit-projection-note"><ShieldCheck size={26} aria-hidden="true" /><div><strong>{copyText("Thông tin cư dân đã được ẩn")}</strong><p>{copyText("Bạn chưa được cấp quyền xem thông tin cư dân của căn hộ này.")}</p></div></div>}
+        {unit.residents_visible && unit.residents.length === 0 && <div className="empty-state unit-resident-empty"><UserRound size={28} aria-hidden="true" /><h3>{copyText("Chưa có cư dân đang hiển thị")}</h3><p>{copyText("Hồ sơ căn hộ hợp lệ nhưng API không trả quan hệ cư dân đang hoạt động trong projection hiện tại.")}</p></div>}
         {unit.residents_visible && unit.residents.length > 0 && <ul className="unit-resident-list">{unit.residents.map(resident => <li key={resident.person_id}>
           <span className="unit-resident-avatar" aria-hidden="true">{resident.full_name.trim().charAt(0).toUpperCase()}</span>
-          <div><strong>{resident.full_name}</strong><span>{RELATIONSHIP_LABELS[resident.relationship_type] || resident.relationship_type}{resident.is_active ? ' · Đang hiệu lực' : ' · Hết hiệu lực'}</span><small>{resident.phone_masked} · {resident.email_masked}</small></div>
+          <div><strong>{resident.full_name}</strong><span>{copyText(RELATIONSHIP_LABELS[resident.relationship_type]) || codeLabel(resident.relationship_type)}{resident.is_active ? copyText(" · Đang hiệu lực") : copyText(" · Hết hiệu lực")}</span><small>{resident.phone_masked} · {resident.email_masked}</small></div>
         </li>)}</ul>}
       </section>
     </div>}

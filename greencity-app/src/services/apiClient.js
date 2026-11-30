@@ -119,10 +119,13 @@ function assertWorkOrder(payload, correlationId = '') {
   return payload;
 }
 
-function assertWorkOrderAssignees(payload, correlationId = '') {
+function assertWorkOrderAssignees(payload, correlationId = '', includeEligibility = false) {
   const roles = new Set(['cskh', 'technical_lead', 'technician']);
   if (!Array.isArray(payload) || !payload.every(item => item && typeof item.id === 'string'
-    && typeof item.full_name === 'string' && roles.has(item.role))) {
+    && typeof item.full_name === 'string' && roles.has(item.role)
+    && (!includeEligibility || (typeof item.eligible === 'boolean' && (item.eligible
+      ? typeof item.shift_ends_at === 'string' && Number.isFinite(Date.parse(item.shift_ends_at))
+      : typeof item.reason === 'string' && item.reason.trim().length > 0))))) {
     throw new ApiError('Phản hồi danh sách người nhận việc không đúng định dạng.', { code: 'ERR-INVALID-RESPONSE', correlationId });
   }
   return payload;
@@ -809,7 +812,7 @@ function assertAuditEventList(payload, correlationId = '') {
 
 function assertAssistantChatResponse(payload, correlationId = '') {
   if (!payload || typeof payload.reply !== 'string' || !payload.reply.trim()) {
-    throw new ApiError('Phản hồi Green Assistant không đúng định dạng.', {
+    throw new ApiError('Phản hồi GreenAssistant không đúng định dạng.', {
       code: 'ERR-INVALID-RESPONSE', correlationId,
     });
   }
@@ -972,6 +975,33 @@ export function createApiClient({
       return result.payload;
     },
 
+    async lookupPerson(body, { signal } = {}) {
+      let result;
+      try {
+        result = await request('/portal/property/persons/search', { method: 'POST', body, signal });
+      } catch (error) {
+        if (error.code !== 'ERR-NOTFOUND') throw error;
+        throw new ApiError('Dịch vụ tra cứu hồ sơ chưa được nạp trên máy chủ.', {
+          code: 'ERR-PERSON-LOOKUP-UNAVAILABLE', status: error.status, correlationId: error.correlationId,
+        });
+      }
+      if (!Array.isArray(result.payload?.items)) {
+        throw new ApiError('Không đọc được dữ liệu cổng cư dân.', { code: 'ERR-INVALID-RESPONSE', correlationId: result.correlationId });
+      }
+      return result.payload;
+    },
+
+    async lookupUnits({ code, building_id, building_code }, { signal } = {}) {
+      const query = new URLSearchParams({ code });
+      if (building_id) query.set('building_id', building_id);
+      if (building_code) query.set('building_code', building_code);
+      const result = await request('/units/search?' + query.toString(), { signal });
+      if (!Array.isArray(result.payload?.items)) {
+        throw new ApiError('Không đọc được kết quả tra cứu căn hộ.', { code: 'ERR-INVALID-RESPONSE', correlationId: result.correlationId });
+      }
+      return result.payload;
+    },
+
     async portalCommand(path, body, { idempotencyKey, signal } = {}) {
       if (!/^\/[a-z0-9/-]+$/.test(path) || !idempotencyKey) throw new TypeError('Portal path and idempotencyKey are required');
       const result = await request(`/portal${path}`, { method: 'POST', body, idempotencyKey, signal });
@@ -985,6 +1015,13 @@ export function createApiClient({
       return result.payload;
     },
 
+    async downloadInvoice(invoiceId, unitId, { fileFormat = 'docx', signal } = {}) {
+      const query = new URLSearchParams({ unit_id: unitId });
+      if (fileFormat !== 'docx') query.set('file_format', fileFormat);
+      return downloadFile(`/portal/invoices/${encodeURIComponent(invoiceId)}/download?${query}`, {
+        signal, fallbackFilename: fileFormat === 'docx' ? 'bang-doi-chieu.docx' : `hoa-don-dien-tu.${fileFormat}`,
+      });
+    },
     async downloadPortalDocument(identifier, unitId, { signal } = {}) {
       const query = new URLSearchParams(unitId ? { unit_id: unitId } : {});
       const linked = await request(`/portal/documents/${encodeURIComponent(identifier)}/signed-link?${query}`, { signal });
@@ -1378,22 +1415,47 @@ export function createApiClient({
       return result.payload.map(item => assertWorkOrder(item, result.correlationId));
     },
 
+    async getTechnicalOffer(orderId, assignmentId, { signal } = {}) {
+      const { payload, correlationId } = await request(
+        `/work-orders/${encodeURIComponent(orderId)}/offers/${encodeURIComponent(assignmentId)}`, { signal },
+      );
+      if (payload?.id !== assignmentId || !Number.isInteger(payload.version) || typeof payload.title !== 'string') {
+        throw new ApiError('Không đọc được phiếu được giao.', { code: 'ERR-INVALID-RESPONSE', correlationId });
+      }
+      return payload;
+    },
+
     async getWorkOrder(workOrderId, { signal } = {}) {
       if (!workOrderId) throw new TypeError('workOrderId is required');
       const result = await request(`/work-orders/${encodeURIComponent(workOrderId)}`, { signal });
       return assertWorkOrder(result.payload, result.correlationId);
     },
 
-    async listWorkOrderAssignees(workOrderId, { signal } = {}) {
+    async listWorkOrderAssignees(workOrderId, { signal, includeEligibility = false } = {}) {
       if (!workOrderId) throw new TypeError('workOrderId is required');
-      const result = await request(`/work-orders/${encodeURIComponent(workOrderId)}/assignees`, { signal });
-      return assertWorkOrderAssignees(result.payload, result.correlationId);
+      const query = includeEligibility ? '?include_eligibility=true' : '';
+      const result = await request(`/work-orders/${encodeURIComponent(workOrderId)}/assignees${query}`, { signal });
+      return assertWorkOrderAssignees(result.payload, result.correlationId, includeEligibility);
     },
 
     async listServiceRequestAssignees(requestId, purpose, { signal } = {}) {
       if (!requestId || !['triage', 'work_order'].includes(purpose)) throw new TypeError('requestId and a valid purpose are required');
       const result = await request(`/service-requests/${encodeURIComponent(requestId)}/assignees?purpose=${encodeURIComponent(purpose)}`, { signal });
       return assertWorkOrderAssignees(result.payload, result.correlationId);
+    },
+
+    async suggestServiceRequestTriage(requestId, version, { signal } = {}) {
+      if (!requestId || !Number.isInteger(version)) throw new TypeError('requestId and version are required');
+      const { payload, correlationId } = await request(`/assistant/service-requests/${encodeURIComponent(requestId)}/triage-suggestion`, {
+        method: 'POST', signal, body: { expected_version: version },
+      });
+      if (typeof payload?.summary !== 'string' || !payload.summary.trim()
+        || (payload.priority !== null && !['LOW', 'MEDIUM', 'HIGH', 'URGENT'].includes(payload.priority))
+        || (payload.evidence != null && (typeof payload.evidence !== 'string' || !payload.evidence.trim()))
+        || (payload.follow_up_question !== null && typeof payload.follow_up_question !== 'string')) {
+        throw new ApiError('Phản hồi gợi ý phân loại không đúng định dạng.', { code: 'ERR-INVALID-RESPONSE', correlationId });
+      }
+      return payload;
     },
 
     async triageServiceRequest(requestId, values, { signal } = {}) {
@@ -1415,6 +1477,8 @@ export function createApiClient({
           title: values?.title,
           description: values?.description,
           checklist: values?.checklist,
+          ...(values?.recheck_id ? { recheck_id: values.recheck_id } : {}),
+          ...(values?.replaces_work_order_id ? { replaces_work_order_id: values.replaces_work_order_id } : {}),
         },
       });
       return assertWorkOrder(result.payload, result.correlationId);
@@ -1477,6 +1541,15 @@ export function createApiClient({
       return assertWorkOrderEvidence(result.payload, result.correlationId);
     },
 
+    async downloadWorkOrderEvidence(attachmentId, { signal } = {}) {
+      const path = `/attachments/${encodeURIComponent(attachmentId)}`;
+      const { payload, correlationId } = await request(`${path}/signed-link`, { signal });
+      if (typeof payload?.url !== 'string' || !payload.url.startsWith(`/api/v1${path}/content?`)) {
+        throw new ApiError('Không đọc được đường dẫn ảnh.', { code: 'ERR-INVALID-RESPONSE', correlationId });
+      }
+      return downloadFile(payload.url, { signal, fallbackFilename: 'anh-ket-qua' });
+    },
+
     async createWorkOrderCostLine(workOrderId, values, { idempotencyKey, signal } = {}) {
       if (!workOrderId || typeof idempotencyKey !== 'string' || !idempotencyKey.trim()) throw new TypeError('workOrderId and idempotencyKey are required');
       const body = {
@@ -1515,6 +1588,13 @@ export function createApiClient({
       return assertWorkOrder(result.payload, result.correlationId);
     },
 
+    async requestWorkOrderRework(workOrderId, values, { signal } = {}) {
+      const result = await request(`/work-orders/${encodeURIComponent(workOrderId)}/request-rework`, {
+        method: 'POST', signal, body: { expected_version: values.expected_version, reason: values.reason },
+      });
+      return assertWorkOrder(result.payload, result.correlationId);
+    },
+
     async closeWorkOrder(workOrderId, expectedVersion, { signal } = {}) {
       if (!workOrderId || !Number.isInteger(expectedVersion)) throw new TypeError('workOrderId and expectedVersion are required');
       const result = await request(`/work-orders/${encodeURIComponent(workOrderId)}/close`, {
@@ -1543,6 +1623,8 @@ export function createApiClient({
       if (!requestId || !Number.isInteger(values?.expected_version)) throw new TypeError('requestId and expected_version are required');
       const body = { expected_version: values.expected_version };
       if (values.csat_score !== undefined && values.csat_score !== null) body.csat_score = values.csat_score;
+      if (values.resident_result) body.resident_result = values.resident_result;
+      if (values.resident_photo_id) body.resident_photo_id = values.resident_photo_id;
       const result = await request(`/service-requests/${encodeURIComponent(requestId)}/close`, { method: 'POST', signal, body });
       return assertServiceRequest(result.payload, result.correlationId);
     },
@@ -1685,6 +1767,37 @@ export function createApiClient({
       return assertResidentServiceRequest(result.payload, result.correlationId);
     },
 
+    async requestResidentRecheck(requestId, { expected_version, reason, photo }, { idempotencyKey, signal } = {}) {
+      if (!requestId || !idempotencyKey?.trim()) throw new TypeError('Request ID and idempotency key are required');
+      const body = { expected_version, reason };
+      if (photo) {
+        if (!['image/png', 'image/jpeg'].includes(photo.type) || photo.size === 0 || photo.size > 10 * 1024 * 1024) {
+          throw new ApiError('Chọn ảnh PNG hoặc JPEG hợp lệ, tối đa 10 MB.', { code: 'ERR-FILE-REJECTED' });
+        }
+        const dataUrl = await new Promise((resolve, reject) => {
+          const reader = new FileReader();
+          reader.onload = () => resolve(reader.result);
+          reader.onerror = () => reject(new ApiError('Không đọc được ảnh. Vui lòng chọn lại.', { code: 'ERR-FILE-REJECTED' }));
+          reader.readAsDataURL(photo);
+        });
+        body.photo = { mime_type: photo.type, content: dataUrl.slice(dataUrl.indexOf(',') + 1) };
+      }
+      signal?.throwIfAborted();
+      await request(`/resident/service-requests/${encodeURIComponent(requestId)}/recheck`, {
+        method: 'POST', signal, idempotencyKey: idempotencyKey.trim(), body,
+      });
+    },
+
+    async downloadRequestRecheckPhoto(requestId, photoId, { signal } = {}) {
+      return downloadFile(`/service-requests/${encodeURIComponent(requestId)}/recheck-photo/${encodeURIComponent(photoId)}`,
+        { signal, fallbackFilename: 'anh-phan-hoi' });
+    },
+
+    async downloadWorkOrderRecheckPhoto(workOrderId, { signal } = {}) {
+      return downloadFile(`/work-orders/${encodeURIComponent(workOrderId)}/resident-recheck-photo`,
+        { signal, fallbackFilename: 'anh-su-co' });
+    },
+
     async getResidentServiceRequestTimeline(requestId, { signal } = {}) {
       if (!requestId) throw new TypeError('requestId is required');
       const result = await request(`/resident/service-requests/${encodeURIComponent(requestId)}/timeline`, { signal });
@@ -1715,6 +1828,16 @@ export function createApiClient({
       if (!requestId || !attachmentId) throw new TypeError('requestId and attachmentId are required');
       const result = await request(`/resident/service-requests/${encodeURIComponent(requestId)}/evidence/${encodeURIComponent(attachmentId)}/signed-link`, { signal });
       return assertResidentSignedLink(result.payload, result.correlationId);
+    },
+
+    async downloadResidentRequestEvidence(requestId, attachmentId, { signal } = {}) {
+      const path = `/resident/service-requests/${encodeURIComponent(requestId)}/evidence/${encodeURIComponent(attachmentId)}`;
+      const { payload, correlationId } = await request(`${path}/signed-link`, { signal });
+      const link = assertResidentSignedLink(payload, correlationId);
+      if (!link.url.startsWith(`/api/v1${path}/content?`)) {
+        throw new ApiError('Không đọc được đường dẫn ảnh.', { code: 'ERR-INVALID-RESPONSE', correlationId });
+      }
+      return downloadFile(link.url, { signal, fallbackFilename: 'anh-ket-qua' });
     },
 
     async getResidentBillingSummary(asOf, { unitId, signal } = {}) {
@@ -1827,9 +1950,17 @@ export function createApiClient({
       return assertBillingRuns({ items: [result.payload] }, result.correlationId).items[0];
     },
 
-    async listBillingInvoices({ signal } = {}) {
-      const result = await request('/billing/invoices', { signal });
+    async listBillingInvoices({ signal, billingAccountId, outstandingOnly } = {}) {
+      const params = new URLSearchParams();
+      if (billingAccountId) params.set('billing_account_id', billingAccountId);
+      if (outstandingOnly) params.set('outstanding_only', 'true');
+      const result = await request(`/billing/invoices${params.size ? `?${params}` : ''}`, { signal });
       return assertBillingInvoices(result.payload, result.correlationId);
+    },
+
+    async getBillingInvoice(invoiceId, { signal } = {}) {
+      const result = await request(`/billing/invoices/${encodeURIComponent(invoiceId)}`, { signal });
+      return assertBillingInvoices({ items: [result.payload] }, result.correlationId).items[0];
     },
 
     async listBillingPayments({ signal } = {}) {
@@ -2167,6 +2298,26 @@ export function createApiClient({
         method: 'POST', signal, idempotencyKey: idempotencyKey.trim(),
       });
       return assertOutboxEvent(result.payload, result.correlationId);
+    },
+
+    async getStaffOverview(role, { period = 7, signal } = {}) {
+      const query = new URLSearchParams({ role, period: String(period) });
+      const { payload, correlationId } = await request(`/staff/overview?${query}`, { signal });
+      if (payload?.role !== role || !payload.queues || !Array.isArray(payload.team)
+        || !Array.isArray(payload.productivity) || payload.productivity.length !== Number(period)) {
+        throw new ApiError('Không đọc được dữ liệu Tổng quan.', { code: 'ERR-INVALID-RESPONSE', correlationId });
+      }
+      return payload;
+    },
+
+    async getStaffOverviewQueue(role, key, page, { signal } = {}) {
+      const query = new URLSearchParams({ role, page: String(page) });
+      const { payload, correlationId } = await request(`/staff/overview/queues/${encodeURIComponent(key)}?${query}`, { signal });
+      if (payload?.key !== key || !Array.isArray(payload.items) || !Number.isInteger(payload.total)
+        || payload.page !== page || !Number.isInteger(payload.page_size) || payload.page_size < 1) {
+        throw new ApiError('Không đọc được danh sách công việc.', { code: 'ERR-INVALID-RESPONSE', correlationId });
+      }
+      return payload;
     },
 
     async getDashboard({ asOf, signal } = {}) {

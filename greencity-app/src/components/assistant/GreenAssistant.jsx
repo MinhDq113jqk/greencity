@@ -1,3 +1,5 @@
+import { assistantReplyCopy } from '../../preferences/serverCopy.js';
+import { messageLocale, message as copyText, phrase } from "../../preferences/messages.js";
 import React, { useEffect, useLayoutEffect, useReducer, useRef, useState } from 'react';
 import { ArrowDown, ArrowLeft, ArrowUp, Check, ChevronDown, Copy, History, Info, LoaderCircle, MessageCircle, Plus, RotateCcw, ShieldCheck, AlertCircle, Trash2 } from 'lucide-react';
 import { GreenPet } from './GreenPet';
@@ -5,16 +7,16 @@ import { ASSISTANT_ACCOUNT_CLEARED_EVENT, ASSISTANT_STORAGE_KEY, MAX_QUESTION_LE
 import { requestAssistantReply } from '../../services/greenAssistant';
 import './green-assistant.css';
 
-const formatTime = time => new Intl.DateTimeFormat('vi-VN', { hour: '2-digit', minute: '2-digit' }).format(time);
-const formatDate = time => new Intl.DateTimeFormat('vi-VN', { day: '2-digit', month: '2-digit', year: 'numeric' }).format(time);
+const formatTime = time => new Intl.DateTimeFormat(messageLocale(), { hour: '2-digit', minute: '2-digit' }).format(time);
+const formatDate = time => new Intl.DateTimeFormat(messageLocale(), { day: '2-digit', month: '2-digit', year: 'numeric' }).format(time);
 
 function formatAssistantError(error, timedOut) {
   if (timedOut) return 'Hệ thống xử lý quá lâu. Câu hỏi đã được giữ lại; chọn Gửi lại để thử tiếp.';
   if (error?.name === 'AbortError') return 'Yêu cầu đã bị hủy. Câu hỏi vẫn được giữ lại; chọn Gửi lại để thử tiếp.';
   const messages = {
-    'ERR-NETWORK': 'Không thể kết nối Green Assistant. Kiểm tra mạng rồi thử lại.',
+    'ERR-NETWORK': 'Không thể kết nối GreenAssistant. Kiểm tra mạng rồi thử lại.',
     'ERR-UNAUTHORIZED': 'Phiên đăng nhập không còn hợp lệ. Vui lòng đăng nhập lại.',
-    'ERR-GEMINI-UNAVAILABLE': 'Green Assistant tạm thời không khả dụng.',
+    'ERR-GEMINI-UNAVAILABLE': 'GreenAssistant tạm thời không khả dụng.',
     'ERR-INVALID-RESPONSE': 'Backend trả về phản hồi không hợp lệ.',
   };
   const base = messages[error?.code]
@@ -32,7 +34,7 @@ function initializeHistory(historyKey) {
   }
 }
 
-export function GreenAssistant({ accountId, contextKey, requestReply = requestAssistantReply, historyKey = ASSISTANT_STORAGE_KEY, suggestions = ['Xem công việc quá hạn', 'Hướng dẫn kiểm tra phiếu hoàn tiền'] }) {
+export function GreenAssistant({ accountId, requestReply = requestAssistantReply, historyKey = ASSISTANT_STORAGE_KEY, suggestions = ['Xem công việc quá hạn', 'Hướng dẫn kiểm tra phiếu hoàn tiền'] }) {
   const [initial] = useState(() => initializeHistory(historyKey));
   const [state, dispatch] = useReducer(assistantReducer, initial.state);
   const [open, setOpen] = useState(false);
@@ -42,7 +44,6 @@ export function GreenAssistant({ accountId, contextKey, requestReply = requestAs
   const [copyState, setCopyState] = useState(null);
   const [unseen, setUnseen] = useState(false);
   const [closedReply, setClosedReply] = useState(false);
-  const [bottomOffset, setBottomOffset] = useState(40);
   const rootRef = useRef(null);
   const launcherRef = useRef(null);
   const inputRef = useRef(null);
@@ -130,27 +131,6 @@ export function GreenAssistant({ accountId, contextKey, requestReply = requestAs
       window.removeEventListener(ASSISTANT_ACCOUNT_CLEARED_EVENT, sameWindowAccountCleared);
     };
   }, [accountId, historyKey]);
-
-  // The pet must not sit on existing submit controls as forms scroll into view.
-  useEffect(() => {
-    const main = document.querySelector('main');
-    if (!main) return undefined;
-    const measure = () => {
-      if (!main.isConnected) return;
-      const bounds = main.getBoundingClientRect();
-      const controls = [...main.querySelectorAll(open ? '.form-action-bar' : '.form-action-bar, form button[type="submit"]')];
-      const offsets = controls.map(control => control.getBoundingClientRect())
-        .filter(rect => rect.width && rect.top >= bounds.top && rect.top < bounds.bottom)
-        .map(rect => window.innerHeight - rect.top + 12);
-      setBottomOffset(Math.min(window.innerHeight - 110, Math.max(40, ...offsets)));
-    };
-    measure();
-    const observer = new MutationObserver(measure);
-    observer.observe(main, { childList: true, subtree: true });
-    main.addEventListener('scroll', measure, { passive: true });
-    window.addEventListener('resize', measure);
-    return () => { observer.disconnect(); main.removeEventListener('scroll', measure); window.removeEventListener('resize', measure); };
-  }, [contextKey, open]);
 
   useEffect(() => {
     if (!open) return;
@@ -281,9 +261,9 @@ export function GreenAssistant({ accountId, contextKey, requestReply = requestAs
     resetHistoryState();
   };
 
-  return <div ref={rootRef} className={`green-assistant ${open ? 'is-open' : ''}`} style={{ '--assistant-bottom': `${bottomOffset}px` }}>
-    <button ref={launcherRef} hidden={open} className="assistant-launcher" onClick={() => setOpen(true)} aria-label={`Mở Green Assistant${closedReply ? ', có phản hồi mới' : ''}`} aria-expanded={open} aria-controls="green-assistant-panel">
-      <span className="assistant-launcher-label">{closedReply ? 'Có phản hồi mới' : 'Green Assistant'}</span>
+  return <div ref={rootRef} className={`green-assistant ${open ? 'is-open' : ''}`}>
+    <button ref={launcherRef} hidden={open} className="assistant-launcher" onClick={() => setOpen(true)} aria-label={phrase("Mở GreenAssistant{0}", closedReply ? ', có phản hồi mới' : '')} aria-expanded={open} aria-controls="green-assistant-panel">
+      <span className="assistant-launcher-label" aria-hidden="true">GreenAssistant</span>
       <GreenPet thinking={state.conversations.some(item => item.messages.some(message => message.status === 'pending'))} />
       {closedReply && <span className="assistant-unread-dot" aria-hidden="true" />}
     </button>
@@ -293,55 +273,55 @@ export function GreenAssistant({ accountId, contextKey, requestReply = requestAs
     }}>
       <header className="assistant-header">
         <div className="assistant-avatar"><GreenPet thinking={pending} /></div>
-        <div className="assistant-heading"><h2 id="assistant-title">Green Assistant</h2><p>Trợ lý hỗ trợ GreenCity</p></div>
+        <div className="assistant-heading"><h2 id="assistant-title">GreenAssistant</h2><p>{copyText("Trợ lý hỗ trợ GreenCity")}</p></div>
         <div className="assistant-header-actions">
-          <button className="icon-button" aria-label="Lịch sử trò chuyện" title="Lịch sử trò chuyện" aria-expanded={showHistory} aria-controls="assistant-history" onClick={() => setShowHistory(!showHistory)}><History size={18} aria-hidden="true" /></button>
-          <button className="icon-button" aria-label="Tạo cuộc trò chuyện mới" title="Tạo cuộc trò chuyện mới" onClick={newConversation}><Plus size={20} aria-hidden="true" /></button>
-          <button className="icon-button" aria-label="Thu gọn Green Assistant" title="Thu gọn (Esc)" onClick={close}><ChevronDown size={20} aria-hidden="true" /></button>
+          <button className="icon-button" aria-label={copyText("Lịch sử trò chuyện")} title={copyText("Lịch sử trò chuyện")} aria-expanded={showHistory} aria-controls="assistant-history" onClick={() => setShowHistory(!showHistory)}><History size={18} aria-hidden="true" /></button>
+          <button className="icon-button" aria-label={copyText("Tạo cuộc trò chuyện mới")} title={copyText("Tạo cuộc trò chuyện mới")} onClick={newConversation}><Plus size={20} aria-hidden="true" /></button>
+          <button className="icon-button" aria-label={copyText("Thu gọn GreenAssistant")} title={copyText("Thu gọn (Esc)")} onClick={close}><ChevronDown size={20} aria-hidden="true" /></button>
         </div>
       </header>
 
-      {storageError && <div className="assistant-storage-error" role="alert"><AlertCircle size={16} aria-hidden="true" /><div>{storageError}{canPersist.current && <button onClick={saveHistory}>Thử lưu lại lịch sử</button>}</div></div>}
+      {storageError && <div className="assistant-storage-error" role="alert"><AlertCircle size={16} aria-hidden="true" /><div>{storageError}{canPersist.current && <button onClick={saveHistory}>{copyText("Thử lưu lại lịch sử")}</button>}</div></div>}
 
       {showHistory ? <div className="assistant-history" id="assistant-history">
-        <div className="assistant-history-heading"><button className="icon-button" aria-label="Quay lại trò chuyện" onClick={() => setShowHistory(false)}><ArrowLeft size={18} aria-hidden="true" /></button><h3 ref={historyTitleRef} tabIndex={-1}>Lịch sử trò chuyện</h3><button type="button" className="assistant-history-clear" aria-label="Xóa lịch sử trò chuyện" title="Xóa lịch sử trò chuyện" onClick={clearHistory}><Trash2 size={15} aria-hidden="true" /><span>Xóa</span></button></div>
-        <p className="assistant-history-note">Lịch sử được lưu riêng theo site trên thiết bị này. Bạn có thể xóa lịch sử site hiện tại tại đây.</p>
+        <div className="assistant-history-heading"><button className="icon-button" aria-label={copyText("Quay lại trò chuyện")} onClick={() => setShowHistory(false)}><ArrowLeft size={18} aria-hidden="true" /></button><h3 ref={historyTitleRef} tabIndex={-1}>{copyText("Lịch sử trò chuyện")}</h3><button type="button" className="assistant-history-clear" aria-label={copyText("Xóa lịch sử trò chuyện")} title={copyText("Xóa lịch sử trò chuyện")} onClick={clearHistory}><Trash2 size={15} aria-hidden="true" /><span>{copyText("Xóa")}</span></button></div>
+        <p className="assistant-history-note">{copyText("Lịch sử được lưu riêng theo site trên thiết bị này. Bạn có thể xóa lịch sử site hiện tại tại đây.")}</p>
         <div className="assistant-history-list">{[...state.conversations].sort((a, b) => b.updatedAt - a.updatedAt).map(item => <button key={item.id} className={`assistant-history-item ${state.activeId === item.id ? 'is-active' : ''}`} aria-current={state.activeId === item.id ? 'true' : undefined} onClick={() => { dispatch({ type: 'select', id: item.id }); setShowHistory(false); }}>
-          <MessageCircle size={18} aria-hidden="true" /><span><strong>{item.messages.length ? item.title : item.draft || 'Cuộc trò chuyện mới'}</strong><small>{formatDate(item.updatedAt)} · {item.messages.filter(message => message.role === 'user').length} câu hỏi{item.draft ? ' · Có nháp' : ''}</small></span>{item.messages.some(message => message.status === 'pending') && <LoaderCircle size={16} className="assistant-spinner" aria-label="Đang xử lý" />}
+          <MessageCircle size={18} aria-hidden="true" /><span><strong>{item.messages.length ? item.title : item.draft || copyText("Cuộc trò chuyện mới")}</strong><small>{formatDate(item.updatedAt)} · {phrase("{0} câu hỏi", item.messages.filter(message => message.role === 'user').length)}{item.draft ? copyText(" · Có nháp") : ''}</small></span>{item.messages.some(message => message.status === 'pending') && <LoaderCircle size={16} className="assistant-spinner" aria-label={copyText("Đang xử lý")} />}
         </button>)}</div>
       </div> : <>
-        <div className="assistant-conversation-label"><span>{conversation.messages.length ? conversation.title : 'Cuộc trò chuyện mới'}</span><span className="assistant-source-badge">Có nguồn tham chiếu</span></div>
+        <div className="assistant-conversation-label"><span>{conversation.messages.length ? conversation.title : copyText("Cuộc trò chuyện mới")}</span><span className="assistant-source-badge">{copyText("Có nguồn tham chiếu")}</span></div>
         <div className="assistant-log-wrap">
-          <div ref={messagesRef} className="assistant-messages" role="log" aria-label="Nội dung trò chuyện" aria-live="polite" aria-relevant="additions text" aria-busy={pending} tabIndex={0} onScroll={event => {
+          <div ref={messagesRef} className="assistant-messages" role="log" aria-label={copyText("Nội dung trò chuyện")} aria-live="polite" aria-relevant="additions text" aria-busy={pending} tabIndex={0} onScroll={event => {
             const list = event.currentTarget;
             stickToBottom.current = list.scrollHeight - list.scrollTop - list.clientHeight < 60;
             if (stickToBottom.current) setUnseen(false);
           }}>
-            {conversation.messages.length === 0 && <div className="assistant-welcome"><GreenPet /><p className="assistant-welcome-kicker">MỘT NGƯỜI BẠN NHỎ, LUÔN Ở ĐÂY</p><h3>Mình có thể giúp gì cho bạn?</h3><p>Hỏi mình cách sử dụng GreenCity.<br />Bắt đầu bằng một câu hỏi bên dưới nhé.</p><div className="assistant-suggestions">{suggestions.map(question => <button key={question} onClick={() => send(question)}>{question}<ArrowUp size={15} aria-hidden="true" /></button>)}</div></div>}
-            {conversation.messages.map(message => <article key={message.id} className={`assistant-message assistant-message-${message.role} is-${message.status}`} aria-label={message.role === 'user' ? 'Tin nhắn của bạn' : 'Tin nhắn Green Assistant'}>
-              <div className="assistant-message-meta"><span>{message.role === 'user' ? 'Bạn' : 'Green Assistant'}</span><time dateTime={new Date(message.createdAt).toISOString()}>{formatTime(message.createdAt)}</time></div>
+            {conversation.messages.length === 0 && <div className="assistant-welcome"><GreenPet /><h3>{copyText("Mình có thể giúp gì cho bạn?")}</h3><p>{copyText("Hỏi mình cách sử dụng GreenCity.")}<br />{copyText("Bắt đầu bằng một câu hỏi bên dưới nhé.")}</p><div className="assistant-suggestions">{suggestions.map(question => <button key={question} onClick={() => send(copyText(question))}>{copyText(question)}<ArrowUp size={15} aria-hidden="true" /></button>)}</div></div>}
+            {conversation.messages.map(message => <article key={message.id} className={`assistant-message assistant-message-${message.role} is-${message.status}`} aria-label={message.role === 'user' ? copyText("Tin nhắn của bạn") : copyText("Tin nhắn GreenAssistant")}>
+              <div className="assistant-message-meta"><span>{message.role === 'user' ? copyText("Bạn") : 'GreenAssistant'}</span><time dateTime={new Date(message.createdAt).toISOString()}>{formatTime(message.createdAt)}</time></div>
               {message.status === 'pending' ? <div className="assistant-message-bubble assistant-typing" aria-hidden="true"><span /><span /><span /></div>
-                : message.status === 'error' ? <div className="assistant-message-error" role="alert"><strong><AlertCircle size={16} aria-hidden="true" />Chưa thể trả lời câu hỏi này</strong><p>{message.error}</p><button onClick={() => retry(message)} disabled={pending}><RotateCcw size={15} aria-hidden="true" />Gửi lại câu hỏi</button></div>
-                  : <div className="assistant-message-bubble">{message.text}</div>}
-              {message.role === 'assistant' && message.status === 'complete' && <div className="assistant-copy-row"><button onClick={() => copy(message)} aria-label="Sao chép câu trả lời">{copyState?.id === message.id && copyState.success ? <Check size={14} aria-hidden="true" /> : <Copy size={14} aria-hidden="true" />}{copyState?.id === message.id && copyState.success ? 'Đã sao chép' : 'Sao chép'}</button>{copyState?.id === message.id && !copyState.success && <p role="status">Không sao chép được. Bạn có thể bôi đen câu trả lời và nhấn Ctrl+C.</p>}</div>}
+                : message.status === 'error' ? <div className="assistant-message-error" role="alert"><strong><AlertCircle size={16} aria-hidden="true" />{copyText("Chưa thể trả lời câu hỏi này")}</strong><p>{copyText(message.error)}</p><button onClick={() => retry(message)} disabled={pending}><RotateCcw size={15} aria-hidden="true" />{copyText("Gửi lại câu hỏi")}</button></div>
+                  : <div className="assistant-message-bubble">{message.role === 'assistant' ? assistantReplyCopy(message.text) : message.text}</div>}
+              {message.role === 'assistant' && message.status === 'complete' && <div className="assistant-copy-row"><button onClick={() => copy(message)} aria-label={copyText("Sao chép câu trả lời")}>{copyState?.id === message.id && copyState.success ? <Check size={14} aria-hidden="true" /> : <Copy size={14} aria-hidden="true" />}{copyState?.id === message.id && copyState.success ? copyText("Đã sao chép") : copyText("Sao chép")}</button>{copyState?.id === message.id && !copyState.success && <p role="status">{copyText("Không sao chép được. Bạn có thể bôi đen câu trả lời và nhấn Ctrl+C.")}</p>}</div>}
             </article>)}
           </div>
-          {unseen && <button className="assistant-latest" onClick={scrollToLatest}><ArrowDown size={15} aria-hidden="true" />Tin nhắn mới nhất</button>}
+          {unseen && <button className="assistant-latest" onClick={scrollToLatest}><ArrowDown size={15} aria-hidden="true" />{copyText("Tin nhắn mới nhất")}</button>}
         </div>
         <form className="assistant-composer" onSubmit={event => { event.preventDefault(); send(); }}>
-          <div className="assistant-processing" role="status" aria-live="polite">{pending && <><LoaderCircle size={14} className="assistant-spinner" aria-hidden="true" /><span>Green Assistant đang trả lời...</span></>}</div>
-          <label htmlFor="assistant-question" className="sr-only">Nhập tin nhắn cho Green Assistant</label>
-          <div className="assistant-input-wrap"><textarea ref={inputRef} id="assistant-question" rows={2} placeholder={pending ? 'Bạn có thể soạn trước câu hỏi tiếp theo…' : 'Nhập câu hỏi của bạn…'} value={conversation.draft} aria-describedby={`assistant-keyboard-hint${inputError ? ' assistant-input-error' : ''}`} aria-invalid={inputError ? true : undefined}
+          <div className="assistant-processing" role="status" aria-live="polite">{pending && <><LoaderCircle size={14} className="assistant-spinner" aria-hidden="true" /><span>{copyText("GreenAssistant đang trả lời...")}</span></>}</div>
+          <label htmlFor="assistant-question" className="sr-only">{copyText("Nhập tin nhắn cho GreenAssistant")}</label>
+          <div className="assistant-input-wrap"><textarea ref={inputRef} id="assistant-question" rows={2} placeholder={pending ? copyText("Bạn có thể soạn trước câu hỏi tiếp theo…") : copyText("Nhập câu hỏi của bạn…")} value={conversation.draft} aria-describedby={`assistant-keyboard-hint${inputError ? ' assistant-input-error' : ''}`} aria-invalid={inputError ? true : undefined}
             onChange={event => { dispatch({ type: 'draft', conversationId: conversation.id, text: event.target.value }); setInputError(''); }}
             onCompositionStart={() => { composing.current = true; }} onCompositionEnd={() => { composing.current = false; }}
             onKeyDown={event => { if (!composing.current && shouldSendOnEnter(event.nativeEvent)) { event.preventDefault(); send(); } }} />
-            <button className="assistant-send" type="submit" disabled={!readyToSend} aria-label={pending ? 'Đang xử lý câu hỏi' : 'Gửi tin nhắn'} title={pending ? 'Đang xử lý, bạn vẫn có thể soạn câu hỏi tiếp theo' : 'Gửi tin nhắn (Enter)'}>{pending ? <LoaderCircle size={19} className="assistant-spinner" aria-hidden="true" /> : <ArrowUp size={20} aria-hidden="true" />}</button>
+            <button className="assistant-send" type="submit" disabled={!readyToSend} aria-label={pending ? copyText("Đang xử lý câu hỏi") : copyText("Gửi tin nhắn")} title={pending ? copyText("Đang xử lý, bạn vẫn có thể soạn câu hỏi tiếp theo") : copyText("Gửi tin nhắn (Enter)")}>{pending ? <LoaderCircle size={19} className="assistant-spinner" aria-hidden="true" /> : <ArrowUp size={20} aria-hidden="true" />}</button>
           </div>
           {inputError && <p className="assistant-input-error" id="assistant-input-error" role="alert">{inputError}</p>}
-          <div className="assistant-input-hint"><span id="assistant-keyboard-hint">Enter để gửi · Shift + Enter xuống dòng</span>{conversation.draft.length > 1600 && <span>{conversation.draft.length}/{MAX_QUESTION_LENGTH}</span>}</div>
+          <div className="assistant-input-hint"><span id="assistant-keyboard-hint">{copyText("Enter để gửi · Shift + Enter xuống dòng")}</span>{conversation.draft.length > 1600 && <span>{conversation.draft.length}/{MAX_QUESTION_LENGTH}</span>}</div>
         </form>
       </>}
-      <details className="assistant-privacy"><summary><ShieldCheck size={13} aria-hidden="true" />{storageError ? 'Lịch sử chưa được lưu' : 'Lịch sử lưu trên máy này'}<Info size={13} aria-hidden="true" /></summary><p>Câu hỏi được gửi qua backend đã đăng nhập; API key không nằm trong trình duyệt. Lịch sử chỉ lưu trên máy này, riêng theo site; nút Xóa trong Lịch sử xóa site hiện tại và đăng xuất sẽ thử xóa lịch sử của tài khoản. Không nhập mật khẩu, OTP hay dữ liệu cư dân thật.</p></details>
+      <details className="assistant-privacy"><summary><ShieldCheck size={13} aria-hidden="true" />{storageError ? copyText("Lịch sử chưa được lưu") : copyText("Lịch sử lưu trên máy này")}<Info size={13} aria-hidden="true" /></summary><p>{copyText("Câu hỏi được gửi qua backend đã đăng nhập; API key không nằm trong trình duyệt. Lịch sử chỉ lưu trên máy này, riêng theo site; nút Xóa trong Lịch sử xóa site hiện tại và đăng xuất sẽ thử xóa lịch sử của tài khoản. Không nhập mật khẩu, OTP hay dữ liệu cư dân thật.")}</p></details>
     </section>}
   </div>;
 }

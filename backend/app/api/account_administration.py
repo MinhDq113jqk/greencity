@@ -14,9 +14,10 @@ from app.models.auth_session import AuthSession
 from app.models.operational_control import AccountInvitation
 from app.schemas.portal_control import InvitationInput, InvitationAccept
 from app.schemas.resident_portal import PortalAction
-from app.services.operational_control import building_scope, event, load
+from app.services.operational_control import building_scope, event
 from app.services.resident_portal import command, scope_values, view
 from app.services.r2 import require_version, utc_now, audit
+from app.services.staff_provisioning import STAFF_ROLES, ISSUER_ROLES, staff_authority, assert_issuer_current, locked_invitation
 
 router = APIRouter(prefix='/portal', tags=['Account administration'])
 
@@ -45,8 +46,20 @@ def invitations(request: Request, context: UserContext = Depends(get_current_use
 
 @router.post('/control/invitations', status_code=201)
 def invite(body: InvitationInput, request: Request, context: UserContext = Depends(get_current_user_context), key: str = Header(..., alias='Idempotency-Key')):
+    def authorize(session):
+        if body.role in STAFF_ROLES:
+            if body.person_id is not None:
+                raise AppError('ERR-STAFF-PERSON', 'Lời mời nhân viên cần thông tin đăng nhập riêng.', 422)
+            return staff_authority(session, context, body.building_id, body.role, lock=True)
+        tenant_admin(session, context)
+        building_scope(session, context, body.building_id, ('admin',))
+        return None
+
+    # Recheck head designation even when the command is an idempotent replay.
+    with request.app.state.database.get_session() as session:
+        authorize(session)
     def execute(session):
-        tenant_admin(session, context); building_scope(session, context, body.building_id, ('admin',))
+        grant = authorize(session)
         if body.role == 'resident' and body.person_id is None:
             raise AppError('ERR-PERSON-REQUIRED', 'Tài khoản cư dân cần liên kết hồ sơ người.', 422)
         if body.person_id:
@@ -57,10 +70,12 @@ def invite(body: InvitationInput, request: Request, context: UserContext = Depen
             raise AppError('ERR-CONFLICT', 'Tên đăng nhập đã tồn tại.', 409)
         target = Account(tenant_id=context.tenant_id, username=body.username, full_name=body.full_name, person_id=body.person_id, is_active=False, hashed_password=hash_password(secrets.token_urlsafe(48)))
         session.add(target); session.flush()
-        session.add(AccountRole(account_id=target.id, role=body.role, site_id=context.assert_active_site(), building_id=body.building_id if body.role in ('cskh', 'technical_lead', 'technician', 'cleaning', 'security') else None))
-        row = AccountInvitation(**scope_values(context, building_id=body.building_id), target_account_id=target.id, email=body.email, verification_reference=body.verification_reference, expires_at=utc_now() + timedelta(hours=24))
+        session.add(AccountRole(account_id=target.id, role=body.role, site_id=context.assert_active_site(), building_id=body.building_id if grant else None))
+        row = AccountInvitation(**scope_values(context, building_id=body.building_id), target_account_id=target.id,
+            email=body.email, verification_reference=body.verification_reference, expires_at=utc_now() + timedelta(hours=24),
+            issuer_role_id=grant.id if grant else None, staff_role=body.role if grant else None)
         session.add(row); return row, 'profile'
-    return command(request, context, key, 'account.invite', body.model_dump(mode='json'), execute, roles=('admin',))
+    return command(request, context, key, 'account.invite', body.model_dump(mode='json'), execute, roles=ISSUER_ROLES)
 
 
 @router.post('/control/invitations/{identifier}/send')
@@ -69,16 +84,16 @@ def send_invite(identifier: UUID, body: PortalAction, request: Request, context:
     require_smtp(request.app.state.settings)
     token = secrets.token_urlsafe(48)
     with request.app.state.database.get_session() as session:
-        tenant_admin(session, context)
-        row = load(session, context, AccountInvitation, identifier, ('admin',), lock=True)
+        row, target = locked_invitation(session, context, identifier)
         require_version(row.version, body.expected_version)
         if row.status not in ('PENDING', 'SENT'):
             raise AppError('ERR-STATE-TRANSITION', 'Lời mời không còn khả dụng.', 409)
-        target = session.get(Account, row.target_account_id)
         if target.is_active:
             raise AppError('ERR-CONFLICT', 'Tài khoản đã được kích hoạt.', 409)
+        if row.staff_role:
+            row.issuer_role_id = staff_authority(session, context, row.building_id, row.staff_role, lock=True).id
         row.token_hash = hashlib.sha256(('account-invitation:' + token).encode()).hexdigest()
-        row.expires_at = utc_now() + timedelta(hours=24); row.delivery_status = 'SENDING'; row.version += 1
+        row.expires_at = utc_now() + timedelta(hours=24); row.delivery_status = 'SENDING'; row.delivery_channel = 'EMAIL'; row.version += 1
         email, expires, revision = row.email, row.expires_at, row.version
         session.commit()
     try:
@@ -87,11 +102,15 @@ def send_invite(identifier: UUID, body: PortalAction, request: Request, context:
     except Exception:
         delivery = 'FAILED'
     with request.app.state.database.get_session() as session:
-        row = load(session, context, AccountInvitation, identifier, ('admin',), lock=True)
-        if row.version == revision:
+        row = session.scalar(select(AccountInvitation).where(AccountInvitation.id == identifier,
+            AccountInvitation.tenant_id == context.tenant_id).with_for_update())
+        if row.version == revision and row.status in ('PENDING', 'SENT'):
             row.delivery_status = delivery
             if delivery == 'SENT':
                 row.status = 'SENT'
+            else:
+                row.token_hash = None
+            row.version += 1
             event(session, context, row, 'SEND', body.reason)
         session.flush(); result = view(row); session.commit()
     return result
@@ -100,20 +119,29 @@ def send_invite(identifier: UUID, body: PortalAction, request: Request, context:
 @router.post('/invitations/{identifier}/accept')
 def accept_invitation(identifier: UUID, body: InvitationAccept, request: Request):
     with request.app.state.database.get_session() as session:
-        row = session.scalar(select(AccountInvitation).where(AccountInvitation.id == identifier).with_for_update())
+        initial = session.get(AccountInvitation, identifier)
+        if initial is None:
+            raise AppError('ERR-INVITATION-INVALID', 'Lời mời không hợp lệ hoặc đã hết hạn.', 422)
+        target = session.scalar(select(Account).where(Account.id == initial.target_account_id,
+            Account.tenant_id == initial.tenant_id).with_for_update())
+        row = session.scalar(select(AccountInvitation).where(AccountInvitation.id == identifier)
+                             .with_for_update().execution_options(populate_existing=True))
         supplied = hashlib.sha256(('account-invitation:' + body.token).encode()).hexdigest()
         if not row or row.status not in ('PENDING', 'SENT') or row.expires_at <= utc_now() or not hmac.compare_digest(supplied, row.token_hash or ''):
             raise AppError('ERR-INVITATION-INVALID', 'Lời mời không hợp lệ hoặc đã hết hạn.', 422)
-        target = session.scalar(select(Account).where(Account.id == row.target_account_id, Account.tenant_id == row.tenant_id).with_for_update())
         if target is None or target.is_active:
             raise AppError('ERR-INVITATION-INVALID', 'Lời mời không hợp lệ hoặc đã hết hạn.', 422)
+        assert_issuer_current(session, row)
         target.hashed_password = hash_password(body.password); target.is_active = True; target.session_version += 1; target.must_change_password = False
-        target.email = row.email; target.email_verified_at = utc_now(); target.profile_version += 1
+        if row.delivery_channel != 'COUNTER':
+            target.email = row.email
+            target.email_verified_at = utc_now()
+        target.profile_version += 1
         row.status = 'USED'; row.token_hash = None; row.version += 1
         from app.core.policy import context_for_account
         ctx = context_for_account(session, target, row.site_id)
         audit(session, ctx, request, event_type='AccountActivated', action='activate', resource_type='Account', resource_id=target.id, building_id=row.building_id, after={'is_active': True})
-        session.commit(); return {'status': 'ACTIVATED'}
+        session.commit(); return {'status': 'ACTIVATED', 'username': target.username}
 
 
 @router.post('/control/accounts/{identifier}/actions')

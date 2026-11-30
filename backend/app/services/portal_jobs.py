@@ -14,7 +14,7 @@ from app.models.resident_portal import (PortalContent, PortalPaymentIntent, Resi
 from app.services.r2 import audit, utc_now
 from app.services.outbox import enqueue_notification
 from app.services.portal_finance import end_fee_source, queue_booking_credit
-from app.services.resident_portal import staff_conditions
+from app.services.resident_portal import pending_profile_dossier_conditions, retire_content_predecessor, staff_conditions
 
 
 def tick(session, context, request, *, limit=100, cutoff=None, target=None):
@@ -75,8 +75,7 @@ def tick(session, context, request, *, limit=100, cutoff=None, target=None):
             unit.area_m2 = float(row.area_m2)
             if unit.status != 'UNDER_RENOVATION': unit.status = row.operating_status
             unit.version += 1; counts['profiles'] += 1
-    for row in rows(PortalDossier, PortalDossier.kind == 'PROFILE_CHANGE', PortalDossier.status.in_(('APPROVED', 'COMPLETED')),
-                    PortalDossier.valid_from <= lifecycle_date(), ~select(PortalDossierEvent.id).where(PortalDossierEvent.dossier_id == PortalDossier.id, PortalDossierEvent.action == 'APPLY').exists(),
+    for row in rows(PortalDossier, *pending_profile_dossier_conditions(lifecycle_date()),
                     order=(PortalDossier.valid_from, PortalDossier.created_at)):
         from app.api.portal import _apply_dossier
         _apply_dossier(session, context, row)
@@ -105,13 +104,10 @@ def tick(session, context, request, *, limit=100, cutoff=None, target=None):
             # Remains unavailable until an explicit inspected RESTORE record completes.
             row.data = {**row.data, 'restoration_required': not active}
             row.version += 1; counts['asset_outages'] += 1; event(session, context, asset, 'OUTAGE_END', row.title)
-    for row in rows(PortalContent, PortalContent.status == 'PUBLISHED', PortalContent.publish_at <= now, PortalContent.notified_at.is_(None)):
-        if row.previous_id:
-            previous = session.scalar(select(PortalContent).where(PortalContent.id == row.previous_id).with_for_update())
-            if previous.status != 'WITHDRAWN':
-                previous.status = 'WITHDRAWN'; previous.version += 1
-                from app.services.operational_control import event
-                event(session,context,previous,'REPLACED',row.change_reason)
+    for row in rows(PortalContent, PortalContent.status == 'PUBLISHED', PortalContent.publish_at <= now,
+                    PortalContent.notified_at.is_(None),
+                    or_(PortalContent.kind != 'GUIDE', PortalContent.starts_at.is_(None), PortalContent.starts_at <= now)):
+        retire_content_predecessor(session, context, row)
         relations = [UnitPersonRelationship.tenant_id == row.tenant_id, UnitPersonRelationship.site_id == row.site_id,
             UnitPersonRelationship.valid_from <= lifecycle_date(), or_(UnitPersonRelationship.valid_to.is_(None), UnitPersonRelationship.valid_to > lifecycle_date())]
         if row.unit_id:

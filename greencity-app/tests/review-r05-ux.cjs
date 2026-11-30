@@ -105,8 +105,8 @@ const check=(task,name,pass=true) => { assert.ok(pass,`${task}: ${name}`); check
   const nav=()=>page.getByRole('navigation',{name:'Điều hướng chính'});
   const openOperations=async()=>{
     await nav().getByRole('button',{name:'Dịch vụ cư dân',exact:true}).click();
+    await page.getByRole('navigation',{name:'Phân hệ dịch vụ cư dân'}).getByRole('button',{name:'Vận hành và nguồn lực',exact:true}).click();
     await page.getByLabel('Tòa nhà',{exact:true}).selectOption(ids.building);
-    await page.getByRole('navigation',{name:'Phân hệ dịch vụ cư dân'}).getByRole('button',{name:'Vận hành & nguồn lực',exact:true}).click();
     await page.getByLabel('Nghiệp vụ',{exact:true}).waitFor();
   };
   const catalog=async kind=>{await page.getByLabel('Nghiệp vụ',{exact:true}).selectOption(kind);await page.getByRole('heading',{name:operationKinds[kind],exact:true}).waitFor();};

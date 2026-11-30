@@ -17,13 +17,18 @@ from app.models.resident_portal import (PortalDossier, PortalDossierEvent, Resid
     ServiceEnrollment, PortalRequestMessage, ResidentDocument, PortalContent, PortalPaymentIntent)
 from app.schemas.resident_portal import DossierCreate, PortalAction, ResourceInput, DepositAction
 from app.services.r2 import audit, require_version, utc_now
-from app.services.resident_portal import (FINANCE, MANAGERS, PORTAL_STAFF, command, deposit_movement,
+from app.services.person_contacts import EMAIL_PATTERN, PHONE_PATTERN, contact_details, contact_updates, masked_contact_snapshot
+from app.services.resident_portal import (FINANCE, MANAGERS, PORTAL_STAFF, command, deposit_movement, dossier_supplemented_by,
     resident, scope_values, scoped, staff_conditions, unit_for, validate_resource_policy, view,
     visible_conditions, require_transition)
 from app.services.outbox import enqueue_notification
 from app.schemas.property import validate_property_data
 from app.services.property import PROPERTY_KINDS, apply_property
 from app.services.portal_finance import business_date
+from app.services.resident_request_followup import (
+    COMPLAINT_NOTICE, RECHECK_EVENT, RECHECK_NOTICE, RECHECK_REVIEW_ACTIONS, REQUEST_INFO_NOTICE,
+    ensure_no_pending_recheck, notify_request_followup, open_request_complaints, resident_recheck_view,
+)
 
 router = APIRouter(prefix="/portal", tags=["Resident portal"])
 
@@ -77,11 +82,10 @@ def profile(request: Request, unit_id: UUID | None = None,
         from app.models.building import Building
         for unit, building in session.execute(select(Unit, Building).join(Building, Building.id == Unit.building_id)
                 .where(Unit.id.in_(unit_ids), Building.site_id == context.assert_active_site()).order_by(Unit.unit_number)):
-            delegated = next((list(p) for identifier, p in context.resident_delegations if identifier == unit.id), [])
             units.append({"id": unit.id, "unit_number": unit.unit_number, "building_id": building.id,
                 "building_name": building.name, "area_m2": unit.area_m2,
-                "permissions": ["profile", "documents", "requests", "parking", "booking", "finance"]
-                    if unit.id in context.resident_unit_ids else delegated})
+                "permissions": [permission for permission in ("profile", "documents", "requests", "parking", "booking", "finance", "payment")
+                                if unit.id in context.resident_units_for(permission)]})
         selected = unit_id or (units[0]["id"] if units else None)
         if selected is not None and selected not in unit_ids:
             raise scope_not_found()
@@ -117,11 +121,12 @@ def profile(request: Request, unit_id: UUID | None = None,
                 LiabilityEpisode.valid_from <= date.today(),
                 or_(LiabilityEpisode.valid_to.is_(None), LiabilityEpisode.valid_to > date.today()))
                 .order_by(LiabilityEpisode.valid_from.desc()).limit(1))
-            if episode:
+            if episode and selected in context.resident_units_for("finance"):
                 liability = {"person_id": episode.person_id, "is_self": episode.person_id in family,
                              "valid_from": episode.valid_from, "valid_to": episode.valid_to}
         return {"person": {"id": person.id, "full_name": person.full_name,
-            "phone_masked": person.phone_masked, "email_masked": person.email_masked},
+            "phone_masked": person.phone_masked, "email_masked": person.email_masked,
+            **contact_details(person)},
             "units": units, "selected_unit_id": selected, "relationships": facts,
             "relationship_history": history, "presence": presence, "liability": liability}
 
@@ -174,16 +179,15 @@ def _validate_dossier_data(kind, data):
         limits = {"full_name": 200, "phone": 30, "email": 254, "phone_masked": 50, "email_masked": 100}
         if any(len(v) > limits[k] for k, v in data.items()):
             raise AppError("ERR-DOSSIER-DATA", "Thông tin vượt độ dài cho phép.", 422)
-        import re
-        if "phone" in data and not re.fullmatch(r"\+?[0-9 ()-]{8,30}", data["phone"]):
+        if "phone" in data and not PHONE_PATTERN.fullmatch(data["phone"]):
             raise AppError("ERR-DOSSIER-DATA", "Số điện thoại không hợp lệ.", 422)
-        if "email" in data and not re.fullmatch(r"[^\s@<>]+@[^\s@<>]+\.[^\s@<>]+", data["email"]):
-            raise AppError("ERR-DOSSIER-DATA", "Email không hợp lệ.", 422)
+        if "email" in data and not EMAIL_PATTERN.fullmatch(data["email"]):
+            raise AppError("ERR-DOSSIER-DATA", "Địa chỉ thư điện tử không hợp lệ.", 422)
     if kind == "DELEGATION":
         permissions = data.get("permissions")
         if (not isinstance(permissions, list) or not permissions
                 or any(not isinstance(p, str) for p in permissions)
-                or not set(permissions) <= {"profile", "documents", "requests", "parking", "booking"}):
+                or not set(permissions) <= {"profile", "documents", "requests", "parking", "booking", "payment"}):
             raise AppError("ERR-DOSSIER-DATA", "Phạm vi ủy quyền không hợp lệ.", 422)
     for field in ("full_name", "phone_masked", "email_masked", "contract_reference", "description", "contractor", "target_username", "delegate_username"):
         if field in data and (not isinstance(data[field], str) or not data[field].strip()
@@ -222,6 +226,8 @@ def create_dossier(body: DossierCreate, request: Request,
             else: context.assert_role(*MANAGERS)
             person_id = _subject_person(session, context, body.person_id).id
         data = _validate_dossier_data(body.kind, body.data)
+        if body.kind == "DELEGATION" and "payment" in data["permissions"] and not resident(context):
+            raise AppError("ERR-PAYMENT-DELEGATION-OWNER", "Chủ căn hộ cần lập hồ sơ ủy quyền thanh toán.", 403)
         if body.kind in {"DELEGATION", "LEASE", "LEASE_RENEW", "LEASE_AMEND", "RENOVATION"} and body.valid_to is None:
             raise AppError("ERR-DOSSIER-INTERVAL", "Loại hồ sơ này cần ngày kết thúc.", 422)
         if body.kind == "TRANSFER" and body.valid_to is not None:
@@ -281,20 +287,15 @@ def _apply_dossier(session, context, row):
             raise AppError("ERR-DOSSIER-ELIGIBILITY", "Người đề nghị không còn quyền chủ sở hữu tại ngày hiệu lực.", 409)
     if row.kind == "PROFILE_CHANGE":
         person = _subject_person(session, context, row.person_id)
-        before = {field: getattr(person, field) for field in ('full_name','phone_masked','email_masked')}
-        for field, value in data.items():
-            if field == "phone":
-                person.phone_masked = "***" + value[-4:]
-            elif field == "email":
-                local, domain = value.split("@", 1)
-                person.email_masked = local[:1] + "***@" + domain[-90:]
-            else:
-                setattr(person, field, value)
+        before = masked_contact_snapshot(person)
+        for field, value in contact_updates(data).items():
+            setattr(person, field, value)
         if "full_name" in data:
+            person.full_name = data["full_name"]
             session.execute(update(Account).where(Account.person_id == person.id,
                 Account.tenant_id == row.tenant_id).values(full_name=data["full_name"]))
         session.add(PortalDossierEvent(dossier_id=row.id, actor_id=context.account_id, action='PROFILE_APPLIED',
-            message='Lưu lịch sử thông tin người.', snapshot={'before':before,'after':{field:getattr(person,field) for field in before}}))
+            message='Lưu lịch sử thông tin người.', snapshot={'before':before,'after':masked_contact_snapshot(person)}))
     elif row.kind in PROPERTY_KINDS:
         apply_property(session, context, row, unit)
     elif row.kind in {"MOVE_IN", "TRANSFER"}:
@@ -367,12 +368,25 @@ def _apply_dossier(session, context, row):
         target = _subject_person(session, context, data.get("delegate_person_id") or data.get("delegate_username"))
         if target.id == row.person_id:
             raise AppError("ERR-DOSSIER-DATA", "Người được ủy quyền phải khác người ủy quyền.", 422)
-        session.add(ResidentDelegation(**scope_values(context, unit, account_id=row.account_id),
-            dossier_id=row.id, delegate_person_id=target.id, permissions=data["permissions"],
-            valid_from=row.valid_from, valid_to=row.valid_to))
         account = session.scalar(select(Account).where(Account.person_id == target.id, Account.tenant_id == row.tenant_id))
         if account is None:
             raise AppError("ERR-DELEGATE-ACCOUNT", "BQL cần tạo tài khoản cư dân cho người được ủy quyền trước.", 409)
+        if "payment" in data["permissions"]:
+            grantor = session.get(Account, row.account_id)
+            if not grantor or not grantor.is_active or grantor.person_id != row.person_id:
+                raise AppError("ERR-PAYMENT-DELEGATION-OWNER", "Chủ căn hộ cần lập hồ sơ ủy quyền thanh toán.", 403)
+            today = date.today()
+            linked = session.scalar(select(UnitPersonRelationship.id).where(
+                UnitPersonRelationship.tenant_id == row.tenant_id, UnitPersonRelationship.unit_id == unit.id,
+                UnitPersonRelationship.person_id.in_(person_family(session, row.tenant_id, target.id)),
+                UnitPersonRelationship.valid_from <= today,
+                or_(UnitPersonRelationship.valid_to.is_(None), UnitPersonRelationship.valid_to > today),
+            ).limit(1))
+            if not account.is_active or linked is None:
+                raise AppError("ERR-PAYMENT-DELEGATION-RESIDENT", "Người nhận quyền cần có tài khoản đang hoạt động và đã liên kết với căn hộ.", 409)
+        session.add(ResidentDelegation(**scope_values(context, unit, account_id=row.account_id),
+            dossier_id=row.id, delegate_person_id=target.id, permissions=data["permissions"],
+            valid_from=row.valid_from, valid_to=row.valid_to))
         grant = session.scalar(select(AccountRole.id).where(AccountRole.account_id == account.id,
             AccountRole.site_id == row.site_id, AccountRole.role == "resident"))
         if not grant:
@@ -436,8 +450,10 @@ def dossier_action(identifier: UUID, body: PortalAction, request: Request,
                 raise AppError('ERR-DECISION-REASON', 'Cần lý do quyết định.', 422)
             if row.kind == 'LIABILITY_CHANGE':
                 context.assert_building_role(row.building_id,*FINANCE)
-            if row.kind in PROPERTY_KINDS | {'TRANSFER','RENOVATION','DELEGATION'} and row.account_id == context.account_id:
-                raise AppError('ERR-MAKER-CHECKER','Người lập không tự duyệt hồ sơ thay đổi.',409)
+            if row.account_id == context.account_id or session.scalar(
+                select(dossier_supplemented_by(row.id, context.account_id))
+            ):
+                raise AppError('ERR-MAKER-CHECKER', 'Người lập hoặc bổ sung hồ sơ không được tự phê duyệt.', 409)
             row.decision_reason = body.reason
             if row.kind in PROPERTY_KINDS | {"TRANSFER", "RENOVATION", "DELEGATION"}:
                 proof = session.scalar(select(ResidentDocument.id).where(ResidentDocument.dossier_id == row.id,
@@ -464,7 +480,7 @@ def dossier_action(identifier: UUID, body: PortalAction, request: Request,
 
 
 @router.get("/resources")
-def resources(request: Request, kind: str | None = None, unit_id: UUID | None = None,
+def resources(request: Request, kind: str | None = None, unit_id: UUID | None = None, building_id: UUID | None = None,
               context: UserContext = Depends(get_current_user_context)):
     with request.app.state.database.get_session() as session:
         conditions = list(context.scope_conditions(PortalResource))
@@ -478,6 +494,8 @@ def resources(request: Request, kind: str | None = None, unit_id: UUID | None = 
             conditions.extend(staff_conditions(context, PortalResource, PORTAL_STAFF))
         if kind:
             conditions.append(PortalResource.kind == kind)
+        if building_id:
+            conditions.append(PortalResource.building_id == building_id)
         return {"items": [view(r) for r in session.scalars(select(PortalResource).where(*conditions)
                                                             .order_by(PortalResource.name).limit(200))]}
 
@@ -617,8 +635,11 @@ def request_messages(identifier: UUID, request: Request, context: UserContext = 
         row = _service_request(session, context, identifier)
         messages = session.scalars(select(PortalRequestMessage).where(
             PortalRequestMessage.service_request_id == row.id).order_by(PortalRequestMessage.created_at)).all()
+        recheck = resident_recheck_view(session, context, row) if row.status == "RESOLVED" else None
         return {"items": [view(message) for message in messages], "version": row.version, "status": row.status,
-                "csat_score": row.csat_score}
+                "csat_score": row.csat_score,
+                "complaint_open": bool(session.scalar(select(open_request_complaints(row).exists()))),
+                "can_confirm": row.status == "RESOLVED" and (not recheck or recheck.state == "CLOSED")}
 
 
 @router.post("/requests/{identifier}/messages")
@@ -631,14 +652,28 @@ def request_message(identifier: UUID, body: PortalAction, request: Request,
         before = {"status": row.status, "version": row.version}
         is_resident = resident(context)
         resident_actions = {"REPLY", "CONFIRM", "REOPEN", "COMPLAINT", "RATE"}
-        staff_actions = {"REPLY", "REQUEST_INFO", "RESUME", "RESOLVE_COMPLAINT"}
+        staff_actions = {"REPLY", "REQUEST_INFO", "RESUME", "RESOLVE_COMPLAINT", *RECHECK_REVIEW_ACTIONS}
         if body.action not in (resident_actions if is_resident else staff_actions):
             raise AppError("ERR-FORBIDDEN", "Thao tác không thuộc quyền của bạn.", 403)
+        review_state = RECHECK_REVIEW_ACTIONS.get(body.action)
+        if review_state:
+            context.assert_building_role(row.building_id, "cskh")
+            recheck = resident_recheck_view(session, context, row)
+            if not recheck or recheck.state != "PENDING" or row.status not in {"RESOLVED", "CLOSED"}:
+                raise AppError("ERR-STATE-TRANSITION", "Yêu cầu không còn phản hồi chờ xem lại.", 409)
+            if review_state == "ACCEPTED":
+                row.status = "IN_PROGRESS"
+                row.closed_at = None
+                row.resolved_at = None
+        elif body.action == "CONFIRM":
+            ensure_no_pending_recheck(session, context, row)
         if body.action == "REPLY" and row.status in {"CLOSED", "CANCELLED"}:
             raise AppError("ERR-STATE-TRANSITION", "Cần mở lại yêu cầu trước khi tiếp tục trao đổi.", 409)
         if body.action == "REQUEST_INFO":
             if row.status not in {"NEW", "TRIAGED", "IN_PROGRESS"}:
                 raise AppError("ERR-STATE-TRANSITION", "Yêu cầu không ở trạng thái có thể bổ sung.", 409)
+            if len(body.reason.strip()) < 3:
+                raise AppError('ERR-REQUEST-INFO', 'Nhập nội dung cần cư dân bổ sung.', 422)
             row.status = "WAITING_INFO"
         elif body.action in {"RESUME", "REPLY"} and row.status == "WAITING_INFO":
             row.status = "TRIAGED"
@@ -649,23 +684,31 @@ def request_message(identifier: UUID, body: PortalAction, request: Request,
                 WorkOrder.status.not_in(("COMPLETED", "CLOSED", "CANCELLED"))).limit(1))
             if unfinished:
                 raise AppError("ERR-WORK-INCOMPLETE", "Còn công việc chưa hoàn tất.", 409)
-            row.status = "CLOSED"; row.closed_at = utc_now()
-        elif body.action in {"REOPEN", "COMPLAINT"}:
+            if row.status == "RESOLVED":
+                recheck = resident_recheck_view(session, context, row)
+                if recheck and recheck.state != "CLOSED":
+                    raise AppError("ERR-RECHECK-RESULT", "Chờ Chăm sóc khách hàng công bố kết quả kiểm tra lại.", 409)
+                row.status = "CLOSED"
+                row.closed_at = utc_now()
+        elif body.action == "REOPEN":
+            raise AppError("ERR-RECHECK-REQUIRED", "Chọn Vẫn còn sự cố để Chăm sóc khách hàng xem lại.", 409)
+        elif body.action == "COMPLAINT":
             if row.status not in {"RESOLVED", "CLOSED"}:
                 raise AppError("ERR-STATE-TRANSITION", "Chỉ phản hồi kết quả đã xử lý.", 409)
-            row.status = "IN_PROGRESS"; row.closed_at = None; row.resolved_at = None
-            if body.action == "COMPLAINT":
-                session.add(CaseRecord(tenant_id=row.tenant_id, site_id=row.site_id,
-                    building_id=row.building_id, source_service_request_id=row.id,
-                    reason=body.reason[:500], created_by_id=context.account_id, updated_by_id=context.account_id))
+            if session.scalar(select(open_request_complaints(row).exists())):
+                raise AppError("ERR-COMPLAINT-PENDING", "Khiếu nại đang được xem xét. Theo dõi trong phần trao đổi.", 409)
+            session.add(CaseRecord(tenant_id=row.tenant_id, site_id=row.site_id,
+                building_id=row.building_id, source_service_request_id=row.id,
+                reason=body.reason[:500], created_by_id=context.account_id, updated_by_id=context.account_id))
         elif body.action == "RATE":
             score = body.data.get("score")
             if row.status != "CLOSED" or row.csat_score is not None or type(score) is not int or not 1 <= score <= 5:
                 raise AppError("ERR-CSAT", "Chỉ đánh giá một lần sau khi kết thúc, từ 1–5 điểm.", 409)
             row.csat_score = score
         elif body.action == "RESOLVE_COMPLAINT":
-            cases = session.scalars(select(CaseRecord).where(
-                CaseRecord.source_service_request_id == row.id, CaseRecord.status != "CLOSED")).all()
+            cases = session.scalars(open_request_complaints(row)).all()
+            if not cases:
+                raise AppError("ERR-STATE-TRANSITION", "Hồ sơ hiện không có khiếu nại đang chờ.", 409)
             for case in cases:
                 case.status = "CLOSED"; case.updated_by_id = context.account_id; case.version += 1
         row.version += 1; row.updated_by_id = context.account_id
@@ -676,7 +719,20 @@ def request_message(identifier: UUID, body: PortalAction, request: Request,
         audit(session, context, request, event_type="ResidentConversationUpdated", action=body.action.lower(),
             resource_type="ServiceRequest", resource_id=row.id, building_id=row.building_id,
             before=before, after={"status": row.status, "version": row.version}, reason=body.reason)
-        _notify(session, context, request, message, "Phản hồi yêu cầu dịch vụ", body.reason)
+        if review_state:
+            audit(session, context, request, event_type=RECHECK_EVENT, action=body.action.lower(),
+                resource_type="ServiceRequest", resource_id=row.id, building_id=row.building_id, before=before,
+                after={"status": row.status, "version": row.version, "state": review_state,
+                       "message_id": str(recheck.id), "photo_id": str(recheck.photo_id) if recheck.photo_id else None},
+                reason=body.reason)
+            reporter = session.scalar(select(PortalRequestMessage.actor_id).where(PortalRequestMessage.id == recheck.id))
+            notify_request_followup(session, context, request, row, RECHECK_NOTICE, requested_by=reporter)
+        elif body.action == 'REQUEST_INFO':
+            notify_request_followup(session, context, request, row, REQUEST_INFO_NOTICE)
+        elif body.action == "RESOLVE_COMPLAINT":
+            notify_request_followup(session, context, request, row, COMPLAINT_NOTICE, requested_by=cases[0].created_by_id)
+        elif body.action != "COMPLAINT":
+            _notify(session, context, request, message, "Phản hồi yêu cầu dịch vụ", body.reason)
         if is_resident:
             recipients = session.scalars(select(Account.id).join(AccountRole, AccountRole.account_id == Account.id).where(
                 Account.tenant_id == row.tenant_id, Account.is_active.is_(True), Account.id != row.owner_account_id,
@@ -689,4 +745,6 @@ def request_message(identifier: UUID, body: PortalAction, request: Request,
                     template_code="PORTAL_UPDATE", template_snapshot={"title": "Phản hồi mới từ cư dân",
                     "body": body.reason, "unit_id": str(row.unit_id), "resource_id": str(row.id)})
         return message, "requests"
-    return command(request, context, key, f"request.{body.action.lower()}", {"id": str(identifier), **body.model_dump(mode="json")}, execute)
+    roles = ("cskh",) if body.action in RECHECK_REVIEW_ACTIONS else MANAGERS
+    return command(request, context, key, f"request.{body.action.lower()}",
+                   {"id": str(identifier), **body.model_dump(mode="json")}, execute, roles=roles)

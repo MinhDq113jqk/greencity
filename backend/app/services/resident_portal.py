@@ -4,11 +4,13 @@ from datetime import UTC, date, datetime, timedelta, timezone
 from uuid import UUID
 
 from sqlalchemy import and_, func, or_, select
+from sqlalchemy.orm import aliased
 
 from app.core.exceptions import AppError
 from app.core.policy import scope_not_found
 from app.models.building import Building
-from app.models.person import UnitPersonRelationship
+from app.models.person import Person, UnitPersonRelationship
+from app.models.resident_portal import PortalContent, PortalDossier, PortalDossierEvent
 from app.models.site import Site
 from app.models.unit import Unit
 from app.services.r2 import audit, emit, idempotency_replay, remember_idempotency, validate_idempotency_key
@@ -20,6 +22,36 @@ FINANCE = ("admin", "director", "accountant")
 
 def resident(context):
     return "resident" in context.roles and not any(role in PORTAL_STAFF for role in context.roles)
+
+
+def dossier_supplemented_by(dossier_id, account_id):
+    return select(PortalDossierEvent.id).where(
+        PortalDossierEvent.dossier_id == dossier_id,
+        PortalDossierEvent.actor_id == account_id,
+        PortalDossierEvent.action == "SUPPLEMENT",
+    ).exists()
+
+
+def pending_profile_dossier_conditions(day):
+    approval = aliased(PortalDossierEvent)
+    supplemented = dossier_supplemented_by(PortalDossier.id, approval.actor_id).correlate(PortalDossier, approval)
+    independent_approval = select(approval.id).where(
+        approval.dossier_id == PortalDossier.id,
+        approval.action == "APPROVE",
+        approval.actor_id != PortalDossier.account_id,
+        ~supplemented,
+    ).exists()
+    already_applied = select(PortalDossierEvent.id).where(
+        PortalDossierEvent.dossier_id == PortalDossier.id,
+        PortalDossierEvent.action == "APPLY",
+    ).exists()
+    return (
+        PortalDossier.kind == "PROFILE_CHANGE",
+        PortalDossier.status.in_(("APPROVED", "COMPLETED")),
+        PortalDossier.valid_from <= day,
+        independent_approval,
+        ~already_applied,
+    )
 
 
 def staff_conditions(context, model, roles=MANAGERS):
@@ -89,7 +121,10 @@ def scope_values(context, unit=None, *, account_id=None, building_id=None):
 
 
 def view(row):
-    hidden = {"storage_key", "token_hash", "verification_reference", "pin_hash", "hashed_password"}
+    hidden = {"storage_key", "token_hash", "verification_reference", "pin_hash", "hashed_password",
+              "vietqr_bank_account", "vietqr_payload"}
+    if isinstance(row, Person):
+        hidden.update(("phone", "email"))
     return {column.name: getattr(row, column.name) for column in row.__table__.columns
             if column.name not in hidden}
 
@@ -137,6 +172,17 @@ def require_transition(status, action, transitions):
     if target is None:
         raise AppError("ERR-STATE-TRANSITION", "Thao tác không phù hợp trạng thái hiện tại.", 409)
     return target
+
+
+def retire_content_predecessor(session, context, row):
+    if not row.previous_id:
+        return
+    previous = session.scalar(select(PortalContent).where(PortalContent.id == row.previous_id).with_for_update())
+    if previous is not None and previous.status != "WITHDRAWN":
+        from app.services.operational_control import event
+        previous.status = "WITHDRAWN"
+        previous.version += 1
+        event(session, context, previous, "REPLACED", row.change_reason)
 
 
 def available_booking_capacity(capacity, reservations, starts_at, ends_at):

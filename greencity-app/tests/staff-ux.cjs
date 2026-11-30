@@ -77,6 +77,7 @@ const createdServiceRequest = {
   const checks = [];
   const requests = [];
 let listMode = 'slow-success';
+let overviewOffline = false;
 let unitMode = 'slow-success';
 let switchMode = 'success';
 let forcePasswordChange = false;
@@ -107,6 +108,20 @@ let createRequestCount = 0;
       return route.fulfill({ status: 204, headers });
     }
     if (url.pathname.endsWith('/auth/logout')) return route.fulfill({ status: 204, headers });
+    if (url.pathname.endsWith('/staff/overview')) {
+      if (overviewOffline) return route.abort('failed');
+      return route.fulfill({ status: 200, headers, json: {
+        role: 'cskh', as_of: '2026-09-12T02:00:00Z', queues: { request_recheck: 1 },
+        productivity: Array.from({ length: Number(url.searchParams.get('period')) }, (_, index) => ({
+          date: `2026-09-${String(12 + index).padStart(2, '0')}`, counts: {},
+        })), previous_productivity: {}, team: [], orders: {},
+      } });
+    }
+    if (url.pathname.includes('/staff/overview/queues/')) return route.fulfill({ status: 200, headers, json: {
+      key: url.pathname.split('/').at(-1), page: 1, page_size: 5, total: 1,
+      items: [{ id: serviceRequest.id, target_id: serviceRequest.id, reference: serviceRequest.code,
+        title: serviceRequest.title, status: 'RECHECK_PENDING', since: serviceRequest.created_at }],
+    } });
     if (url.pathname.endsWith('/service-request-form-options')) {
       const requestedBuildingId = url.searchParams.get('building_id');
       const body = requestedBuildingId
@@ -144,17 +159,19 @@ let createRequestCount = 0;
     await page.goto(url);
     await page.waitForLoadState('networkidle');
     check('real credential form is the initial surface', await page.getByRole('heading', { name: 'Đăng nhập GreenCity' }).isVisible());
-    check('no account or role picker is rendered', await page.locator('select,#staff-account').count() === 0);
+    check('the language preference is the only selector before authentication',
+      await page.locator('#staff-account').count() === 0
+      && await page.getByRole('combobox').count() === await page.getByRole('combobox', { name: 'Ngôn ngữ' }).count());
     check('password input accepts credentials', await page.locator('#staff-password').isEnabled());
 
     await page.locator('#staff-username').fill('cskh.browser');
     await page.locator('#staff-password').fill('browser-only-password');
     await page.getByRole('button', { name: 'Đăng nhập', exact: true }).click();
-    await page.getByRole('heading', { name: 'Tiếp nhận & chăm sóc cư dân' }).waitFor();
+    await page.getByRole('heading', { name: 'Tiếp nhận và hỗ trợ cư dân' }).waitFor();
     const staffNavigation = page.getByRole('navigation', { name: 'Điều hướng chính' });
     const staffMenu = await staffNavigation.getByRole('button').evaluateAll(buttons => buttons.map(button => button.getAttribute('aria-label')));
     check('CSKH sees only implemented pages permitted for the server role', JSON.stringify(staffMenu) === JSON.stringify([
-      'Tổng quan', 'Công việc & Yêu cầu', 'Đào tạo & Nhận việc', 'Trợ lý & CSKH', 'Bưu phẩm & Bàn giao', 'Khách hàng & Cư dân', 'Dịch vụ cư dân', 'Nhập dữ liệu căn hộ', 'Tài khoản', 'Thông báo',
+      'Tổng quan', 'Lịch cá nhân', 'Công việc và yêu cầu dịch vụ', 'Đào tạo và nhận việc', 'GreenAssistant', 'Bưu phẩm và bàn giao', 'Tra cứu căn hộ', 'Dịch vụ cư dân', 'Nhập dữ liệu căn hộ', 'Thông báo',
     ]));
     check('unsupported prototype pages are absent from the role menu', await staffNavigation.getByRole('button', { name: 'Kỹ thuật & Bảo trì' }).count() === 0
       && await staffNavigation.getByRole('button', { name: 'Báo cáo điều hành' }).count() === 0
@@ -165,16 +182,20 @@ let createRequestCount = 0;
     await page.waitForFunction(() => window.location.hash === '#/overview');
     check('direct link to unsupported Maintenance tab returns to Overview', await staffNavigation.getByRole('button', { name: 'Tổng quan' }).getAttribute('aria-current') === 'page'
       && await page.getByRole('heading', { name: 'Không có quyền xem phân hệ này' }).count() === 0);
-    await page.getByRole('navigation', { name: 'Điều hướng chính' }).getByRole('button', { name: 'Công việc & Yêu cầu', exact: true }).click();
+    await staffNavigation.getByRole('button', { name: 'Công việc và yêu cầu dịch vụ', exact: true }).click();
     check('loading state is visible while the scoped request is pending', await page.getByText('Đang tải yêu cầu đúng phạm vi…', { exact: true }).isVisible());
     await page.getByText('SR-BROWSER-001', { exact: true }).waitFor();
 
-    check('request order is login then me then service list', requests.slice(0, 3).map(item => item.path).join('|') === '/api/v1/auth/login|/api/v1/auth/me|/api/v1/service-requests');
+    const loginFlow = requests.filter(item => /\/(auth\/(login|me)|service-requests)$/.test(item.path));
+    check('request order is login then me then service list', loginFlow.slice(0, 3).map(item => item.path).join('|') === '/api/v1/auth/login|/api/v1/auth/me|/api/v1/service-requests');
     check('login sends only username and password', JSON.stringify(Object.keys(requests[0].body).sort()) === JSON.stringify(['password', 'username']));
-    check('/auth/me and list receive the Bearer session', requests[1].authorization === `Bearer ${issuedToken}` && requests[2].authorization === `Bearer ${issuedToken}`);
-    check('menu comes from /auth/me rather than login response user', await page.getByRole('button', { name: 'Quản trị hệ thống', exact: true }).count() === 0 && await page.getByText('CSKH · Phiên xác thực', { exact: true }).isVisible());
+    check('/auth/me and list receive the Bearer session', loginFlow[1].authorization === `Bearer ${issuedToken}` && loginFlow[2].authorization === `Bearer ${issuedToken}`);
+    check('menu comes from /auth/me rather than login response user', await page.getByRole('button', { name: 'Quản trị hệ thống', exact: true }).count() === 0
+      && await page.locator('.sidebar-user').getByText(user.full_name).isVisible());
     const rowText = await page.locator('tbody tr').first().innerText();
-    check('read-only row renders code, building, unit, priority and status', ['SR-BROWSER-001', 'Tòa A · Căn A-1201', 'Cao', 'Đang xử lý'].every(value => rowText.includes(value)));
+    assert.match(rowText, /SR-BROWSER-001[\s\S]*Tòa A[\s\S]*A-1201/);
+    check('read-only row renders code, building, unit, priority and status',
+      rowText.includes('Cao') && /Đang xử lý|Đang thực hiện/.test(rowText));
     check('issued token is absent from browser storage', await page.evaluate(token => !JSON.stringify({ local: { ...localStorage }, session: { ...sessionStorage } }).includes(token), issuedToken));
     const pageTwoRequest = page.waitForRequest(request => request.url().includes('/service-requests?page=2&page_size=20'));
     await page.getByRole('button', { name: 'Trang sau', exact: true }).click();
@@ -193,24 +214,18 @@ let createRequestCount = 0;
     await page.getByRole('button', { name: 'Đang xử lý', exact: true }).click();
     await failedOverviewList;
     await page.getByRole('alert').filter({ hasText: 'Mất kết nối tới máy chủ' }).waitFor();
+    overviewOffline = true;
     await page.getByRole('navigation', { name: 'Điều hướng chính' }).getByRole('button', { name: 'Tổng quan', exact: true }).click();
-    await page.getByRole('alert').filter({ hasText: 'Không tải được yêu cầu' }).waitFor();
-    check('overview distinguishes request failure from a genuinely empty queue', await page.getByText('Chưa có yêu cầu trong phạm vi', { exact: false }).count() === 0
-      && await page.getByText('Không thể kết nối máy chủ', { exact: false }).isVisible());
+    const overviewError = page.getByRole('alert').filter({ hasText: 'Không tải được số liệu Tổng quan.' });
+    await overviewError.waitFor();
+    check('overview distinguishes request failure from a genuinely empty queue', await page.getByText('Chưa có hồ sơ trong nhóm này.').count() === 0);
+    overviewOffline = false;
     listMode = 'slow-success';
-    const overviewRetry = page.waitForRequest(request => request.url().includes('/service-requests?status=IN_PROGRESS'));
-    await page.getByRole('button', { name: 'Thử lại', exact: true }).click();
-    await overviewRetry;
-    await page.getByRole('alert').filter({ hasText: 'Không tải được yêu cầu' }).waitFor({ state: 'hidden' });
-    await page.waitForFunction(() => document.querySelector('.staff-metrics')?.getAttribute('aria-busy') === 'false');
-    const retryRequest = requests.filter(item => item.path.endsWith('/service-requests')).at(-1);
-    const retryParams = new URLSearchParams(retryRequest?.search || '');
-    check('overview retry reloads data without losing the active status filter',
-      await page.getByText('Không tải được yêu cầu', { exact: false }).count() === 0
-      && await page.getByText('SR-BROWSER-001', { exact: true }).isVisible()
-      && retryParams.get('status') === 'IN_PROGRESS');
+    await overviewError.getByRole('button', { name: 'Thử lại', exact: true }).click();
+    await page.getByRole('button', { name: /SR-BROWSER-001/ }).waitFor();
+    check('overview retry restores the assigned queue', await overviewError.count() === 0);
 
-    await page.getByRole('navigation', { name: 'Điều hướng chính' }).getByRole('button', { name: 'Công việc & Yêu cầu', exact: true }).click();
+    await staffNavigation.getByRole('button', { name: 'Công việc và yêu cầu dịch vụ', exact: true }).click();
     await page.getByRole('button', { name: 'Tạo yêu cầu', exact: true }).waitFor();
 
     const initialFormOptionsRequest = page.waitForRequest(request => request.url().endsWith('/service-request-form-options'));
@@ -262,26 +277,26 @@ let createRequestCount = 0;
     await page.getByRole('alert').filter({ hasText: 'Chưa xác định được phạm vi dữ liệu' }).waitFor();
     check('ERR-SCOPE-NOTFOUND is shown without silently falling back to mock data');
 
-    await page.getByRole('navigation', { name: 'Điều hướng chính' }).getByRole('button', { name: 'Khách hàng & Cư dân', exact: true }).click();
+    await staffNavigation.getByRole('button', { name: 'Tra cứu căn hộ', exact: true }).click();
     check('Unit 360 starts with an actionable empty state', await page.getByRole('heading', { name: 'Chưa có căn hộ được chọn' }).isVisible());
     await page.locator('#unit-lookup-id').fill(serviceRequest.unit_id);
     await page.getByRole('button', { name: 'Tra cứu', exact: true }).click();
     check('Unit 360 loading state is announced', await page.getByText('Đang tải căn hộ đúng phạm vi…', { exact: true }).isVisible());
-    await page.getByRole('heading', { name: 'Căn A-1201' }).waitFor();
+    await page.getByRole('heading', { name: 'Căn hộ A-1201' }).waitFor();
     const unitRequest = requests.find(item => item.path.endsWith(`/units/${serviceRequest.unit_id}/360`));
     check('Unit lookup sends only the ID path with Bearer auth', unitRequest?.search === '' && unitRequest?.authorization === `Bearer ${issuedToken}` && !/tenant_id|site_id|building_id|role=/.test(unitRequest.path + unitRequest.search));
     check('Unit projection renders masked resident data', await page.getByText('Nguyễn Minh Anh', { exact: true }).isVisible() && await page.getByText(/09\*{6}12/).isVisible());
 
     switchMode = 'scope';
     const rejectedSwitchRequest = page.waitForRequest(request => request.url().endsWith('/auth/switch-site'));
-    await page.getByLabel('Site đang hoạt động').selectOption(secondSiteId);
+    await page.locator('#active-site-select').selectOption(secondSiteId);
     await rejectedSwitchRequest;
-    await page.getByRole('alert').filter({ hasText: 'Site này không còn nằm trong phạm vi phiên hiện tại.' }).waitFor();
+    await page.getByRole('alert').filter({ hasText: 'Bạn không còn quyền truy cập khu đô thị này.' }).waitFor();
     await page.getByRole('heading', { name: 'Chưa có căn hộ được chọn' }).waitFor();
     check('rejected site switch keeps the old scope and clears the prior Unit 360 result',
       await page.locator('#active-site-select').inputValue() === siteId
       && await page.locator('#unit-lookup-id').inputValue() === ''
-      && await page.getByRole('heading', { name: 'Căn A-1201' }).count() === 0);
+      && await page.getByRole('heading', { name: 'Căn hộ A-1201' }).count() === 0);
 
     switchMode = 'success';
     const switchRequestPromise = page.waitForRequest(request => request.url().endsWith('/auth/switch-site'));
@@ -291,10 +306,10 @@ let createRequestCount = 0;
       && response.request().headers().authorization === `Bearer ${switchedToken}`
       && response.status() === 200
     ));
-    await page.getByLabel('Site đang hoạt động').selectOption(secondSiteId);
+    await page.locator('#active-site-select').selectOption(secondSiteId);
     await switchRequestPromise;
     await refreshedMeResponsePromise;
-    await page.getByLabel('Site đang hoạt động').waitFor();
+    await page.locator('#active-site-select').waitFor();
     await page.waitForFunction(site => document.querySelector('#active-site-select')?.value === site, secondSiteId);
     const switchRequest = requests.filter(item => item.path.endsWith('/auth/switch-site')).at(-1);
     const switchIndex = requests.indexOf(switchRequest);
@@ -309,7 +324,7 @@ let createRequestCount = 0;
     check('Unit network failure shows retry and correlation ID', await page.getByRole('button', { name: 'Thử lại', exact: true }).isVisible() && await page.getByText(/Mã đối chiếu:/).isVisible());
     unitMode = 'success';
     await page.getByRole('button', { name: 'Thử lại', exact: true }).click();
-    await page.getByRole('heading', { name: 'Căn A-1201' }).waitFor();
+    await page.getByRole('heading', { name: 'Căn hộ A-1201' }).waitFor();
     check('Unit retry recovers the read-only profile');
 
     unitMode = 'scope';
@@ -343,7 +358,7 @@ let createRequestCount = 0;
     await page.locator('#staff-username').fill('cskh.browser');
     await page.locator('#staff-password').fill(expectedLoginPassword);
     await page.getByRole('button', { name: 'Đăng nhập', exact: true }).click();
-    try { await page.getByRole('heading', { name: 'Tiếp nhận & chăm sóc cư dân' }).waitFor({ timeout: 5000 }); }
+    try { await page.getByRole('heading', { name: 'Tiếp nhận và hỗ trợ cư dân' }).waitFor({ timeout: 5000 }); }
     catch { console.error('Password-change re-login state:', await page.locator('main').innerText()); throw new Error('Changed password did not restore the workspace'); }
     check('re-login with the changed password returns to the workspace');
     check('no runtime JavaScript errors', errors.length === 0);

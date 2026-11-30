@@ -36,6 +36,8 @@ class ResidentBillingInvoiceView(ApiModel):
     issued_on: date
     due_on: date | None
     total_vnd: StrictInt
+    download_available: bool = False
+    electronic_invoice_available: bool = False
     items: list[ResidentBillingInvoiceItemView]
 
 
@@ -51,6 +53,7 @@ class ResidentPaymentView(ApiModel):
     receipt_number: str
     amount_vnd: StrictInt
     received_at: datetime
+    processing_status: str | None = None
 
 
 class ResidentPaymentListResponse(BaseModel):

@@ -516,10 +516,94 @@ def submit_work_order(case, work_order: dict, *, technician="tech"):
     return response.json()
 
 
+def test_technical_inbox_opens_exact_offer_and_tracks_pending_work(r2_case):
+    from sad_assignment_support import prepare_worker
+
+    case = r2_case
+    request = create_request(case, "technical-inbox")
+    order = create_work_order(case, request["id"], "technical-inbox")
+    base = f"/api/v1/work-orders/{order['id']}"
+    client = case["client"]
+
+    def notices(actor, template, *, include_read=True):
+        response = client.get("/api/v1/notifications", params={"include_read": include_read}, headers=case["auth"][actor])
+        assert response.status_code == 200, response.text
+        return [item for item in response.json()["items"] if item["template_code"] == template
+                and item["template_snapshot"].get("work_order_id") == order["id"]]
+
+    def assign(current, actor):
+        prepare_worker(case, case["accounts"][actor], current["building_id"], "repair")
+        response = client.post(f"{base}/assign", headers=case["auth"]["lead"], json={
+            "assignee_id": str(case["accounts"][actor].id), "expected_version": current["version"],
+        })
+        assert response.status_code == 200, response.text
+        return response.json()
+
+    order = assign(order, "tech_other")
+    old_notice, = notices("tech_other", "TECHNICAL_ASSIGNMENT")
+    assert old_notice["requires_work"]
+    assign(order, "tech")
+    assert not notices("tech_other", "TECHNICAL_ASSIGNMENT")[0]["requires_work"]
+    offer_notice, = notices("tech", "TECHNICAL_ASSIGNMENT")
+    assert offer_notice["requires_work"]
+    assignment = offer_notice["template_snapshot"]["assignment_id"]
+    offer_path = f"{base}/offers/{assignment}"
+    assert client.get(offer_path, headers=case["auth"]["tech_other"]).status_code == 404
+    offer = client.get(offer_path, headers=case["auth"]["tech"])
+    assert offer.status_code == 200 and offer.json()["code"] == order["code"]
+    queue = client.get("/api/v1/staff/overview/queues/my_pending_offers", params={"role": "technician"},
+                       headers=case["auth"]["tech"])
+    assert queue.status_code == 200 and assignment in [row["id"] for row in queue.json()["items"]]
+    assert client.post(f"/api/v1/notifications/{offer_notice['id']}/read", headers=case["auth"]["tech"]).status_code == 200
+    assert notices("tech", "TECHNICAL_ASSIGNMENT")[0]["requires_work"]
+    assert not notices("tech", "TECHNICAL_ASSIGNMENT", include_read=False)
+
+    accept_path = f"/api/v1/portal/operations/my-work/{assignment}/acknowledge"
+    body = {"action": "ACCEPT_TECHNICAL_WORK", "expected_version": offer.json()["version"],
+            "reason": "Xác nhận nhận phiếu kỹ thuật."}
+    assert client.post(accept_path, headers=with_key(case, "tech_other", "inbox-wrong-user"), json=body).status_code == 404
+    for _ in range(2):
+        accepted = client.post(accept_path, headers=with_key(case, "tech", "inbox-accept-work"), json=body)
+        assert accepted.status_code == 200 and accepted.json()["status"] == "COMPLETED"
+    assert not notices("tech", "TECHNICAL_ASSIGNMENT")[0]["requires_work"]
+    current = client.get(base, headers=case["auth"]["tech"]).json()
+    assert current["status"] == "ASSIGNED"
+    schedule = client.get("/api/v1/portal/operations/my-schedule", params={"day": "2026-11-27"},
+                          headers=case["auth"]["tech"])
+    assert schedule.status_code == 200, schedule.text
+    scheduled_order = next(row for row in schedule.json()["unscheduled"] if row["id"] == order["id"])
+    assert scheduled_order["due_at"] and scheduled_order["status"] == "ASSIGNED"
+
+    started = client.post(f"{base}/start", headers=case["auth"]["tech"], json={"expected_version": current["version"]})
+    assert started.status_code == 200, started.text
+    current = complete_checklist(case, started.json())
+    upload_evidence(case, order["id"], "technical-inbox")
+    current = submit_work_order(case, current)
+    assert notices("lead", "TECHNICAL_ACCEPTANCE")[0]["requires_work"]
+
+    rework = {"expected_version": current["version"], "reason": "Bổ sung ảnh kết quả sau khi kiểm tra."}
+    assert client.post(f"{base}/request-rework", headers=case["auth"]["cskh"], json=rework).status_code == 403
+    returned = client.post(f"{base}/request-rework", headers=case["auth"]["lead"], json=rework)
+    assert returned.status_code == 200, returned.text
+    assert returned.json()["rework_reason"] == rework["reason"]
+    assert not notices("lead", "TECHNICAL_ACCEPTANCE")[0]["requires_work"]
+    assert notices("tech", "TECHNICAL_REWORK")[0]["requires_work"]
+    assert client.post(f"{base}/request-rework", headers=case["auth"]["lead"], json=rework).status_code == 409
+
+    current = submit_work_order(case, returned.json())
+    assert not notices("tech", "TECHNICAL_REWORK")[0]["requires_work"]
+    assert [item["requires_work"] for item in notices("lead", "TECHNICAL_ACCEPTANCE")] == [True, False]
+    finished = client.post(f"{base}/accept", headers=case["auth"]["lead"], json={
+        "expected_version": current["version"], "mode": "TECHNICAL",
+    })
+    assert finished.status_code == 200, finished.text
+    assert not any(item["requires_work"] for item in notices("lead", "TECHNICAL_ACCEPTANCE"))
+
+
 def test_r2_readiness_reports_migrated_head(r2_case):
     response = r2_case["client"].get("/api/v1/readiness")
     assert response.status_code == 200
-    assert response.json()["schema_revision"] == "0026"
+    assert response.json()["schema_revision"] == "0033"
 
 
 def test_r2_request_idempotency_and_scope_are_enforced(r2_case):

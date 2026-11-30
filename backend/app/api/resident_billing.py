@@ -17,6 +17,8 @@ from app.schemas.resident_billing import (
     ResidentPaymentListResponse,
     ResidentPaymentView,
 )
+from app.services.invoice_export import confirmed_invoice_amount, invoice_download_available
+from app.services.issued_invoices import electronic_invoice_available
 
 
 router = APIRouter(tags=["R6 resident billing"])
@@ -36,11 +38,12 @@ def _as_of_utc(as_of: datetime) -> datetime:
 
 
 def _resident_account_conditions(context: UserContext, unit_id: UUID | None = None):
-    if unit_id is not None and unit_id not in context.resident_unit_ids:
+    units = context.resident_units_for("finance")
+    if not units or (unit_id is not None and unit_id not in units):
         raise scope_not_found()
     return (
         *context.scope_conditions(BillingAccount),
-        BillingAccount.unit_id.in_((unit_id,) if unit_id else context.resident_unit_ids),
+        BillingAccount.unit_id.in_((unit_id,) if unit_id else units),
     )
 
 
@@ -75,7 +78,8 @@ def get_resident_billing_summary(
 
 
 def _resident_invoice_view(
-    invoice: BillingInvoice, unit_id, items: list[BillingInvoiceItem],
+    invoice: BillingInvoice, unit_id, items: list[BillingInvoiceItem], download_available: bool,
+    electronic_available: bool,
 ) -> ResidentBillingInvoiceView:
     # issued_on is non-null because the only query that reaches this view filters it.
     if invoice.issued_on is None:
@@ -87,6 +91,8 @@ def _resident_invoice_view(
         issued_on=invoice.issued_on,
         due_on=invoice.due_on,
         total_vnd=invoice.total_vnd,
+        download_available=download_available,
+        electronic_invoice_available=electronic_available,
         items=[ResidentBillingInvoiceItemView(
             line_number=item.line_number,
             description=item.description,
@@ -109,7 +115,9 @@ def list_resident_billing_invoices(
     _assert_resident_scope(current_user)
     cutoff = _as_of_utc(as_of)
     with request.app.state.database.get_session() as session:
-        rows = session.execute(select(BillingInvoice, BillingAccount.unit_id).join(
+        downloadable = invoice_download_available(confirmed_invoice_amount())
+        rows = session.execute(select(BillingInvoice, BillingAccount.unit_id, downloadable,
+                                      electronic_invoice_available(current_user)).join(
             BillingAccount, and_(
                 BillingAccount.id == BillingInvoice.billing_account_id,
                 BillingAccount.building_id == BillingInvoice.building_id,
@@ -124,7 +132,7 @@ def list_resident_billing_invoices(
         ).order_by(
             BillingInvoice.issued_on.desc(), BillingInvoice.invoice_number.desc(), BillingInvoice.id.desc(),
         )).all()
-        invoice_ids = [invoice.id for invoice, _ in rows]
+        invoice_ids = [invoice.id for invoice, *_ in rows]
         items_by_invoice: dict = {invoice_id: [] for invoice_id in invoice_ids}
         if invoice_ids:
             items = session.scalars(select(BillingInvoiceItem).where(
@@ -135,8 +143,8 @@ def list_resident_billing_invoices(
                 items_by_invoice[item.billing_invoice_id].append(item)
         return ResidentBillingInvoiceListResponse(
             as_of=cutoff,
-            items=[_resident_invoice_view(invoice, unit_id, items_by_invoice[invoice.id])
-                   for invoice, unit_id in rows],
+            items=[_resident_invoice_view(invoice, unit_id, items_by_invoice[invoice.id], available, electronic_available)
+                   for invoice, unit_id, available, electronic_available in rows],
         )
 
 
@@ -169,5 +177,7 @@ def list_resident_payments(
                 receipt_number=payment.receipt_number,
                 amount_vnd=payment.amount_vnd,
                 received_at=payment.received_at,
+                processing_status=(payment.status if payment.payment_source != "GATEWAY"
+                                   and payment.updated_at <= cutoff else None),
             ) for payment, unit_id in rows],
         )

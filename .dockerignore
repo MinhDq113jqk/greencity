@@ -7,10 +7,13 @@
 **/__pycache__
 **/.test-runtime
 **/.private-evidence
+**/.local
 **/.env
 **/.env.*
 !**/.env.example
 !**/.env.pilot.example
+**/*.pem
+**/*.key
 deploy/secrets/*
 !deploy/secrets/README.txt
 documents

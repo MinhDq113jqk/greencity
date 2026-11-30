@@ -105,7 +105,7 @@ test('FE-27 duplicate expectation names are rejected before creating dataset',as
   const h=harness();t.after(() => h.unmount());const commands=[];
   const client={portalGet:async () => ({items:[],csv_batches:[{id:'csv1',label:'Batch 1'}],loader_batches:[]}),portalCommand:async (...args) => {commands.push(args);return {id:'dataset'};}};
   const render=() => h.render(() => h.InitDatasetPanel({client,buildingId:'b1'}));let tree=render();h.flush();await tick();tree=render();
-  change(tree,'Tên bộ dữ liệu','Bộ kiểm tra');control(tree,'Batch CSV').props.onChange({target:{selectedOptions:[{value:'csv1'}]}});tree=render();
+  change(tree,'Tên bộ dữ liệu','Bộ kiểm tra');control(tree,'Đợt nhập tệp dữ liệu').props.onChange({target:{selectedOptions:[{value:'csv1'}]}});tree=render();
   const selectors=nodes(tree,n => n.type?.name==='Field' && n.props.label==='Chỉ tiêu');selectors[1].props.children.props.onChange({target:{value:'csv_rows'}});tree=render();
   const values=nodes(tree,n => n.type?.name==='Field' && n.props.label==='Giá trị kỳ vọng');for(const value of values)value.props.onChange({target:{value:'1'}});
   await submit(render());assert.equal(commands.length,0,'Duplicate keys must not silently overwrite expectations');

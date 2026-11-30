@@ -85,7 +85,9 @@ async function openAs(browser, role) {
     }
     if (url.pathname.endsWith('/maintenance/occurrences')) return route.fulfill(json({ items: occurrence ? [occurrence] : [] }));
     if (url.pathname.endsWith(`/assets/${assetId}/maintenance-history`)) return route.fulfill(json({ items: history }));
-    if (url.pathname.endsWith(`/work-orders/${workOrderId}/assignees`)) return route.fulfill(json([{ id: technicianId, full_name: 'Kỹ thuật viên A', role: 'technician' }]));
+    if (url.pathname.endsWith(`/work-orders/${workOrderId}/assignees`)) return route.fulfill(json([
+      { id: technicianId, full_name: 'Kỹ thuật viên A', role: 'technician', eligible: true, shift_ends_at: '2030-01-01T17:00:00+07:00' },
+    ]));
     if (url.pathname.endsWith(`/work-orders/${workOrderId}/evidence`) && req.method() === 'GET') return route.fulfill(json(evidence));
     if (url.pathname.endsWith(`/work-orders/${workOrderId}/evidence`) && req.method() === 'POST') {
       const item = { id: randomUUID(), work_order_id: workOrderId, original_name: req.headers()['x-file-name'], mime_type: 'image/png', size_bytes: 4, sha256: 'c'.repeat(64) };
@@ -114,8 +116,8 @@ async function openAs(browser, role) {
   await page.locator('#staff-username').fill(`${role}.maintenance`);
   await page.locator('#staff-password').fill(`test-${randomUUID()}`);
   await page.getByRole('button', { name: 'Đăng nhập', exact: true }).click();
-  await page.getByRole('navigation', { name: 'Điều hướng chính' }).getByRole('button', { name: 'Kỹ thuật & Bảo trì', exact: true }).click();
-  await page.getByRole('heading', { name: role === 'technician' ? 'Bảo trì của tôi' : 'Kỹ thuật & Bảo trì' }).waitFor();
+  await page.getByRole('navigation', { name: 'Điều hướng chính' }).getByRole('button', { name: 'Kỹ thuật và bảo trì', exact: true }).click();
+  await page.getByRole('heading', { name: role === 'technician' ? 'Bảo trì của tôi' : 'Kỹ thuật và bảo trì' }).waitFor();
   return { context, page };
 }
 
@@ -130,8 +132,8 @@ async function openAs(browser, role) {
     await assetType.fill('PUMP');
     await lead.page.getByLabel('Tên thiết bị').fill('Bơm nước tầng hầm');
     await lead.page.getByLabel('Mô tả').fill('Thiết bị bơm chính tòa A.');
-    await lead.page.getByRole('button', { name: 'Tạo Asset' }).click();
-    await lead.page.getByText('Đã tạo Asset.', { exact: true }).waitFor();
+    await lead.page.getByRole('button', { name: 'Tạo tài sản' }).click();
+    await lead.page.getByText('Đã tạo tài sản.', { exact: true }).waitFor();
     check('technical lead creates Asset through the scoped API with a generated code', asset?.building_id === buildingId && asset?.code === 'AST-PUMP-0001');
     await lead.page.getByLabel('Mã kế hoạch').fill('PUMP-MONTHLY');
     await lead.page.getByLabel('Tên kế hoạch').fill('Kiểm tra bơm nước');
@@ -139,31 +141,34 @@ async function openAs(browser, role) {
     await lead.page.getByText('Đã tạo Maintenance Plan.', { exact: true }).waitFor();
     check('Maintenance Plan is saved with checklist and next due date', plan?.asset_id === assetId && plan.checklist_template.length === 3);
     await lead.page.getByRole('button', { name: 'Chạy scheduler' }).click();
-    await lead.page.getByText('Đã chạy scheduler; occurrence và Work Order đã được đọc lại từ máy chủ.', { exact: true }).waitFor();
+    await lead.page.getByText('Đã chạy scheduler; occurrence và phiếu giao việc đã được đọc lại từ máy chủ.', { exact: true }).waitFor();
     check('scheduler creates one occurrence linked to a Work Order', occurrence?.work_order_id === workOrderId);
-    await lead.page.getByRole('button', { name: 'Mở Work Order' }).click();
+    await lead.page.getByRole('button', { name: 'Mở phiếu giao việc' }).click();
     await lead.page.getByLabel('Giao cho kỹ thuật viên').selectOption(technicianId);
     await lead.page.getByRole('button', { name: 'Phân công' }).click();
     check('technical lead assigns the maintenance Work Order to the listed technician', workOrder.assigned_to_id === technicianId);
     await lead.context.close();
 
     const tech = await openAs(browser, 'technician');
-    await tech.page.getByRole('button', { name: 'Mở Work Order' }).click();
+    await tech.page.getByRole('button', { name: 'Mở phiếu giao việc' }).click();
     await tech.page.getByRole('button', { name: 'Bắt đầu xử lý' }).click();
-    const result = tech.page.getByLabel('Kết quả Kiểm tra thiết bị');
-    await result.fill('Đã kiểm tra áp lực và vận hành.');
-    await tech.page.locator('.workflow-checklist-row input[type="checkbox"]').first().click();
-    await tech.page.waitForFunction(() => document.querySelector('.workflow-checklist-row input[type="checkbox"]')?.checked === true);
+    for (const item of checklist) {
+      const result = tech.page.getByRole('textbox', { name: `Kết quả ${item.label}`, exact: true });
+      const row = tech.page.locator('.workflow-checklist-row').filter({ has: result });
+      await result.fill('Đã kiểm tra và ghi nhận kết quả.');
+      await row.getByRole('checkbox').click();
+      await row.getByRole('checkbox', { checked: true }).waitFor();
+    }
     await tech.page.locator('.workflow-file-button input').setInputFiles({ name: 'pump.png', mimeType: 'image/png', buffer: Buffer.from([1, 2, 3, 4]) });
     await tech.page.getByText('Đã tải bằng chứng lên.', { exact: true }).waitFor();
     await tech.page.getByLabel('Kết quả xử lý').fill('Bơm hoạt động bình thường sau bảo trì.');
     await tech.page.getByRole('button', { name: 'Gửi nghiệm thu' }).click();
-    await tech.page.getByText('Đã gửi Work Order nghiệm thu.', { exact: true }).waitFor();
+    await tech.page.getByText('Đã gửi phiếu giao việc để nghiệm thu.', { exact: true }).waitFor();
     check('assigned technician completes the maintenance checklist and submits evidence', workOrder.status === 'WAITING_ACCEPTANCE' && evidence.length === 1);
     await tech.context.close();
 
     const leadAccept = await openAs(browser, 'technical_lead');
-    await leadAccept.page.getByRole('button', { name: 'Mở Work Order' }).click();
+    await leadAccept.page.getByRole('button', { name: 'Mở phiếu giao việc' }).click();
     await leadAccept.page.getByRole('button', { name: 'Nghiệm thu kỹ thuật' }).click();
     await leadAccept.page.getByText('Đã nghiệm thu kỹ thuật.', { exact: true }).waitFor();
     await leadAccept.page.getByText(/1 lần nghiệm thu/).waitFor();

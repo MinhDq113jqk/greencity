@@ -10,6 +10,20 @@ from app.models.base import Base, IdentityTimestampMixin
 from app.models.resident_portal import PortalScope, portal_scope
 
 
+class StaffCalendarEntry(IdentityTimestampMixin, PortalScope, Base):
+    __tablename__ = "staff_calendar_entries"
+    __table_args__ = portal_scope(__tablename__) + (
+        CheckConstraint("ends_at > starts_at", name="staff_calendar_entries_interval"),
+        CheckConstraint("status IN ('PLANNED','CANCELLED')", name="staff_calendar_entries_status"),
+        Index("ix_staff_calendar_entries_owner_day", "tenant_id", "site_id", "account_id", "starts_at"),
+    )
+
+    title: Mapped[str] = mapped_column(String(200))
+    starts_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+    ends_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+    status: Mapped[str] = mapped_column(String(20), default="PLANNED")
+
+
 class ControlEvent(IdentityTimestampMixin, PortalScope, Base):
     __tablename__ = "operational_control_events"
     __table_args__ = portal_scope(__tablename__) + (Index("ix_control_event_parent", "parent_type", "parent_id", "created_at"),)
@@ -156,6 +170,10 @@ class AccountInvitation(IdentityTimestampMixin, PortalScope, Base):
     expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
     status: Mapped[str] = mapped_column(String(24), default="PENDING")
     delivery_status: Mapped[str] = mapped_column(String(24), default="NOT_CONFIGURED")
+    # Keep the issuing grant identifier after role deletion so activation fails closed.
+    issuer_role_id: Mapped[UUID | None] = mapped_column(Uuid, nullable=True)
+    staff_role: Mapped[str | None] = mapped_column(String(50), nullable=True)
+    delivery_channel: Mapped[str | None] = mapped_column(String(12), nullable=True)
 
 
 class OperationsRecord(IdentityTimestampMixin, PortalScope, Base):

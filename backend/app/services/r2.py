@@ -75,7 +75,7 @@ def audit(
     action: str,
     resource_type: str,
     resource_id: UUID,
-    building_id: UUID | None,
+    building_id: UUID | None = None,
     before: dict | None = None,
     after: dict | None = None,
     reason: str | None = None,
@@ -209,22 +209,38 @@ def scoped_work_order(
     return record
 
 
-def recalculate_request_state(session: Session, service_request: ServiceRequest, actor_id: UUID) -> None:
+def lock_work_order_and_request(session: Session, context: UserContext, work_order_id: UUID):
+    linked = session.execute(select(WorkOrder.service_request_id).where(
+        WorkOrder.id == work_order_id, *context.scope_conditions(WorkOrder),
+    )).one_or_none()
+    if linked is None:
+        raise scope_not_found()
+    parent = (scoped_service_request(session, context, linked.service_request_id, lock=True)
+              if linked.service_request_id else None)
+    return scoped_work_order(session, context, work_order_id, lock=True), parent
+
+
+def recalculate_request_state(session: Session, service_request: ServiceRequest, context: UserContext) -> None:
+    from app.services.resident_request_followup import resident_recheck_view
+
     work_orders = session.scalars(select(WorkOrder).where(
         WorkOrder.service_request_id == service_request.id,
     ).order_by(WorkOrder.id).with_for_update()).all()
+    recheck = resident_recheck_view(session, context, service_request)
+    awaiting_work = recheck and (recheck.state == 'REDISPATCH'
+                                or (recheck.state == 'ACCEPTED' and not recheck.work_order_id))
     terminal = {"COMPLETED", "CLOSED", "CANCELLED"}
-    if work_orders and all(work_order.status in terminal for work_order in work_orders):
+    if work_orders and all(work_order.status in terminal for work_order in work_orders) and not awaiting_work:
         # Closing a child after the request was explicitly closed must not reopen
         # the parent. A reopened child, however, always reopens the parent below.
         if service_request.status != "CLOSED":
             service_request.status = "RESOLVED"
             service_request.resolved_at = service_request.resolved_at or utc_now()
-    elif work_orders:
+    elif work_orders or awaiting_work:
         service_request.status = "IN_PROGRESS"
         service_request.resolved_at = None
         service_request.closed_at = None
-    service_request.updated_by_id = actor_id
+    service_request.updated_by_id = context.account_id
     service_request.version += 1
 
 

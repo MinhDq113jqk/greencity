@@ -4,11 +4,12 @@ import json
 from datetime import date, datetime
 from decimal import Decimal, ROUND_HALF_UP
 from uuid import UUID
-from sqlalchemy import select, func, or_
+from sqlalchemy import String, cast, select, func, or_
 from app.core.exceptions import AppError
 from app.core.policy import scope_not_found, context_for_account
 from app.models.operational_control import OperationsRecord, Meter, MeterReading, MeterAssignment, Expense, StockItem, StockMovement
 from app.models.billing import FeePolicy, FeePolicyVersion, BillingAccount
+from app.models.service import WorkOrder
 from app.models.unit import Unit
 from app.services.operational_control import load, state, as_uuid, MANAGEMENT, FINANCIAL, TECHNICAL, SECURITY, event, building_scope, data_model
 from app.services.resident_portal import scope_values, unit_for, view
@@ -44,10 +45,10 @@ EXTRA_RECORDS = {
 RESULT_KINDS = {'WASTE', 'LANDSCAPE', 'PEST', 'ENV_INCIDENT', 'RISK', 'INSPECTION', 'DRILL', 'METER_DISCREPANCY'}
 
 
-def record_ref(session, context, row, identifier, kind, states=('APPROVED', 'COMPLETED')):
+def record_ref(session, context, row, identifier, kind, states=('APPROVED', 'COMPLETED'), *, lock=True):
     # Cross-domain reads still require explicit building authority, not an unscoped session.get.
-    roles = ('admin', 'director', 'cskh', 'technical_lead', 'technician', 'cleaning', 'security') if kind in ('STAFF', 'ROSTER', 'SOP') else EXTRA_RECORDS.get(kind, (None, MANAGEMENT))[1]
-    source = load(session, context, OperationsRecord, as_uuid(identifier), roles, lock=True)
+    roles = ('admin', 'director', 'cskh', 'accountant', 'technical_lead', 'technician', 'cleaning', 'security') if kind in ('STAFF', 'ROSTER', 'SOP') else EXTRA_RECORDS.get(kind, (None, MANAGEMENT))[1]
+    source = load(session, context, OperationsRecord, as_uuid(identifier), roles, lock=lock)
     if source.kind != kind or source.building_id != row.building_id:
         raise scope_not_found()
     state(source, states)
@@ -67,11 +68,19 @@ def active_on(row, when):
     return row.status == 'APPROVED' and date.fromisoformat(row.data['valid_from']) <= when and (not row.data.get('valid_to') or when < date.fromisoformat(row.data['valid_to']))
 
 
-def scoped_target(session, context, row, model, identifier, roles):
-    target = load(session, context, model, as_uuid(identifier), roles, lock=True)
+def scoped_target(session, context, row, model, identifier, roles, *, lock=True):
+    target = load(session, context, model, as_uuid(identifier), roles, lock=lock)
     if target.building_id != row.building_id:
         raise scope_not_found()
     return target
+
+
+def staff_catalogs(session, row):
+    return session.scalars(select(OperationsRecord).where(
+        OperationsRecord.tenant_id == row.tenant_id, OperationsRecord.site_id == row.site_id,
+        OperationsRecord.building_id == row.building_id, OperationsRecord.kind == 'MASTER_DATA',
+        OperationsRecord.status == 'APPROVED',
+    ).order_by(OperationsRecord.id)).all()
 
 
 def validate(session, context, row):
@@ -159,7 +168,9 @@ def validate(session, context, row):
         for identifier in d['staff_ids']:
             record_ref(session, context, row, identifier, 'STAFF', ('APPROVED',))
     if row.kind == 'STAFF' and d.get('catalog_ids'):
-        catalogs = [record_ref(session, context, row, identifier, 'MASTER_DATA', ('APPROVED',)) for identifier in d['catalog_ids']]
+        catalogs = [catalog for catalog in staff_catalogs(session, row) if str(catalog.id) in d['catalog_ids']]
+        if len(catalogs) != len(set(d['catalog_ids'])):
+            raise scope_not_found()
         for field, catalog in [('team', 'TEAM'), ('position', 'POSITION'), ('territory', 'TERRITORY')]:
             if d.get(field) and not any(c.data['catalog'] == catalog and active_on(c, utc_now().date()) and any(e['code'] == d[field] and e['active'] for e in c.data['entries']) for c in catalogs):
                 raise AppError('ERR-STAFF-CATALOG', 'Nhân sự cần mã tổ/vị trí/địa bàn thuộc danh mục có hiệu lực.', 422)
@@ -344,20 +355,21 @@ def complete(session, context, row, action_data):
         raise AppError('ERR-ASSIGNMENT-ACK', 'Nhân sự cần tiếp nhận phân công.', 409)
 
 
-def assignment_candidate(session, context, row):
+def assignment_candidate(session, context, row, *, lock=True, as_of=None):
     from app.models.service import WorkOrder
     from app.models.operations import CleaningTask, CleaningShift, SecurityShift
     d = row.data
-    roster = record_ref(session, context, row, d['roster_id'], 'ROSTER', ('APPROVED', 'IN_PROGRESS'))
-    staff = record_ref(session, context, row, roster.data['staff_id'], 'STAFF', ('APPROVED',))
+    roster = record_ref(session, context, row, d['roster_id'], 'ROSTER', ('APPROVED', 'IN_PROGRESS'), lock=lock)
+    staff = record_ref(session, context, row, roster.data['staff_id'], 'STAFF', ('APPROVED',), lock=lock)
     account = account_in_building(session, context, row, staff.data['account_id'])
     start, end = datetime.fromisoformat(roster.data['starts_at']), datetime.fromisoformat(roster.data['ends_at'])
-    if d['target_type'] == 'WORK_ORDER' and not start <= utc_now() < end:
-        raise AppError('ERR-ROSTER-TIME', 'WO cần ca đang có hiệu lực.', 409)
+    if d['target_type'] == 'WORK_ORDER' and not start <= (as_of or utc_now()) < end:
+        raise AppError('ERR-ROSTER-TIME', 'Phiếu giao việc cần ca đang có hiệu lực.', 409)
     if d['required_skill'] not in staff.data['skills'] or staff.data.get('certificate_expires_on') and date.fromisoformat(staff.data['certificate_expires_on']) < end.date():
         raise AppError('ERR-STAFF-SKILL', 'Nhân sự thiếu năng lực hoặc chứng nhận còn hạn.', 409)
     model = {'WORK_ORDER': WorkOrder, 'CLEANING': CleaningTask, 'SECURITY': SecurityShift}[d['target_type']]
-    target = scoped_target(session, context, row, model, d['target_id'], (*MANAGEMENT, 'technical_lead', 'technician', 'cleaning', 'security'))
+    target = scoped_target(session, context, row, model, d['target_id'],
+                           (*MANAGEMENT, 'technical_lead', 'technician', 'cleaning', 'security'), lock=lock)
     if row.status == 'APPROVED' and d.get('target_version') and target.version != d['target_version']:
         raise AppError('ERR-ASSIGNMENT-STALE', 'Công việc đã thay đổi sau khi duyệt phân công.', 409)
     if target.status in ('CLOSED', 'CANCELLED', 'COMPLETED', 'ACCEPTED'):
@@ -366,7 +378,7 @@ def assignment_candidate(session, context, row):
     if hasattr(planned, 'scheduled_start_at') and not (start <= planned.scheduled_start_at and planned.scheduled_end_at <= end):
         raise AppError('ERR-ROSTER-TIME', 'Ca không phủ thời gian công việc.', 409)
     if d.get('sop_id'):
-        sop = record_ref(session, context, row, d['sop_id'], 'SOP', ('APPROVED',))
+        sop = record_ref(session, context, row, d['sop_id'], 'SOP', ('APPROVED',), lock=lock)
         if not active_on(sop, start.date()):
             raise AppError('ERR-SOP-EFFECTIVITY', 'SOP không có hiệu lực trong ca.', 409)
         trainings = session.scalars(select(OperationsRecord).where(OperationsRecord.kind == 'TRAINING', OperationsRecord.building_id == row.building_id, OperationsRecord.status.in_(('APPROVED', 'COMPLETED')))).all()
@@ -418,22 +430,59 @@ def next_code(session, site_id, prefix):
     return f'{prefix}-{sequence:06d}'
 
 
-def queue_direct_assignment(session, context, target, account_id, target_type, starts_at=None, ends_at=None):
-    """All legacy assignment entry points enforce the managed roster, then await ACK."""
-    start, end = starts_at or utc_now(), ends_at or utc_now()
-    profiles = session.scalars(select(OperationsRecord).where(OperationsRecord.kind == 'STAFF', OperationsRecord.status == 'APPROVED',
-        OperationsRecord.tenant_id == context.tenant_id, OperationsRecord.site_id == context.assert_active_site(), OperationsRecord.building_id == target.building_id).with_for_update()).all()
-    profiles = [p for p in profiles if p.data['account_id'] == str(account_id)]
+def work_order_assignment_pending():
+    assignment_version = OperationsRecord.data["target_version"].as_integer()
+    return select(OperationsRecord.id).where(
+        OperationsRecord.tenant_id == WorkOrder.tenant_id,
+        OperationsRecord.site_id == WorkOrder.site_id,
+        OperationsRecord.building_id == WorkOrder.building_id,
+        OperationsRecord.kind == "WORK_ASSIGNMENT",
+        OperationsRecord.status == "APPROVED",
+        OperationsRecord.data["target_type"].as_string() == "WORK_ORDER",
+        OperationsRecord.data["target_id"].as_string() == cast(WorkOrder.id, String),
+        or_(assignment_version.is_(None), assignment_version == WorkOrder.version),
+    ).correlate(WorkOrder).exists()
+
+
+def prepare_direct_assignment(session, context, target, account_id, target_type, starts_at=None, ends_at=None,
+                              *, lock=False, as_of=None):
+    """Check the same staff and roster rules for a preview and for a saved assignment."""
+    now = as_of or utc_now()
+    start, end = starts_at or now, ends_at or now
+    records = select(OperationsRecord).where(
+        OperationsRecord.tenant_id == context.tenant_id,
+        OperationsRecord.site_id == context.assert_active_site(),
+        OperationsRecord.building_id == target.building_id,
+    )
+    profiles_query = records.where(
+        OperationsRecord.kind == 'STAFF', OperationsRecord.status == 'APPROVED',
+        OperationsRecord.data['account_id'].as_string() == str(account_id),
+    )
+    profiles = session.scalars(profiles_query.with_for_update() if lock else profiles_query).all()
     if len(profiles) != 1:
         raise AppError('ERR-STAFF-PROFILE', 'Cần hồ sơ nhân sự đã duyệt trước khi phân công.', 409)
-    rosters = session.scalars(select(OperationsRecord).where(OperationsRecord.kind == 'ROSTER', OperationsRecord.status.in_(('APPROVED', 'IN_PROGRESS')), OperationsRecord.building_id == target.building_id)).all()
-    rosters = [r for r in rosters if r.data['staff_id'] == str(profiles[0].id) and datetime.fromisoformat(r.data['starts_at']) <= start and end <= datetime.fromisoformat(r.data['ends_at'])]
+    rosters = session.scalars(records.where(
+        OperationsRecord.kind == 'ROSTER', OperationsRecord.status.in_(('APPROVED', 'IN_PROGRESS')),
+        OperationsRecord.data['staff_id'].as_string() == str(profiles[0].id),
+    ))
+    rosters = [r for r in rosters if datetime.fromisoformat(r.data['starts_at']) <= start
+               and end <= datetime.fromisoformat(r.data['ends_at'])
+               and (target_type != 'WORK_ORDER' or now < datetime.fromisoformat(r.data['ends_at']))]
     if len(rosters) != 1:
-        raise AppError('ERR-STAFF-ROSTER', 'Cần một ca đã duyệt phủ thời gian công việc; ca vắng không được phân công.', 409)
-    session.flush()
+        message = ('Có nhiều ca đã duyệt trùng khung giờ này.' if rosters
+                   else 'Chưa có ca đã duyệt phù hợp với thời điểm phân công.')
+        raise AppError('ERR-STAFF-ROSTER', message, 409)
+    roster = rosters[0]
     row = OperationsRecord(**scope_values(context, building_id=target.building_id), kind='WORK_ASSIGNMENT', title='Tiếp nhận ' + target_type,
-        data={'target_type': target_type, 'target_id': str(target.id), 'roster_id': str(rosters[0].id), 'required_skill': rosters[0].data['required_skill'], 'sop_id': None, 'evidence_reference': 'DIRECT_ASSIGNMENT:' + str(target.id)}, status='APPROVED')
-    assignment_candidate(session, context, row)
+        data={'target_type': target_type, 'target_id': str(target.id), 'roster_id': str(roster.id), 'required_skill': roster.data['required_skill'], 'sop_id': None, 'evidence_reference': 'DIRECT_ASSIGNMENT:' + str(target.id)}, status='APPROVED')
+    assignment_candidate(session, context, row, lock=lock, as_of=now)
+    return row, roster
+
+
+def queue_direct_assignment(session, context, target, account_id, target_type, starts_at=None, ends_at=None):
+    """All legacy assignment entry points enforce the managed roster, then await ACK."""
+    session.flush()
+    row, _ = prepare_direct_assignment(session, context, target, account_id, target_type, starts_at, ends_at, lock=True)
     pending = session.scalars(select(OperationsRecord).where(OperationsRecord.kind == 'WORK_ASSIGNMENT', OperationsRecord.status == 'APPROVED', OperationsRecord.building_id == target.building_id).with_for_update()).all()
     for previous in pending:
         if previous.data['target_type'] == target_type and previous.data['target_id'] == str(target.id):

@@ -61,11 +61,11 @@ const shift = {
     await page.getByLabel('Tên đăng nhập').fill(user.username);
     await page.getByLabel('Mật khẩu').fill('browser-only-password');
     await page.getByRole('button', { name: 'Đăng nhập', exact: true }).click();
-    await page.getByRole('navigation', { name: 'Điều hướng chính' }).getByRole('button', { name: 'An ninh & Tuần tra', exact: true }).click();
+    await page.getByRole('navigation', { name: 'Điều hướng chính' }).getByRole('button', { name: 'An ninh và tuần tra', exact: true }).click();
     await page.getByRole('heading', { name: 'Ca trực và tuần tra của tôi', exact: true }).waitFor();
     await page.getByText('Sảnh chính', { exact: true }).waitFor();
     await page.getByRole('button', { name: 'Bắt đầu ca', exact: true }).click();
-    await page.getByRole('button', { name: 'Check-in', exact: true }).click();
+    await page.getByRole('button', { name: 'Ghi nhận vào ca', exact: true }).click();
     await page.getByRole('button', { name: 'Hoàn thành', exact: true }).click();
     await page.getByText('Đã tuần tra', { exact: true }).waitFor();
     await page.screenshot({ path: path.join(output, 'security-worker-completed.png'), fullPage: true });

@@ -79,10 +79,11 @@ def login_response(request: Request, session: Session, account: Account, context
 @router.post("/login", response_model=LoginResponse)
 def login(request: Request, body: LoginRequest):
     settings = request.app.state.settings
+    client_ip = request.client.host if request.client else None
     with request.app.state.database.get_session() as session:
-        now = session.scalar(select(func.now()))
-        identity_key = login_identity_key(body.username, settings.auth_secret())
+        identity_key = login_identity_key(client_ip, body.username, settings.auth_secret())
         lock_login_identity(session, identity_key)
+        now = session.scalar(select(func.clock_timestamp()))
         prune_expired_login_identities(session, now, settings)
         throttle_state = load_active_throttle(session, identity_key, now, settings)
         if throttle_state is not None and throttle_state.locked_until is not None and throttle_state.locked_until > now:

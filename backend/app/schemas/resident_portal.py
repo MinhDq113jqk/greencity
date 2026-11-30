@@ -104,8 +104,12 @@ class ContentInput(PortalInput):
 
     @model_validator(mode="after")
     def interval(self):
-        if set(self.policy) - {'options', 'capacity', 'confirmed_rule_reference', 'minutes', 'decisions'}:
+        if set(self.policy) - {'options', 'capacity', 'confirmed_rule_reference', 'minutes', 'decisions', 'assistant_knowledge'}:
             raise ValueError('Chính sách cộng đồng có trường không hỗ trợ.')
+        if 'assistant_knowledge' in self.policy and (
+            self.kind != 'GUIDE' or self.unit_id is not None or type(self.policy['assistant_knowledge']) is not bool
+        ):
+            raise ValueError('Chỉ cẩm nang cấp tòa nhà hoặc khu đô thị được chọn làm nguồn cho GreenAssistant.')
         if self.kind in {'SURVEY', 'VOTE'}:
             options = self.policy.get('options')
             if not isinstance(options, list) or not 2 <= len(options) <= 20 or any(not isinstance(o, str) or not 1 <= len(o) <= 200 for o in options) or len(set(options)) != len(options):
@@ -126,6 +130,17 @@ class ContentInput(PortalInput):
 class IntentInput(PortalInput):
     unit_id: UUID
     invoice_id: UUID
+    provider: Literal["VNPAY", "VIETQR"] = "VNPAY"
+    expected_amount_vnd: int | None = Field(default=None, gt=0)
+
+
+class VietQrTransfer(BaseModel):
+    bankaccount: str = Field(min_length=1, max_length=64)
+    amount: int = Field(strict=True, gt=0, le=2**63 - 1)
+    transType: Literal["C", "D"]
+    transactionid: str = Field(pattern=r"^[A-Za-z0-9_.:/-]{1,100}$")
+    transactiontime: int = Field(strict=True, gt=0, le=253402300799999)
+    orderId: str = Field(default="", max_length=64)
 
 
 class FinancialAdjustmentInput(PortalInput):

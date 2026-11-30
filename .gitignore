@@ -1,14 +1,9 @@
-# This repository publishes source code, configuration, and test fixtures only.
-documents/
-docs/
-*.md
-*.doc
-*.docx
-*.pdf
-*.ppt
-*.pptx
-*.puml
-*.drawio
+# Product reference documents
+documents/*
+!documents/
+!documents/greencity-project/
+!documents/greencity-project/**
+documents/greencity-project/~$*
 
 # Microsoft Office temporary files
 ~$*
@@ -47,6 +42,12 @@ htmlcov/
 deploy/**/__pycache__/
 deploy/**/*.py[cod]
 deploy/secrets/*
+!deploy/secrets/README.txt
+
+# Keep ad-hoc Markdown files out; the published bundle is explicitly included below.
+*.md
+!documents/greencity-project/
+!documents/greencity-project/**
 
 # Raw GreenCity datasets are local-only and may contain personal data.
 documents/greencity-project/excel-data/
@@ -58,6 +59,10 @@ documents/greencity-project/DATA_SOURCE_MANIFEST.json
 # Outputs derived from restricted raw data stay local, including failed staging.
 **/local_validation_pack/
 **/local_validation_manifest.json
+
+# Ignore temporary office lock files everywhere
+**/~$*
+
 **/approved_pack/
 **/approved_manifest.json
 **/.approved_pack_tmp_*/

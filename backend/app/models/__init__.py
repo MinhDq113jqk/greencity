@@ -52,7 +52,9 @@ from app.models.unit import Unit
 from app.models.person import Person, UnitPersonRelationship
 from app.models.account import Account, AccountRole
 from app.models.auth_session import AuthSession
+from app.models.assistant_rate_limit import AssistantRateLimit
 from app.models.login_throttle import LoginThrottle
+from app.models.resident_registration import ResidentRegistration
 from app.models.platform import Attachment, AuditEvent, DomainEvent, IdempotencyRecord, NotificationReadModel
 from app.models.import_run import ImportRun, ImportRunRow
 from app.models.submission_import import SubmissionExternalReference, SubmissionImportRun
@@ -115,6 +117,7 @@ __all__ = [
     "AccountRole",
     "AuthSession",
     "LoginThrottle",
+    "AssistantRateLimit",
     "Attachment",
     "AuditEvent",
     "DomainEvent",

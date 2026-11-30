@@ -16,7 +16,7 @@ def words(text):
     return set(re.findall(r'[a-z0-9]{2,}', normalized))
 
 
-def retrieve(session, context, query, unit_id=None, content_id=None):
+def published_content_query(session, context, unit_id=None, *, now=None):
     unit = unit_for(session, context, unit_id, 'documents', roles=(*MANAGEMENT, 'technical_lead', 'accountant', 'security', 'cleaning', 'technician')) if unit_id else None
     if resident(context) and unit is None:
         # Building-level publications only within the resident's current relationships.
@@ -29,12 +29,18 @@ def retrieve(session, context, query, unit_id=None, content_id=None):
         scope = staff_conditions(context, PortalContent, (*MANAGEMENT, 'technical_lead', 'accountant', 'security', 'cleaning', 'technician'))
         if not any(r in context.roles for r in MANAGEMENT):
             scope = (*scope, PortalContent.unit_id.is_(None))
-    now = utc_now()
-    rows = session.scalars(select(PortalContent).where(*context.scope_conditions(PortalContent), *scope,
+    now = now or utc_now()
+    return select(PortalContent).where(*context.scope_conditions(PortalContent), *scope,
         PortalContent.status == 'PUBLISHED', PortalContent.publish_at <= now,
         or_(PortalContent.starts_at.is_(None), PortalContent.starts_at <= now),
-        or_(PortalContent.ends_at.is_(None), PortalContent.ends_at > now),
-        *((PortalContent.id == content_id,) if content_id else ()))).all()
+        or_(PortalContent.ends_at.is_(None), PortalContent.ends_at > now))
+
+
+def retrieve(session, context, query, unit_id=None, content_id=None):
+    statement = published_content_query(session, context, unit_id)
+    if content_id:
+        statement = statement.where(PortalContent.id == content_id)
+    rows = session.scalars(statement).all()
     terms = words(query)
     ranked = sorted(((len(terms & words(r.title + ' ' + r.body)), r) for r in rows), key=lambda x: (-x[0], str(x[1].id)))
     return [{'source': 'portal_content', 'id': str(r.id), 'title': r.title, 'version': r.version,
@@ -44,9 +50,10 @@ def retrieve(session, context, query, unit_id=None, content_id=None):
 
 def request_query(context):
     if resident(context):
-        from app.api.resident_service_requests import _assert_resident_scope, _resident_request_ownership
+        from app.api.resident_service_requests import _assert_resident_scope
+        from app.services.resident_request_followup import resident_request_ownership
         _assert_resident_scope(context)
-        visibility = and_(ServiceRequest.unit_id.in_(context.resident_units_for('requests')), _resident_request_ownership(context))
+        visibility = and_(ServiceRequest.unit_id.in_(context.resident_units_for('requests')), resident_request_ownership(context))
     else:
         from app.api.service_requests import _request_list_visibility, REQUEST_LIST_ROLES
         own = and_(ServiceRequest.created_by_id == context.account_id,

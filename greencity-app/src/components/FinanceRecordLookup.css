@@ -1,0 +1,28 @@
+.finance-lookup { display: grid; gap: 16px; padding: 22px; min-width: 0; border-top: 3px solid var(--accent-indigo); }
+.finance-lookup :is(h2, h3, p, dl, dd) { margin: 0; }
+.finance-lookup h2 { font-size: 1.25rem; font-weight: 750; color: var(--ink); }
+.finance-lookup h3 { font-size: 1rem; font-weight: 700; color: var(--ink); }
+.finance-lookup-form { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: end; gap: 12px; }
+.finance-lookup-form input { width: 100%; min-width: 0; }
+.finance-lookup :is(button, input, summary) { min-height: 44px; }
+.finance-lookup-results { display: grid; gap: 12px; }
+.finance-lookup-result {
+  display: grid;
+  gap: 10px;
+  border: 1px solid var(--line);
+  border-left: 4px solid var(--primary-vivid);
+  border-radius: 11px;
+  padding: 16px;
+  background: var(--surface-subtle);
+  overflow-wrap: anywhere;
+}
+.finance-lookup-result-heading, .finance-lookup-amounts, .finance-lookup-pagination { display: flex; align-items: center; flex-wrap: wrap; gap: 10px 24px; }
+.finance-lookup-amounts dd { font-weight: 750; color: var(--ink); font-variant-numeric: tabular-nums; }
+.finance-lookup summary { padding-block: 10px; cursor: pointer; font-weight: 650; color: var(--primary); }
+.finance-invoice-lines { margin-top: 6px; padding-inline-start: 20px; }
+
+@media (max-width: 560px) {
+  .finance-lookup { padding: 14px; }
+  .finance-lookup-form { grid-template-columns: minmax(0, 1fr); }
+  .finance-lookup-form button { justify-self: start; }
+}

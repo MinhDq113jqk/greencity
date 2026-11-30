@@ -70,7 +70,10 @@ def create():
     finally: pw.unlink(missing_ok=True)
     run([OPENSSL, 'req', '-x509', '-newkey', 'rsa:2048', '-nodes', '-keyout', LOCAL / 'key.pem', '-out', LOCAL / 'cert.pem', '-days', '3650', '-subj', '/CN=localhost', '-addext', 'subjectAltName=DNS:localhost,IP:127.0.0.1'])
     with (LOCAL / 'postgres' / 'postgresql.conf').open('a', encoding='utf-8') as f:
-        f.write(f"\nlisten_addresses='127.0.0.1'\nport={config['port']}\nssl=on\nssl_cert_file='{(LOCAL/'cert.pem').as_posix()}'\nssl_key_file='{(LOCAL/'key.pem').as_posix()}'\nunix_socket_directories=''\n")
+        f.write(
+            f"\nlisten_addresses='127.0.0.1'\nport={config['port']}\nssl=on\n"
+            "ssl_cert_file='../cert.pem'\nssl_key_file='../key.pem'\nunix_socket_directories=''\n"
+        )
     CONFIG.write_text(json.dumps(config), encoding='utf-8')
     return config
 

@@ -1,6 +1,7 @@
 """SMTP delivery uses only an address verified by an authenticated manager."""
 import smtplib
 import ssl
+from urllib.parse import urlencode
 from email.message import EmailMessage
 
 from app.core.exceptions import AppError
@@ -20,9 +21,11 @@ def send_recovery(settings, email, request_id, token, expires_at):
 
 
 def send_invitation(settings, email, request_id, token, expires_at):
+    query = urlencode({'invitation': str(request_id), 'token': token})
+    link = settings.portal_public_url.rstrip('/') + '/#/staff-activation?' + query
     return send_message(settings, email, 'GreenCity - Mời kích hoạt tài khoản',
         f'Mã lời mời: {request_id}\nMã kích hoạt dùng một lần: {token}\nHết hạn: {expires_at.isoformat()}\n'
-        f'Mở {settings.portal_public_url.rstrip("/")} rồi chọn kích hoạt tài khoản.\nKhông chia sẻ mã này.')
+        f'Mở liên kết để đặt mật khẩu:\n{link}\nKhông chia sẻ mã này.')
 
 
 def send_email_verification(settings, email, request_id, token, expires_at):

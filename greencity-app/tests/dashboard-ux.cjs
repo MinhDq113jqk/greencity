@@ -18,6 +18,7 @@ fs.mkdirSync(output, { recursive: true });
 
   const siteId = randomUUID();
   let currentRole = 'director';
+  let additionalRoles = [];
   let shouldFailDashboard = false;
   let shouldLoseDashboardConnection = false;
   const dashboardRequests = [];
@@ -26,7 +27,53 @@ fs.mkdirSync(output, { recursive: true });
   const cutoff = '2026-09-15T02:00:00Z';
   const incidentId = randomUUID();
   const bldgId = randomUUID();
+  const recheckRequestId = randomUUID();
+  const recheckPhotoId = randomUUID();
+  const recheckPhoto = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+aPwoAAAAASUVORK5CYII=', 'base64');
+  const recheckRequest = {
+    id: recheckRequestId, tenant_id: randomUUID(), site_id: siteId, building_id: bldgId,
+    category_id: randomUUID(), unit_id: randomUUID(), linked_request_id: null, owner_account_id: randomUUID(),
+    code: 'PA-CAN-XEM-LAI', title: 'Đèn hành lang chớp tắt', description: 'Đèn gần cầu thang.',
+    request_location: 'Tòa A · Căn 0302',
+    priority: 'MEDIUM', status: 'CLOSED', sla_started_at: cutoff, sla_deadline: cutoff, version: 5,
+    resident_recheck: { id: randomUUID(), state: 'PENDING', requested_at: cutoff, photo_id: recheckPhotoId,
+      message: 'Đèn vẫn chớp tắt sau khi thay bóng.' },
+  };
+  let recheckDecisions = 0;
+  let inspectionOrder;
   const corrAuditId = randomUUID();
+  const billingReviewId = randomUUID();
+  const billingUnit = randomUUID();
+  const billingNoticeId = randomUUID();
+  const billingReason = 'Kiểm tra lại khoản thu bổ sung của căn hộ.';
+  const billingRow = {
+    id: billingReviewId, billing_run_id: randomUUID(), version: 3, status: 'SUBMITTED', issued_invoice_ids: [],
+    snapshot: { invoices: [{ billing_account_id: randomUUID(), unit_id: billingUnit, total_vnd: 960000,
+      items: [{ description: 'Chi phí bổ sung', amount_vnd: 60000, source_pending_charge_id: randomUUID() }] }] },
+  };
+  const billingCommands = [];
+  let billingNoticeReadAt = null;
+  const billingNotice = (template_code, title, read_at) => ({
+    id: billingNoticeId, domain_event_id: randomUUID(), template_code, created_at: cutoff, read_at,
+    requires_work: true, delivery_status: 'PUBLISHED',
+    template_snapshot: { title, body: 'Kỳ 2026-09 · Tòa A', billing_review_id: billingReviewId, total_vnd: 960000 },
+  });
+  const registrationRows = ['Hồ sơ email', 'Hồ sơ tại quầy', 'Hồ sơ cần bổ sung'].map((full_name, index) => ({
+    id: randomUUID(), version: 1, status: 'SUBMITTED', full_name, unit_number: `A-10${index + 1}`,
+    building_name: 'Tòa A', relationship_type: 'family_member', residency_type: 'TEMPORARY',
+    owner_confirmed: index !== 1, existing_account: false, duplicate_identity: false,
+    activation_delivery: null, email_masked: index === 0 ? 'c***@example.invalid' : null,
+  }));
+  const registrationCommands = [];
+  const guardId = randomUUID();
+  const guardShiftId = randomUUID();
+  const patrolId = randomUUID();
+  const patrol = {
+    id: patrolId, security_shift_id: guardShiftId, patrol_point_id: randomUUID(), patrol_point_code: 'TRA-01',
+    patrol_point_name: 'Sảnh chính', building_id: bldgId, window_start_at: cutoff,
+    window_end_at: '2026-09-15T02:30:00Z', status: 'SCHEDULED', version: 1, logs: [],
+  };
+  const reviewRequests = [];
   let auditRequest;
 
   await context.route('**/api/v1/**', async route => {
@@ -38,19 +85,185 @@ fs.mkdirSync(output, { recursive: true });
     if (url.pathname.endsWith('/auth/login')) return respond({ access_token: 'valid-token' });
     if (url.pathname.endsWith('/auth/me')) {
       return respond({
-        account_id: randomUUID(),
+        account_id: currentRole === 'security' ? guardId : randomUUID(),
         tenant_id: randomUUID(),
         username: `${currentRole}.ux`,
         full_name: `Tài khoản ${currentRole}`,
-        roles: [currentRole],
+        roles: [currentRole, ...additionalRoles],
         active_site_id: siteId,
         allowed_sites: [{ id: siteId, code: 'CENTRAL', name: 'GreenCity Central' }],
       });
     }
+    if (url.pathname.endsWith('/staff/overview')) {
+      const role = url.searchParams.get('role');
+      const period = Number(url.searchParams.get('period') || 7);
+      if (![currentRole, ...additionalRoles].includes(role)) return respond({}, 403);
+      const counts = role === 'director' ? { billing_outcomes: 2 }
+        : role === 'technical_lead' ? { orders_assigned: 2, orders_accepted: 1 } : {};
+      const queues = role === 'director' ? { billing_review: 1, outstanding_debt: 15400000, debtor_accounts: 3 }
+        : role === 'technical_lead' ? { unassigned_orders: 6, assignments_pending: 1, pending_acceptance: 2, team_orders: 3 }
+          : role === 'security' ? { patrol_waiting: 1, security_active: 1 }
+            : role === 'cskh' ? { request_recheck: Number(!inspectionOrder) } : {};
+      return respond({
+        role, queues, as_of: cutoff,
+        previous_productivity: role === 'director' ? { billing_outcomes: 1 } : {},
+        team: role === 'technical_lead' ? [{ id: 'staff-1', name: 'Kỹ thuật viên A', active_orders: 3, in_progress: 2, on_hold: 1, waiting_acceptance: 2 }] : [],
+        productivity: Array.from({ length: period }, (_, i) => ({
+          date: new Date(Date.UTC(2026, 8, 16 - period + i)).toISOString().slice(0, 10),
+          counts: i === period - 1 ? counts : {},
+        })),
+      });
+    }
+    const queueMatch = url.pathname.match(/\/staff\/overview\/queues\/([^/]+)$/);
+    if (queueMatch) {
+      const key = queueMatch[1];
+      const pageNumber = Number(url.searchParams.get('page'));
+      const base = { status: 'SUBMITTED', building: 'Tòa A', since: cutoff };
+      let items = [];
+      let total = 0;
+      if (key === 'unassigned_orders') {
+        const start = (pageNumber - 1) * 5;
+        total = 6;
+        items = Array.from({ length: Math.min(5, total - start) }, (_, index) => {
+          const number = start + index + 1;
+          return { ...base, id: `order-${number}`, target_id: `order-${number}`,
+            title: 'Kiểm tra máy bơm', reference: `KT-00${number}`, status: 'DRAFT' };
+        });
+      } else if (key === 'billing_review') {
+        total = 1;
+        items = [{ ...base, id: billingReviewId, target_id: billingReviewId, reference: '2026-09', kind: 'PERIODIC_BILLING' }];
+      } else if (key === 'patrol_waiting') {
+        total = 1;
+        items = [{ ...base, id: patrolId, target_id: guardShiftId, reference: patrol.patrol_point_code, title: patrol.patrol_point_name,
+          status: patrol.status, starts_at: patrol.window_start_at, due_at: patrol.window_end_at }];
+      } else if (key === 'request_recheck' && !inspectionOrder) {
+        total = 1;
+        items = [{ ...base, id: recheckRequest.id, target_id: recheckRequest.id, reference: recheckRequest.code,
+          title: recheckRequest.title, status: recheckDecisions ? 'RECHECK_TO_DISPATCH' : 'RECHECK_PENDING',
+          priority: recheckRequest.priority }];
+      }
+      return respond({ key, page: pageNumber, page_size: 5, total, items });
+    }
+    const staffRequestPath = `/api/v1/service-requests/${recheckRequest.id}`;
+    if (url.pathname === staffRequestPath) return respond(recheckRequest);
+    if (url.pathname === `${staffRequestPath}/assignees`) return respond([]);
+    if (url.pathname === `${staffRequestPath}/work-orders`) {
+      if (request.method() === 'GET') return respond(inspectionOrder ? [inspectionOrder] : []);
+      const body = request.postDataJSON();
+      assert.equal(inspectionOrder, undefined);
+      assert.equal(body.recheck_id, recheckRequest.resident_recheck.id);
+      assert.equal(body.description, recheckRequest.resident_recheck.message);
+      assert.ok(request.headers()['idempotency-key']);
+      inspectionOrder = { id: randomUUID(), code: 'PHIEU-KIEM-TRA-LAI', tenant_id: recheckRequest.tenant_id,
+        site_id: siteId, building_id: bldgId, title: body.title, description: body.description, status: 'DRAFT',
+        service_request_id: recheckRequest.id, maintenance_occurrence_id: null, assigned_to_id: null, acceptance_mode: null,
+        acceptance_reason: null, acceptance_evidence_id: null, result_summary: null, completed_at: null, closed_at: null,
+        checklist: [], version: 1, evidence_count: 0, resident_recheck_photo_id: recheckPhotoId };
+      recheckRequest.resident_recheck.work_order_id = inspectionOrder.id;
+      recheckRequest.version += 1;
+      return respond(inspectionOrder, 201);
+    }
+    if (inspectionOrder && url.pathname.endsWith(`/work-orders/${inspectionOrder.id}/resident-recheck-photo`)) {
+      return route.fulfill({ status: 200, contentType: 'image/png', body: recheckPhoto });
+    }
+    if (url.pathname === `${staffRequestPath}/recheck-photo/${recheckPhotoId}`) {
+      return route.fulfill({ status: 200, contentType: 'image/png', body: recheckPhoto });
+    }
+    if (url.pathname.endsWith(`/portal/requests/${recheckRequest.id}/messages`)) {
+      const history = { items: [{ id: randomUUID(), created_at: cutoff, message: 'Đã thay bóng đèn.' }],
+        status: recheckRequest.status, version: recheckRequest.version };
+      if (request.method() === 'GET') return respond(history);
+      const body = request.postDataJSON();
+      assert.equal(body.action, 'ACCEPT_RECHECK');
+      assert.equal(body.expected_version, recheckRequest.version);
+      assert.ok(request.headers()['idempotency-key']);
+      recheckDecisions += 1;
+      recheckRequest.status = 'IN_PROGRESS';
+      recheckRequest.version += 1;
+      recheckRequest.resident_recheck.state = 'ACCEPTED';
+      return respond({ id: randomUUID() });
+    }
+    if (url.pathname.endsWith('/portal/finance/options')) return respond({ buildings: [], periods: [] });
+    if (url.pathname.endsWith('/portal/finance/reviews')) {
+      reviewRequests.push(url);
+      if (url.searchParams.get('identifier') !== billingReviewId) return respond({ items: [] });
+      const available_actions = {
+        SUBMITTED: currentRole === 'director' ? ['APPROVE', 'REQUEST_INFO', 'REJECT'] : ['CANCEL'],
+        WAITING_INFO: ['SUPPLEMENT', 'CANCEL'], ISSUED: [], APPROVED: ['ISSUE'], DRAFT: ['SUBMIT'],
+      }[billingRow.status];
+      return respond({ items: [{ ...billingRow, review_context: {
+        period_key: '2026-09', building_name: 'Tòa A', unit_numbers: { [billingUnit]: 'A-101' }, available_actions,
+        decision_reason: billingRow.status === 'WAITING_INFO' ? billingReason : null,
+        maker_name: 'Kế toán A', approver_name: 'Giám đốc B', issuer_name: billingRow.status === 'ISSUED' ? 'Kế toán A' : null,
+      } }] });
+    }
+    if (url.pathname.endsWith(`/portal/finance/reviews/${billingReviewId}/actions`)) {
+      const body = request.postDataJSON();
+      assert.equal(body.expected_version, billingRow.version);
+      billingCommands.push(body);
+      billingRow.status = { REQUEST_INFO: 'WAITING_INFO', SUPPLEMENT: 'DRAFT', ISSUE: 'ISSUED' }[body.action];
+      billingRow.version += 1;
+      if (body.action === 'ISSUE') billingRow.issued_invoice_ids = [randomUUID()];
+      return respond(billingRow);
+    }
+    if (url.pathname.endsWith('/portal/finance/commands')) return respond({ items: [] });
+    if (url.pathname.endsWith('/portal/options')) return respond({ buildings: [], units: [] });
+    if (url.pathname.endsWith('/resident-registrations/review')) {
+      const identifier = url.searchParams.get('registration_id');
+      return respond({ items: registrationRows.filter(item => !identifier || item.id === identifier), has_more: false });
+    }
+    const registration = url.pathname.match(/\/resident-registrations\/review\/([^/]+)\/(decision|activation)$/);
+    if (registration) {
+      const row = registrationRows.find(item => item.id === registration[1]);
+      const body = request.postDataJSON();
+      const operation = registration[2];
+      registrationCommands.push({ id: row.id, operation, action: body.action, channel: body.activation_channel || body.channel });
+      assert.equal(body.expected_version, row.version);
+      if (body.action === 'SUPPLEMENT') {
+        row.status = 'WAITING_INFO';
+        row.decision_reason = body.reason;
+        row.version += 1;
+        return respond({ id: row.id, status: row.status, version: row.version, decision_reason: body.reason });
+      }
+      row.status = 'APPROVED';
+      row.version += 1;
+      if (operation === 'activation') {
+        assert.equal(body.channel, 'EMAIL');
+        row.activation_delivery = 'EMAIL';
+      } else if (body.activation_channel === 'COUNTER') {
+        assert.ok(body.evidence_reference);
+        row.activation_delivery = 'COUNTER';
+      } else {
+        assert.equal(body.activation_channel, 'EMAIL');
+        row.activation_delivery = 'EMAIL_FAILED';
+      }
+      return respond({ id: row.id, status: row.status, version: row.version, delivery: row.activation_delivery,
+        ...(row.activation_delivery === 'COUNTER' ? { token: 'counter-code-for-browser-test-only', expires_at: cutoff } : {}) });
+    }
+    if (url.pathname.endsWith('/security/dashboard')) return respond({
+      shifts: [{
+        id: guardShiftId, tenant_id: randomUUID(), site_id: siteId, building_id: bldgId, assigned_to_id: guardId,
+        scheduled_start_at: cutoff, scheduled_end_at: '2026-09-15T05:00:00Z', status: 'IN_PROGRESS', version: 1,
+        handoffs: [], visitors: [], patrol_windows: [patrol, { ...patrol, id: randomUUID(), patrol_point_code: 'TRA-02', patrol_point_name: 'Sân sau' }],
+      }],
+      exceptions: [], incidents: [],
+    });
     if (url.pathname.endsWith('/service-requests')) return respond({ items: [], page: 1, page_size: 20, total: 0 });
     if (url.pathname.endsWith('/notifications')) {
       notificationRequests.push(url);
-      return respond({ items: [], as_of: url.searchParams.get('as_of') });
+      const as_of = url.searchParams.get('as_of');
+      const items = [];
+      if (!as_of && currentRole === 'director' && billingRow.status === 'SUBMITTED') items.push(
+        billingNotice('BILLING_REVIEW_SUBMITTED', 'Bản tính phí định kỳ chờ duyệt', billingNoticeReadAt));
+      if (!as_of && currentRole === 'accountant' && billingRow.status === 'WAITING_INFO') items.push(
+        billingNotice('BILLING_REVIEW_NEEDS_INFO', 'Bản tính phí cần bổ sung', null));
+      if (!as_of && currentRole === 'accountant' && billingRow.status === 'APPROVED') items.push(
+        billingNotice('BILLING_REVIEW_APPROVED', 'Bản tính phí đã duyệt, chờ phát hành', null));
+      return respond({ items, as_of });
+    }
+    if (url.pathname.endsWith(`/notifications/${billingNoticeId}/read`)) {
+      billingNoticeReadAt = cutoff;
+      return respond(billingNotice('BILLING_REVIEW_SUBMITTED', 'Bản tính phí định kỳ chờ duyệt', billingNoticeReadAt));
     }
     if (url.pathname.endsWith('/outbox/events')) {
       outboxRequests.push(url);
@@ -158,9 +371,28 @@ fs.mkdirSync(output, { recursive: true });
     await page.getByRole('button', { name: 'Đăng nhập', exact: true }).click();
     await page.locator('.desktop-shell').waitFor();
 
-    // Verify Executive Dashboard is rendered on overview
+    await page.getByRole('heading', { name: 'Điều hành tài chính' }).waitFor();
+    await page.locator('.overview-productivity-total').getByText('2', { exact: true }).waitFor();
+    check('Director overview separates role queues from personal outcomes', await page.locator('.overview-queue')
+      .filter({ hasText: 'Bản tính phí chờ duyệt' }).getByText('1', { exact: true }).isVisible());
+    check('Executive report is loaded only on request', dashboardRequests.length === 0);
+    await page.getByRole('button', { name: 'Xem năng suất', exact: true }).click();
+    check('Chart shortcut moves keyboard focus to productivity', await page.evaluate(() => document.activeElement?.id === 'overview-productivity-heading'));
+    await page.getByText('Xem số liệu theo ngày', { exact: true }).click();
+    check('Personal chart exposes each day and outcome as text', await page.getByText('Bản tính phí đã quyết định: 2', { exact: true }).isVisible());
+    check('Personal chart compares the same previous interval', await page.getByText('+1 kết quả so với cùng khoảng thời gian trước', { exact: true }).isVisible());
+    await page.getByLabel('Khoảng thời gian').selectOption('30');
+    await page.waitForFunction(() => document.querySelector('.overview-chart')?.style.getPropertyValue('--overview-columns') === '6');
+    check('Thirty-day selection groups the chart and preserves each day in the table', await page.locator('.overview-chart-details tbody tr').count() === 30);
+    await page.getByRole('button', { name: 'Bản tính phí định kỳ · Kỳ 2026-09', exact: false }).click();
+    await page.waitForURL(`**/#/finance/reviews:${billingReviewId}`);
+    await page.getByRole('heading', { name: 'Bản tính phí kỳ 2026-09' }).waitFor();
+    check('A finance queue row opens the exact billing review identifier', reviewRequests.some(url => url.searchParams.get('identifier') === billingReviewId));
+    await page.goBack();
+    await page.getByRole('button', { name: 'Xem báo cáo điều hành' }).click();
     await page.locator('.executive-dashboard').waitFor();
-    check('Director sees Executive Dashboard', await page.getByText('BẢNG ĐIỀU HÀNH TỔNG HỢP CAP-BI (R5)').isVisible());
+    check('Director sees Executive Dashboard', await page.locator('.executive-scope-banner').getByText('Bảng điều hành', { exact: true }).isVisible());
+    check('Dashboard does not show internal reference codes', !/CAP-BI|\(R5\)|AC-25/.test(await page.locator('.executive-dashboard').innerText()));
     check('Scope banner shows active site', await page.getByRole('heading', { name: 'GreenCity Central' }).isVisible());
 
     // Verify 5 real KPI cards
@@ -183,7 +415,24 @@ fs.mkdirSync(output, { recursive: true });
     check('Inbox and Outbox use the same shared dashboard as_of cutoff', snapshotNotifications.length > 0
       && snapshotNotifications.every(url => url.searchParams.get('as_of') === selectedCutoff)
       && snapshotOutbox.length > 0 && snapshotOutbox.every(url => url.searchParams.get('as_of') === selectedCutoff));
+    await page.getByRole('button', { name: 'Mở hộp thư hiện tại' }).click();
+    const liveBilling = page.locator('.notification-row').filter({ hasText: 'Bản tính phí định kỳ chờ duyệt' });
+    await liveBilling.getByRole('button', { name: 'Mở bản tính để duyệt' }).waitFor();
+    check('Live notification identifies the building, period and amount', /2026-09.*Tòa A/s.test(await liveBilling.innerText())
+      && /960[.,]000/.test(await liveBilling.innerText()));
+    await liveBilling.getByRole('button', { name: 'Mở bản tính để duyệt' }).click();
+    await page.waitForURL(`**/#/finance/reviews:${billingReviewId}`);
+    const review = page.locator('.periodic-review');
+    await review.getByRole('button', { name: 'Duyệt bản tính', exact: true }).waitFor();
+    check('One click opens the exact review and highlights an apartment with an extra charge',
+      await review.getByRole('heading', { name: 'Bản tính phí kỳ 2026-09' }).isVisible()
+      && await review.getByText('A-101', { exact: true }).isVisible());
+    await review.getByLabel('Lý do quyết định').fill(billingReason);
+    await review.getByRole('button', { name: 'Yêu cầu bổ sung', exact: true }).click();
+    await review.getByText(billingReason, { exact: true }).waitFor();
+    check('The reviewer sends the reason in a versioned command', billingCommands[0]?.reason === billingReason && Boolean(billingNoticeReadAt));
     await page.getByRole('navigation', { name: 'Điều hướng chính' }).getByRole('button', { name: 'Tổng quan', exact: true }).click();
+    await page.getByRole('button', { name: 'Xem báo cáo điều hành' }).click();
     await page.locator('.executive-dashboard').waitFor();
 
     await page.screenshot({ path: path.join(output, 'director-kpi-dashboard.png'), fullPage: true });
@@ -194,16 +443,20 @@ fs.mkdirSync(output, { recursive: true });
     // Click Open Incidents KPI card
     await page.getByRole('button', { name: /Sự cố an ninh đang mở/i }).click();
     await page.locator('.drilldown-dialog').waitFor();
-    check('Drill-down dialog opens on click', await page.getByText('ĐỐI SOÁT BẢN GHI NGUỒN (AC-25)').isVisible());
-    check('Drill-down displays source records', await page.getByText('INC-2026-09-001').isVisible());
-    check('Drill-down displays second source record', await page.getByText('INC-2026-09-002').isVisible());
+    check('Drill-down dialog opens on click', await page.locator('.drilldown-dialog').getByText('Đối soát bản ghi nguồn', { exact: true }).isVisible());
+    check('Drill-down does not show internal reference codes', !/AC-25/.test(await page.locator('.drilldown-dialog').innerText()));
+    const drillDown = page.locator('.drilldown-dialog');
+    await drillDown.getByText('INC-2026-09-001', { exact: true }).waitFor();
+    await drillDown.getByText('INC-2026-09-002', { exact: true }).waitFor();
+    check('Drill-down displays both source records');
 
     await page.screenshot({ path: path.join(output, 'director-drilldown.png') });
 
     // Click Audit button in row
     await page.getByRole('button', { name: 'Xem lịch sử thay đổi của tài nguyên này' }).first().click();
     await page.locator('.audit-dialog').waitFor();
-    check('Audit Explorer dialog opens from drill-down row', await page.getByText('SecurityIncidentReported').isVisible());
+    await page.locator('.audit-dialog').getByText('Đã ghi nhận sự cố an ninh', { exact: true }).waitFor();
+    check('Audit Explorer displays the localized event name');
     check('Audit timeline keeps drill-down resource and cutoff filters',
       auditRequest?.searchParams.get('resource_type') === 'SecurityIncident'
       && auditRequest?.searchParams.get('resource_id') === incidentId
@@ -258,10 +511,158 @@ fs.mkdirSync(output, { recursive: true });
     await page.getByRole('button', { name: 'Đăng nhập', exact: true }).click();
     await page.locator('.desktop-shell').waitFor();
 
-    check('CSKH sees Staff Dashboard', await page.getByText('Ưu tiên trong phạm vi của bạn').isVisible());
+    await page.getByRole('heading', { name: 'Tiếp nhận và hỗ trợ cư dân' }).waitFor();
+    check('CSKH sees requests and resident registration', await page.getByRole('button', { name: 'Duyệt đăng ký cư dân' }).isVisible());
     check('CSKH does NOT see Executive KPI Dashboard', await page.locator('.executive-dashboard').count() === 0);
+    await page.getByRole('button', { name: 'Xem phản ánh cần xem lại' }).click();
+    await page.getByRole('button', { name: new RegExp(recheckRequest.code) }).click();
+    const recheckDialog = page.getByRole('dialog');
+    await recheckDialog.getByText(recheckRequest.resident_recheck.message, { exact: true }).waitFor();
+    await recheckDialog.getByRole('button', { name: 'Xem ảnh cư dân gửi' }).click();
+    await recheckDialog.getByRole('img', { name: 'Ảnh sự cố do cư dân gửi' }).waitFor();
+    await recheckDialog.getByText('Trao đổi với cư dân', { exact: true }).click();
+    await recheckDialog.getByText('Đã thay bóng đèn.', { exact: true }).waitFor();
+    await recheckDialog.getByRole('button', { name: 'Tiếp tục xử lý', exact: true }).click();
+    const inspection = recheckDialog.locator('form').filter({ has: page.getByRole('heading', { name: 'Phiếu kiểm tra lại' }) });
+    await inspection.getByText(recheckRequest.request_location, { exact: true }).waitFor();
+    check('Review opens the prefilled inspection form in place', await inspection.getByRole('textbox', { name: /^Mô tả/ })
+      .inputValue() === recheckRequest.resident_recheck.message);
+    await recheckDialog.getByRole('button', { name: 'Đóng chi tiết' }).click();
+    await page.getByText('Chờ chuyển kỹ thuật', { exact: true }).waitFor();
+    await page.getByRole('button', { name: new RegExp(recheckRequest.code) }).click();
+    await recheckDialog.getByRole('button', { name: 'Chuyển kỹ thuật', exact: true }).click();
+    await recheckDialog.getByRole('heading', { name: /PHIEU-KIEM-TRA-LAI/ }).waitFor();
+    await recheckDialog.getByRole('button', { name: 'Xem ảnh sự cố cư dân gửi' }).click();
+    await recheckDialog.getByRole('img', { name: 'Ảnh hiện trạng trước khi kiểm tra lại' }).waitFor();
+    await recheckDialog.getByRole('button', { name: 'Đóng chi tiết' }).click();
+    await page.getByText('Chưa có hồ sơ trong nhóm này.', { exact: true }).waitFor();
+    check('CSKH dispatches one inspection with its original request and photo and clears the queue',
+      recheckDecisions === 1 && inspectionOrder.service_request_id === recheckRequest.id);
 
     await page.screenshot({ path: path.join(output, 'cskh-overview.png'), fullPage: true });
+    await page.getByRole('button', { name: 'Duyệt đăng ký cư dân', exact: true }).click();
+    await page.waitForURL('**/#/portal/registration');
+    const portalNavigation = page.locator('.portal-tabs').filter({ has: page.getByRole('button', { name: 'Duyệt đăng ký cư dân', exact: true }) });
+    await portalNavigation.waitFor();
+    check('Dashboard shortcut opens the resident registration review directly', await portalNavigation
+      .getByRole('button', { name: 'Duyệt đăng ký cư dân', exact: true }).getAttribute('aria-current') === 'page');
+    const openRegistration = async row => {
+      const listRow = page.locator('.registration-list-row').filter({ hasText: row.full_name });
+      await listRow.getByRole('button', { name: 'Mở hồ sơ', exact: true }).click();
+      return page.locator('.registration-review');
+    };
+    const email = await openRegistration(registrationRows[0]);
+    await email.getByLabel('Số định danh đã đối chiếu').fill('000000000001');
+    await email.getByLabel('Lý do xử lý').fill('Đã đối chiếu hồ sơ.');
+    await email.getByRole('button', { name: 'Duyệt và cấp mã tại quầy', exact: true }).click();
+    check('Counter option highlights missing reconciliation evidence without blocking the email option',
+      await email.getByText('Nhập căn cứ đối chiếu để giao mã tại quầy.').isVisible() && registrationCommands.length === 0);
+    await email.getByRole('button', { name: 'Duyệt và gửi liên kết kích hoạt', exact: true }).click();
+    await email.getByText(/Hồ sơ đã duyệt. Gửi email chưa thành công/).waitFor();
+    check('Email failure shows an approved profile after one submitted decision', registrationCommands.length === 1);
+    await email.getByRole('button', { name: 'Gửi lại liên kết', exact: true }).click();
+    await email.getByText('Hồ sơ đã duyệt và liên kết kích hoạt đã gửi qua email.', { exact: true }).waitFor();
+    check('Email retry uses the activation endpoint and does not repeat approval',
+      registrationCommands.map(item => item.operation).join(',') === 'decision,activation');
+
+    const counter = await openRegistration(registrationRows[1]);
+    await counter.getByLabel('Số định danh đã đối chiếu').fill('000000000002');
+    await counter.getByLabel('Căn cứ đối chiếu tại quầy').fill('QUAY-001');
+    await counter.getByLabel('Lý do xử lý').fill('Đã kiểm tra tại quầy.');
+    await counter.getByRole('button', { name: 'Duyệt và cấp mã tại quầy', exact: true }).click();
+    await counter.getByLabel('Mã kích hoạt cư dân', { exact: true }).waitFor();
+    check('Counter code is shown on the same record immediately after one action', registrationCommands.length === 3
+      && registrationCommands.at(-1).operation === 'decision' && registrationCommands.at(-1).channel === 'COUNTER');
+    await counter.getByRole('button', { name: 'Ẩn mã', exact: true }).click();
+    check('The one-time code can be hidden immediately', await counter.getByLabel('Mã kích hoạt cư dân', { exact: true }).count() === 0);
+
+    const supplement = await openRegistration(registrationRows[2]);
+    await supplement.getByRole('button', { name: 'Yêu cầu bổ sung', exact: true }).click();
+    await supplement.getByLabel('Thông tin cần bổ sung').fill('Bổ sung xác nhận của chủ căn hộ.');
+    await supplement.getByRole('button', { name: 'Gửi yêu cầu bổ sung', exact: true }).click();
+    await page.locator('.registration-list-row').filter({ hasText: registrationRows[2].full_name })
+      .getByText('Cần bổ sung', { exact: true }).waitFor();
+    check('Supplement decision keeps the same record and sends no activation', registrationCommands.at(-1).action === 'SUPPLEMENT'
+      && registrationCommands.at(-1).channel == null);
+
+    const staffRoles = [
+      ['admin', 'Quản trị khu đô thị', 'Duyệt hồ sơ nhân sự'],
+      ['accountant', 'Thu tiền và đối soát', 'Thu tiền tại quầy'],
+      ['technical_lead', 'Điều phối đội kỹ thuật', 'Xem phiếu chưa giao'],
+      ['technician', 'Công việc kỹ thuật của tôi', 'Tiếp nhận phân công'],
+      ['cleaning', 'Công việc vệ sinh của tôi', 'Mở công việc vệ sinh'],
+      ['security', 'Ca trực và tuần tra của tôi', 'Mở ca trực an ninh'],
+    ];
+    for (const [role, heading, action] of staffRoles) {
+      currentRole = role;
+      additionalRoles = role === 'admin' ? ['director'] : [];
+      await page.goto(process.env.UX_BASE_URL || 'http://127.0.0.1:3000/');
+      await page.locator('#staff-username').fill(`${role}.ux`);
+      await page.locator('#staff-password').fill('password');
+      await page.getByRole('button', { name: 'Đăng nhập', exact: true }).click();
+      await page.getByRole('heading', { name: heading }).waitFor();
+      await page.getByRole('heading', { name: 'Năng suất cá nhân' }).waitFor();
+      check(`${role} sees its own action and a personal chart`, await page.getByRole('button', { name: action, exact: true }).first().isVisible());
+      if (role === 'accountant') {
+        const inbox = page.getByRole('navigation', { name: 'Điều hướng chính' }).getByRole('button', { name: 'Thông báo', exact: true });
+        await inbox.click();
+        await page.getByRole('button', { name: 'Xem yêu cầu bổ sung', exact: true }).click();
+        await page.waitForURL(`**/#/finance/reviews:${billingReviewId}`);
+        await review.getByText(billingReason, { exact: true }).waitFor();
+        check('Accounting sees the reason and a direct recalculation action on the same review',
+          await review.getByRole('button', { name: 'Bổ sung và tính lại', exact: true }).isVisible());
+        await review.getByLabel('Lý do quyết định').fill('Đã kiểm tra khoản thu bổ sung.');
+        await review.getByRole('button', { name: 'Bổ sung và tính lại', exact: true }).click();
+        await review.getByRole('button', { name: 'Trình duyệt', exact: true }).waitFor();
+        billingRow.status = 'APPROVED';
+        billingRow.version += 2;
+        await inbox.click();
+        await page.getByRole('button', { name: 'Mở bản tính để phát hành hóa đơn', exact: true }).click();
+        await page.waitForURL(`**/#/finance/reviews:${billingReviewId}`);
+        await review.getByLabel('Lý do quyết định').fill('Phát hành theo bản tính đã duyệt.');
+        await review.getByRole('button', { name: 'Phát hành hóa đơn', exact: true }).click();
+        await review.getByText('Số hóa đơn đã phát hành: 1', { exact: true }).waitFor();
+        check('Accounting can issue from the approved notice and sees the invoice count', billingCommands.at(-1)?.action === 'ISSUE');
+      }
+      if (role === 'admin') {
+        check('Administrator prioritizes governance over repairs', await page.getByText('Phiếu chờ nghiệm thu', { exact: true }).count() === 0);
+        await page.getByLabel('Vai trò hiển thị').selectOption('director');
+        await page.getByRole('heading', { name: 'Điều hành tài chính' }).waitFor();
+        await page.locator('.overview-productivity-total').getByText('2', { exact: true }).waitFor();
+        check('Switching a granted role refreshes its personal chart', await page.getByRole('button', { name: 'Duyệt bản tính phí' }).isVisible());
+        await page.getByRole('button', { name: 'Xem hồ sơ tài chính', exact: true }).click();
+        await page.waitForURL('**/#/finance/commands');
+        const commands = page.getByRole('navigation', { name: 'Kiểm soát tài chính' }).getByRole('button', { name: 'Hồ sơ tài chính' });
+        await commands.waitFor();
+        check('Director shortcut opens the financial proposal tab directly', await commands.getAttribute('aria-pressed') === 'true');
+        await page.goBack();
+        await page.getByRole('heading', { name: 'Điều hành tài chính' }).waitFor();
+        check('Going back keeps the selected dashboard role', await page.getByLabel('Vai trò hiển thị').inputValue() === 'director');
+      }
+      if (role === 'technical_lead') {
+        await page.getByRole('button', { name: action }).click();
+        const firstOrder = page.getByRole('button', { name: /KT-001 · Kiểm tra máy bơm/ });
+        await firstOrder.waitFor();
+        check('Technical lead can see a source order and team workload', await firstOrder.isVisible()
+          && await page.getByText('Kỹ thuật viên A', { exact: true }).isVisible());
+        await page.screenshot({ path: path.join(output, 'technical-lead-overview.png'), fullPage: true });
+        await page.getByRole('button', { name: 'Trang sau' }).click();
+        await page.getByRole('button', { name: /KT-006 · Kiểm tra máy bơm/ }).waitFor();
+        check('Technical queue can reach records beyond the first page', await page.getByText('Hồ sơ 6–6 trên 6').isVisible());
+      }
+      if (role === 'security') {
+        await page.getByRole('button', { name: /TRA-01 · Sảnh chính/ }).click();
+        await page.waitForURL(`**/#/security/${guardShiftId}:${patrolId}`);
+        await page.getByRole('heading', { name: 'Sảnh chính', exact: true }).waitFor();
+        check('Patrol shortcut opens only the selected point', await page.getByRole('heading', { name: 'Sân sau', exact: true }).count() === 0);
+        await page.getByRole('button', { name: 'Xem tất cả ca trực' }).click();
+        check('Full security workspace remains available from a selected point', await page.getByRole('heading', { name: 'Sân sau', exact: true }).isVisible());
+        await page.goBack();
+        await page.locator('.role-overview').waitFor();
+      }
+    }
+    await page.setViewportSize({ width: 390, height: 844 });
+    check('Mobile overview has no horizontal overflow', await page.locator('.role-overview').evaluate(element => element.scrollWidth <= element.clientWidth));
 
     check('No unhandled console errors', errors.length === 0);
 

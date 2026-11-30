@@ -1,3 +1,4 @@
+import { messageLocale, codeLabel, message as copyText, phrase } from "../preferences/messages.js";
 import React, { useCallback, useEffect, useId, useMemo, useRef, useState } from 'react';
 import {
   Activity,
@@ -30,12 +31,12 @@ const formatTime = value => {
   const date = new Date(value);
   return Number.isNaN(date.valueOf())
     ? '—'
-    : new Intl.DateTimeFormat('vi-VN', { dateStyle: 'short', timeStyle: 'short' }).format(date);
+    : new Intl.DateTimeFormat(messageLocale(), { dateStyle: 'short', timeStyle: 'short' }).format(date);
 };
 
 const formatCurrencyVnd = amount => {
   if (typeof amount !== 'number') return '0 ₫';
-  return new Intl.NumberFormat('vi-VN').format(amount) + ' ₫';
+  return new Intl.NumberFormat(messageLocale()).format(amount) + ' ₫';
 };
 
 const METRIC_CONFIG = {
@@ -283,24 +284,21 @@ export function ExecutiveDashboardView({ account, client, onToast, onNavigate, i
   return (
     <div className="desktop-page executive-dashboard">
       {/* Scope & Control Toolbar */}
-      <section className="surface executive-scope-banner" aria-label="Phạm vi điều hành và mốc thời gian">
+      <section className="surface executive-scope-banner" aria-label={copyText("Phạm vi điều hành và mốc thời gian")}>
         <div className="scope-info-group">
           <div className="scope-icon-wrap">
             <Activity size={24} aria-hidden="true" />
           </div>
           <div>
-            <span className="scope-eyebrow">BẢNG ĐIỀU HÀNH TỔNG HỢP CAP-BI (R5)</span>
+            <span className="scope-eyebrow">{copyText("Bảng điều hành")}</span>
             <h1 className="scope-site-title">{account.site}</h1>
-            <p className="scope-desc">
-              Theo dõi 5 chỉ số hiệu năng (KPI) cốt lõi tại mốc thời gian chốt sổ. Đối soát chính xác 100% từng bản ghi nguồn (AC-25).
-            </p>
           </div>
         </div>
 
         <div className="cutoff-toolbar">
           <div className="cutoff-indicator">
             <Calendar size={16} aria-hidden="true" />
-            <span>Mốc cutoff: <strong>{formatTime(asOf)}</strong></span>
+            <span>{copyText("Dữ liệu tính đến: ")}<strong>{formatTime(asOf)}</strong></span>
             <span className="cutoff-iso-badge" title={asOf}>UTC</span>
           </div>
 
@@ -310,29 +308,23 @@ export function ExecutiveDashboardView({ account, client, onToast, onNavigate, i
               className="button-secondary btn-sm"
               onClick={setNowAsOf}
               disabled={loading}
-              title="Cập nhật mốc cutoff về thời điểm hiện tại"
-            >
-              Hiện tại
-            </button>
+              title={copyText("Xem dữ liệu tính đến thời điểm hiện tại")}
+            >{copyText("Hiện tại ")}</button>
             <button
               type="button"
               className="button-secondary btn-sm"
               onClick={setStartOfDayAsOf}
               disabled={loading}
-              title="Lấy mốc 00:00:00 UTC đầu ngày"
-            >
-              Đầu ngày UTC
-            </button>
+              title={copyText("Lấy mốc 00:00:00 UTC đầu ngày")}
+            >{copyText("Đầu ngày UTC ")}</button>
             <button
               type="button"
               className="button-primary btn-sm"
               onClick={() => loadDashboard(asOf)}
               disabled={loading}
-              title="Tải lại dữ liệu theo mốc cutoff hiện tại"
+              title={copyText("Tải lại dữ liệu theo thời điểm đã chọn")}
             >
-              <RefreshCw size={14} className={loading ? 'request-spinner' : ''} aria-hidden="true" />
-              Làm mới
-            </button>
+              <RefreshCw size={14} className={loading ? 'request-spinner' : ''} aria-hidden="true" />{copyText("Làm mới ")}</button>
           </div>
         </div>
       </section>
@@ -341,13 +333,11 @@ export function ExecutiveDashboardView({ account, client, onToast, onNavigate, i
         <div className="surface request-state request-error" role="alert">
           <WifiOff size={24} aria-hidden="true" />
           <div>
-            <strong>Đang ngoại tuyến</strong>
-            <p>Không thể xác nhận KPI mới từ máy chủ. Dữ liệu cũ không được hiển thị như một snapshot hiện tại.</p>
+            <strong>{copyText("Đang ngoại tuyến")}</strong>
+            <p>{copyText("Không thể xác nhận KPI mới từ máy chủ. Dữ liệu cũ không được hiển thị như một snapshot hiện tại.")}</p>
           </div>
           <button type="button" className="button-secondary" onClick={() => loadDashboard(asOf)} disabled={loading}>
-            <RefreshCw size={14} aria-hidden="true" />
-            Kiểm tra lại
-          </button>
+            <RefreshCw size={14} aria-hidden="true" />{copyText("Kiểm tra lại ")}</button>
         </div>
       )}
 
@@ -356,16 +346,14 @@ export function ExecutiveDashboardView({ account, client, onToast, onNavigate, i
         <div ref={errorRef} className="surface request-state request-error" role="alert" tabIndex={-1}>
           <AlertCircle size={28} aria-hidden="true" />
           <div className="error-body">
-            <strong>Không thể tải bảng điều hành KPI</strong>
-            <p>{error.message}</p>
+            <strong>{copyText("Không thể tải bảng điều hành KPI")}</strong>
+            <p>{copyText(error.message)}</p>
             {error.correlationId && (
-              <span className="helper-text">Mã đối chiếu: <code>{error.correlationId}</code></span>
+              <span className="helper-text">{copyText("Mã đối chiếu: ")}<code>{error.correlationId}</code></span>
             )}
           </div>
           <button type="button" className="button-secondary" onClick={() => loadDashboard(asOf)}>
-            <RefreshCw size={14} aria-hidden="true" />
-            Thử lại
-          </button>
+            <RefreshCw size={14} aria-hidden="true" />{copyText("Thử lại ")}</button>
         </div>
       )}
 
@@ -373,13 +361,12 @@ export function ExecutiveDashboardView({ account, client, onToast, onNavigate, i
       {loading && !error && (
         <div className="surface request-state request-loading" role="status" aria-busy="true">
           <LoaderCircle size={28} className="request-spinner" aria-hidden="true" />
-          <span>Đang tính toán các chỉ số KPI theo mốc cutoff {formatTime(asOf)}…</span>
+          <span>{copyText("Đang tải số liệu tính đến ")}{formatTime(asOf)}…</span>
         </div>
       )}
 
-      {/* 5 KPI Metric Cards (AC-25) */}
       {!loading && !error && dashboard && (
-        <section className="kpi-grid" aria-label="5 Chỉ số điều hành cốt lõi">
+        <section className="kpi-grid" aria-label={copyText("5 Chỉ số điều hành cốt lõi")}>
           {Object.entries(METRIC_CONFIG).map(([key, config]) => {
             const Icon = config.icon;
             const isDebt = key === 'ar_debt';
@@ -398,14 +385,14 @@ export function ExecutiveDashboardView({ account, client, onToast, onNavigate, i
                 className={`kpi-card surface ${config.colorClass} ${isWarning ? 'is-alert' : 'is-clear'}`}
                 onClick={() => handleOpenDrillDown(key)}
                 aria-haspopup="dialog"
-                aria-label={`${config.title}: ${displayValue}. Nhấn để xem bản ghi nguồn.`}
+                aria-label={phrase("{0}: {1}. Nhấn để xem bản ghi nguồn.", config.title, displayValue)}
               >
                 <div className="kpi-card-header">
                   <div className="kpi-icon-box">
                     <Icon size={20} aria-hidden="true" />
                   </div>
                   <span className={`kpi-status-tag ${isWarning ? 'status-rose' : 'status-emerald'}`}>
-                    {isWarning ? 'Cần chú ý' : 'Đạt chuẩn'}
+                    {isWarning ? copyText("Cần chú ý") : copyText("Đạt chuẩn")}
                   </span>
                 </div>
 
@@ -415,12 +402,10 @@ export function ExecutiveDashboardView({ account, client, onToast, onNavigate, i
                 </div>
 
                 <h2 className="kpi-title">{config.title}</h2>
-                <p className="kpi-desc">{config.description}</p>
+                <p className="kpi-desc">{copyText(config.description)}</p>
 
                 <div className="kpi-footer">
-                  <span className="kpi-link-text">
-                    Đối soát bản ghi nguồn
-                    <ArrowRight size={14} aria-hidden="true" />
+                  <span className="kpi-link-text">{copyText("Đối soát bản ghi nguồn ")}<ArrowRight size={14} aria-hidden="true" />
                   </span>
                 </div>
               </button>
@@ -434,8 +419,8 @@ export function ExecutiveDashboardView({ account, client, onToast, onNavigate, i
         <div className="audit-entry-callout">
           <History size={20} aria-hidden="true" />
           <div>
-            <strong>Truy vết sự kiện kiểm toán (Audit Explorer)</strong>
-            <p>Tra cứu nguồn gốc, dòng thời gian và actor thay đổi dữ liệu theo Correlation ID.</p>
+            <strong>{copyText("Truy vết sự kiện kiểm toán (Audit Explorer)")}</strong>
+            <p>{copyText("Tra cứu nguồn gốc, dòng thời gian và actor thay đổi dữ liệu theo Correlation ID.")}</p>
           </div>
         </div>
         <button
@@ -443,9 +428,7 @@ export function ExecutiveDashboardView({ account, client, onToast, onNavigate, i
           className="button-secondary"
           onClick={() => handleOpenAudit()}
         >
-          <Search size={14} aria-hidden="true" />
-          Mở Audit Explorer
-        </button>
+          <Search size={14} aria-hidden="true" />{copyText("Mở Audit Explorer ")}</button>
       </div>
 
       {/* Drill-down Dialog Modal */}
@@ -460,19 +443,18 @@ export function ExecutiveDashboardView({ account, client, onToast, onNavigate, i
           <div ref={drillDownDialogRef} className="surface drilldown-dialog" tabIndex={-1}>
             <div className="drilldown-header">
               <div>
-                <span className="dialog-eyebrow">ĐỐI SOÁT BẢN GHI NGUỒN (AC-25)</span>
+                <span className="dialog-eyebrow">{copyText("Đối soát bản ghi nguồn")}</span>
                 <h2 id="drilldown-title">
-                  {METRIC_CONFIG[activeMetric]?.title || 'Chi tiết bản ghi'}
+                  {METRIC_CONFIG[activeMetric]?.title || copyText("Chi tiết bản ghi")}
                 </h2>
-                <p className="dialog-cutoff-note">
-                  Dữ liệu được trích xuất chính xác theo mốc cutoff <strong>{formatTime(asOf)}</strong>.
+                <p className="dialog-cutoff-note">{copyText("Dữ liệu tính đến ")}<strong>{formatTime(asOf)}</strong>.
                 </p>
               </div>
               <button
                 type="button"
                 className="button-text dialog-close-btn"
                 onClick={handleCloseDrillDown}
-                aria-label="Đóng bảng chi tiết"
+                aria-label={copyText("Đóng bảng chi tiết")}
               >
                 <X size={20} aria-hidden="true" />
               </button>
@@ -482,7 +464,7 @@ export function ExecutiveDashboardView({ account, client, onToast, onNavigate, i
               {drillDownLoading && (
                 <div className="request-state request-loading" role="status" aria-busy="true">
                   <LoaderCircle size={24} className="request-spinner" aria-hidden="true" />
-                  <span>Đang tải các bản ghi nguồn cấu thành chỉ số…</span>
+                  <span>{copyText("Đang tải các bản ghi nguồn cấu thành chỉ số…")}</span>
                 </div>
               )}
 
@@ -490,10 +472,10 @@ export function ExecutiveDashboardView({ account, client, onToast, onNavigate, i
                 <div className="surface request-state request-error" role="alert">
                   <AlertCircle size={24} aria-hidden="true" />
                   <div>
-                    <strong>Lỗi tải bản ghi đối soát</strong>
-                    <p>{drillDownError.message}</p>
+                    <strong>{copyText("Lỗi tải bản ghi đối soát")}</strong>
+                    <p>{copyText(drillDownError.message)}</p>
                     {drillDownError.correlationId && (
-                      <span className="helper-text">Mã đối chiếu: {drillDownError.correlationId}</span>
+                      <span className="helper-text">{phrase("Mã đối chiếu: {0}", drillDownError.correlationId)}</span>
                     )}
                   </div>
                 </div>
@@ -502,11 +484,9 @@ export function ExecutiveDashboardView({ account, client, onToast, onNavigate, i
               {!drillDownLoading && !drillDownError && drillDownData && (
                 <>
                   <div className="drilldown-summary-strip">
-                    <span>Tổng số bản ghi đối soát: <strong>{drillDownData.items.length}</strong></span>
+                    <span>{copyText("Tổng số bản ghi đối soát: ")}<strong>{drillDownData.items.length}</strong></span>
                     {activeMetric === 'ar_debt' && (
-                      <span>
-                        Tổng công nợ cộng gộp:{' '}
-                        <strong>
+                      <span>{phrase("Tổng công nợ cộng gộp:{0} ", ' ')}<strong>
                           {formatCurrencyVnd(drillDownData.items.reduce((acc, cur) => acc + (cur.amount_vnd || 0), 0))}
                         </strong>
                       </span>
@@ -517,13 +497,13 @@ export function ExecutiveDashboardView({ account, client, onToast, onNavigate, i
                     <table className="data-table drilldown-table">
                       <thead>
                         <tr>
-                          <th>Mã tham chiếu</th>
-                          <th>Tiêu đề / Nội dung</th>
-                          <th>Loại tài nguyên</th>
-                          <th>Trạng thái</th>
-                          <th>Thời điểm mốc</th>
-                          {activeMetric === 'ar_debt' && <th>Số nợ (VND)</th>}
-                          <th>Hành động</th>
+                          <th>{copyText("Mã tham chiếu")}</th>
+                          <th>{copyText("Tiêu đề / Nội dung")}</th>
+                          <th>{copyText("Loại tài nguyên")}</th>
+                          <th>{copyText("Trạng thái")}</th>
+                          <th>{copyText("Thời điểm mốc")}</th>
+                          {activeMetric === 'ar_debt' && <th>{copyText("Số nợ (VND)")}</th>}
+                          <th>{copyText("Hành động")}</th>
                         </tr>
                       </thead>
                       <tbody>
@@ -540,7 +520,7 @@ export function ExecutiveDashboardView({ account, client, onToast, onNavigate, i
                             </td>
                             <td>
                               <span className="status-badge status-blue">
-                                {item.status || '—'}
+                                {codeLabel(item.status) || '—'}
                               </span>
                             </td>
                             <td>
@@ -561,12 +541,10 @@ export function ExecutiveDashboardView({ account, client, onToast, onNavigate, i
                                   resourceType: item.resource_type,
                                   resourceId: item.resource_id,
                                 })}
-                                aria-label="Xem lịch sử thay đổi của tài nguyên này"
-                                title="Xem lịch sử thay đổi của tài nguyên này"
+                                aria-label={copyText("Xem lịch sử thay đổi của tài nguyên này")}
+                                title={copyText("Xem lịch sử thay đổi của tài nguyên này")}
                               >
-                                <History size={13} aria-hidden="true" />
-                                Audit
-                              </button>
+                                <History size={13} aria-hidden="true" />{copyText("Audit ")}</button>
                             </td>
                           </tr>
                         ))}
@@ -576,8 +554,8 @@ export function ExecutiveDashboardView({ account, client, onToast, onNavigate, i
                     {drillDownData.items.length === 0 && (
                       <div className="empty-state">
                         <CheckCircle2 size={36} className="text-emerald" aria-hidden="true" />
-                        <h3>Không có bản ghi tồn đọng</h3>
-                        <p>Toàn bộ mục trong danh mục này đều đạt chuẩn tại mốc cutoff {formatTime(asOf)}.</p>
+                        <h3>{copyText("Không có bản ghi tồn đọng")}</h3>
+                        <p>{copyText("Toàn bộ mục trong danh mục này đều đạt chuẩn tại mốc cutoff ")}{formatTime(asOf)}.</p>
                       </div>
                     )}
                   </div>
@@ -586,10 +564,8 @@ export function ExecutiveDashboardView({ account, client, onToast, onNavigate, i
             </div>
 
             <div className="drilldown-footer">
-              <span className="helper-text">Nhấn Esc hoặc bấm nút Đóng để quay lại Dashboard</span>
-              <button type="button" className="button-secondary" onClick={handleCloseDrillDown}>
-                Đóng
-              </button>
+              <span className="helper-text">{copyText("Nhấn Esc hoặc bấm nút Đóng để quay lại Dashboard")}</span>
+              <button type="button" className="button-secondary" onClick={handleCloseDrillDown}>{copyText("Đóng ")}</button>
             </div>
           </div>
         </div>
@@ -607,17 +583,15 @@ export function ExecutiveDashboardView({ account, client, onToast, onNavigate, i
           <div ref={auditDialogRef} className="surface audit-dialog" tabIndex={-1}>
             <div className="audit-header">
               <div>
-                <span className="dialog-eyebrow">DÒNG THỜI GIAN & ĐỐI SOÁT GIAO DỊCH</span>
-                <h2 id="audit-title">Nhật ký kiểm toán (Audit Explorer)</h2>
-                <p className="dialog-cutoff-note">
-                  Truy vết minh bạch từng thay đổi và lệnh nghiệp vụ theo chuẩn bảo mật SEC-04.
-                </p>
+                <span className="dialog-eyebrow">{copyText("DÒNG THỜI GIAN & ĐỐI SOÁT GIAO DỊCH")}</span>
+                <h2 id="audit-title">{copyText("Nhật ký kiểm toán (Audit Explorer)")}</h2>
+                <p className="dialog-cutoff-note">{copyText("Truy vết minh bạch từng thay đổi và lệnh nghiệp vụ theo chuẩn bảo mật SEC-04. ")}</p>
               </div>
               <button
                 type="button"
                 className="button-text dialog-close-btn"
                 onClick={handleCloseAudit}
-                aria-label="Đóng cửa sổ kiểm toán"
+                aria-label={copyText("Đóng cửa sổ kiểm toán")}
               >
                 <X size={20} aria-hidden="true" />
               </button>
@@ -626,11 +600,11 @@ export function ExecutiveDashboardView({ account, client, onToast, onNavigate, i
             <div className="audit-filter-bar">
               <div className="search-input-wrap">
                 <Search size={16} aria-hidden="true" />
-                <label className="sr-only" htmlFor={auditSearchId}>Lọc Audit Explorer theo Correlation ID</label>
+                <label className="sr-only" htmlFor={auditSearchId}>{copyText("Lọc Audit Explorer theo Correlation ID")}</label>
                 <input
                   id={auditSearchId}
                   type="text"
-                  placeholder="Lọc theo Correlation ID (UUID)…"
+                  placeholder={copyText("Lọc theo Correlation ID (UUID)…")}
                   value={auditCorrelationId}
                   onChange={e => setAuditCorrelationId(e.target.value)}
                   className="input-search"
@@ -641,14 +615,11 @@ export function ExecutiveDashboardView({ account, client, onToast, onNavigate, i
                 className="button-primary btn-sm"
                 onClick={() => handleOpenAudit({ correlationId: auditCorrelationId.trim() })}
                 disabled={auditLoading}
-              >
-                Tìm kiếm
-              </button>
+              >{copyText("Tìm kiếm ")}</button>
             </div>
 
             {auditResource && (
-              <p className="helper-text">
-                Đang truy vết tài nguyên: <code>{auditResource.resourceType}</code> · <code>{auditResource.resourceId}</code>
+              <p className="helper-text">{copyText("Đang truy vết tài nguyên: ")}<code>{auditResource.resourceType}</code> · <code>{auditResource.resourceId}</code>
               </p>
             )}
 
@@ -656,7 +627,7 @@ export function ExecutiveDashboardView({ account, client, onToast, onNavigate, i
               {auditLoading && (
                 <div className="request-state request-loading" role="status" aria-busy="true">
                   <LoaderCircle size={24} className="request-spinner" aria-hidden="true" />
-                  <span>Đang tải chuỗi sự kiện kiểm toán…</span>
+                  <span>{copyText("Đang tải chuỗi sự kiện kiểm toán…")}</span>
                 </div>
               )}
 
@@ -664,10 +635,10 @@ export function ExecutiveDashboardView({ account, client, onToast, onNavigate, i
                 <div className="surface request-state request-error" role="alert">
                   <AlertCircle size={24} aria-hidden="true" />
                   <div>
-                    <strong>Không thể tải sự kiện audit</strong>
-                    <p>{auditError.message}</p>
+                    <strong>{copyText("Không thể tải sự kiện audit")}</strong>
+                    <p>{copyText(auditError.message)}</p>
                     {auditError.correlationId && (
-                      <span className="helper-text">Mã đối chiếu: {auditError.correlationId}</span>
+                      <span className="helper-text">{phrase("Mã đối chiếu: {0}", auditError.correlationId)}</span>
                     )}
                   </div>
                 </div>
@@ -684,22 +655,22 @@ export function ExecutiveDashboardView({ account, client, onToast, onNavigate, i
                       <div className="timeline-card-content surface">
                         <div className="timeline-card-head">
                           <div className="timeline-action-group">
-                            <strong className="timeline-event-type">{event.event_type}</strong>
-                            <span className="timeline-action-tag">{event.action}</span>
+                            <strong className="timeline-event-type">{codeLabel(event.event_type)}</strong>
+                            <span className="timeline-action-tag">{codeLabel(event.action)}</span>
                           </div>
                           <span className="timeline-time">{formatTime(event.created_at)}</span>
                         </div>
 
                         <div className="timeline-meta-row">
-                          <span>Tài nguyên: <code>{event.resource_type}</code></span>
-                          <span>ID: <code>{event.resource_id?.slice?.(0, 8)}…</code></span>
+                          <span>{copyText("Tài nguyên: ")}<code>{event.resource_type}</code></span>
+                          <span>{copyText("ID: ")}<code>{event.resource_id?.slice?.(0, 8)}…</code></span>
                           {event.actor_account_id && (
-                            <span>Actor: <code>{event.actor_account_id?.slice?.(0, 8)}…</code></span>
+                            <span>{copyText("Actor: ")}<code>{event.actor_account_id?.slice?.(0, 8)}…</code></span>
                           )}
                         </div>
 
                         <div className="timeline-corr-row">
-                          <span className="corr-label">Correlation ID:</span>
+                          <span className="corr-label">{copyText("Correlation ID:")}</span>
                           <code>{event.correlation_id}</code>
                           <button
                             type="button"
@@ -708,7 +679,7 @@ export function ExecutiveDashboardView({ account, client, onToast, onNavigate, i
                               navigator.clipboard?.writeText?.(event.correlation_id);
                               onToast?.('Đã sao chép Correlation ID.');
                             }}
-                            title="Sao chép Correlation ID"
+                            title={copyText("Sao chép Correlation ID")}
                           >
                             <Copy size={12} aria-hidden="true" />
                           </button>
@@ -716,7 +687,7 @@ export function ExecutiveDashboardView({ account, client, onToast, onNavigate, i
 
                         {event.reason && (
                           <div className="timeline-reason">
-                            <span>Lý do: {event.reason}</span>
+                            <span>{phrase("Lý do: {0}", event.reason)}</span>
                           </div>
                         )}
                       </div>
@@ -726,8 +697,8 @@ export function ExecutiveDashboardView({ account, client, onToast, onNavigate, i
                   {auditEvents.length === 0 && (
                     <div className="empty-state">
                       <History size={36} aria-hidden="true" />
-                      <h3>Không tìm thấy sự kiện kiểm toán</h3>
-                      <p>Chưa có sự kiện nào phù hợp với bộ lọc Correlation ID hiện tại.</p>
+                      <h3>{copyText("Không tìm thấy sự kiện kiểm toán")}</h3>
+                      <p>{copyText("Chưa có sự kiện nào phù hợp với bộ lọc Correlation ID hiện tại.")}</p>
                     </div>
                   )}
                 </div>
@@ -735,10 +706,8 @@ export function ExecutiveDashboardView({ account, client, onToast, onNavigate, i
             </div>
 
             <div className="audit-footer">
-              <span className="helper-text">Nhấn Esc hoặc bấm nút Đóng để quay lại</span>
-              <button type="button" className="button-secondary" onClick={handleCloseAudit}>
-                Đóng
-              </button>
+              <span className="helper-text">{copyText("Nhấn Esc hoặc bấm nút Đóng để quay lại")}</span>
+              <button type="button" className="button-secondary" onClick={handleCloseAudit}>{copyText("Đóng ")}</button>
             </div>
           </div>
         </div>

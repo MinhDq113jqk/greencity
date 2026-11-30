@@ -21,11 +21,15 @@ from app.models.billing import (
     PaymentAllocation,
     UnmatchedPayment,
 )
+from app.models.building import Building
+from app.models.financial_control import BillingReview
+from app.models.unit import Unit
 from app.schemas.r4 import (
     AccountingPeriodCreate,
     AccountingPeriodListResponse,
     AccountingPeriodTransition,
     AccountingPeriodView,
+    BillingAccountListItem,
     BillingAccountListResponse,
     BillingAccountView,
     BillingInvoiceListResponse,
@@ -218,12 +222,16 @@ def list_billing_accounts(
     current_user: UserContext = Depends(get_current_user_context),
 ):
     with request.app.state.database.get_session() as session:
-        accounts = session.scalars(select(BillingAccount).where(
+        accounts = session.execute(select(BillingAccount, Unit.unit_number, Building.name)
+            .select_from(BillingAccount).join(Unit, Unit.id == BillingAccount.unit_id)
+            .join(Building, Building.id == BillingAccount.building_id).where(
             *current_user.scope_conditions(BillingAccount),
             *_building_visibility_conditions(current_user, BillingAccount),
         ).order_by(BillingAccount.account_number, BillingAccount.id)).all()
         return BillingAccountListResponse(
-            items=[BillingAccountView.model_validate(account) for account in accounts],
+            items=[BillingAccountListItem(**BillingAccountView.model_validate(account).model_dump(),
+                                         unit_number=unit_number, building_name=building_name)
+                   for account, unit_number, building_name in accounts],
         )
 
 
@@ -669,7 +677,7 @@ def transition_accounting_period(
             raise AppError("ERR-STATE-TRANSITION", "Chuyển trạng thái kỳ không hợp lệ.", 409)
         before = period.status
         if body.status == 'CLOSED':
-            from app.models.financial_control import BillingReview, FinanceCommand
+            from app.models.financial_control import FinanceCommand
             pending = session.scalar(select(BillingReview.id).where(BillingReview.period_id == period.id,
                 BillingReview.status.in_(('DRAFT','SUBMITTED','WAITING_INFO','APPROVED'))).limit(1))
             decisions = session.scalar(select(FinanceCommand.id).where(FinanceCommand.period_id == period.id,
@@ -724,6 +732,13 @@ def _prepare_review(session, run, period, policy_version, actor):
     run.version += 1
 
 
+def _run_action_view(session, run):
+    result = BillingRunView.model_validate(run)
+    if run.status == 'REVIEW':
+        result.billing_review_id = session.scalar(select(BillingReview.id).where(BillingReview.billing_run_id == run.id))
+    return result
+
+
 @router.get("/billing/runs", response_model=BillingRunListResponse)
 def list_billing_runs(
     request: Request,
@@ -749,7 +764,7 @@ def start_billing_run(
         replay = idempotency_replay(session, current_user, operation="billing-run.start",
                                     key=idempotency_key, payload=payload)
         if replay is not None:
-            return BillingRunView.model_validate(_scoped_record(session, current_user, BillingRun, replay.resource_id))
+            return _run_action_view(session, _scoped_record(session, current_user, BillingRun, replay.resource_id))
         period, policy_version = _run_context(session, current_user, body)
         existing = session.scalar(select(BillingRun.id).where(
             BillingRun.building_id == period.building_id,
@@ -783,7 +798,7 @@ def start_billing_run(
                              payload=payload, resource_type="BillingRun", resource_id=run.id,
                              response_status=201)
         session.commit()
-        return BillingRunView.model_validate(run)
+        return _run_action_view(session, run)
 
 
 @router.post("/billing/runs/{billing_run_id}/retry", response_model=BillingRunView)
@@ -798,7 +813,7 @@ def retry_billing_run(
         replay = idempotency_replay(session, current_user, operation="billing-run.retry",
                                     key=idempotency_key, payload=payload)
         if replay is not None:
-            return BillingRunView.model_validate(_scoped_record(session, current_user, BillingRun, replay.resource_id))
+            return _run_action_view(session, _scoped_record(session, current_user, BillingRun, replay.resource_id))
         run = _scoped_record(session, current_user, BillingRun, billing_run_id, lock=True)
         if run.status != "FAILED":
             raise AppError("ERR-STATE-TRANSITION", "Chỉ Billing Run FAILED mới được retry.", 409)
@@ -813,19 +828,26 @@ def retry_billing_run(
                              payload=payload, resource_type="BillingRun", resource_id=run.id,
                              response_status=200)
         session.commit()
-        return BillingRunView.model_validate(run)
+        return _run_action_view(session, run)
 
 
 @router.get("/billing/invoices", response_model=BillingInvoiceListResponse)
 def list_billing_invoices(
     request: Request,
     current_user: UserContext = Depends(get_current_user_context),
+    billing_account_id: UUID | None = None,
+    outstanding_only: bool = False,
 ):
     with request.app.state.database.get_session() as session:
-        invoices = session.scalars(select(BillingInvoice).where(
+        query = select(BillingInvoice).where(
             *current_user.scope_conditions(BillingInvoice),
             *_building_visibility_conditions(current_user, BillingInvoice),
-        ).order_by(BillingInvoice.issued_on.desc(), BillingInvoice.invoice_number)).all()
+        )
+        if billing_account_id is not None:
+            query = query.where(BillingInvoice.billing_account_id == billing_account_id)
+        if outstanding_only:
+            query = query.where(BillingInvoice.status.in_(('ISSUED', 'PARTIALLY_PAID')), BillingInvoice.outstanding_vnd > 0)
+        invoices = session.scalars(query.order_by(BillingInvoice.issued_on.desc(), BillingInvoice.invoice_number)).all()
         return BillingInvoiceListResponse(items=[_invoice_view(session, invoice) for invoice in invoices])
 
 

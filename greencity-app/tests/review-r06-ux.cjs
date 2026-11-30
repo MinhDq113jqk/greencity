@@ -565,8 +565,8 @@ const check = (task, name, pass = true) => {
     // FE-43: Báo cáo & xuất (SadReportsPanel)
     // ==========================================
     await page.getByRole('navigation', { name: 'Điều hướng chính' }).getByRole('button', { name: 'Dịch vụ cư dân', exact: true }).click();
+    await page.getByRole('navigation', { name: 'Phân hệ dịch vụ cư dân' }).getByRole('button', { name: 'Báo cáo và xuất', exact: true }).click();
     await page.getByLabel('Tòa nhà').selectOption(ids.building);
-    await page.getByRole('navigation', { name: 'Phân hệ dịch vụ cư dân' }).getByRole('button', { name: 'Báo cáo & xuất', exact: true }).click();
     await page.getByRole('heading', { name: 'KPI, chi tiết & chứng từ' }).waitFor();
 
     const reportDomainSelect = page.getByLabel('Miền báo cáo');
@@ -688,8 +688,10 @@ const check = (task, name, pass = true) => {
     // ==========================================
     // FE-45: Thanh toán VNPay và đối soát (Manager View)
     // ==========================================
-    await page.getByRole('navigation', { name: 'Phân hệ dịch vụ cư dân' }).getByRole('button', { name: 'Phí & VNPay', exact: true }).click();
-    await page.getByRole('heading', { name: 'Phí & đối soát VNPay' }).waitFor();
+    await page.getByRole('navigation', { name: 'Điều hướng chính' }).getByRole('button', { name: 'Tài chính và công nợ', exact: true }).click();
+    await page.getByRole('navigation', { name: 'Phân hệ tài chính và công nợ' }).getByRole('button', { name: 'Nguồn phí và thanh toán', exact: true }).click();
+    await page.getByLabel('Căn hộ', { exact: true }).selectOption(ids.unit);
+    await page.getByRole('heading', { name: 'Phí và đối soát VNPay' }).waitFor();
 
     check('FE-45.01', 'Phí & VNPay tải danh sách hóa đơn và lịch sử lệnh thanh toán',
       await page.getByText('VNP-REF-889900').isVisible());
@@ -733,14 +735,15 @@ const check = (task, name, pass = true) => {
     check('FE-45.02', 'Cư dân thấy hóa đơn còn nợ và nút tạo lệnh VNPay',
       await page.getByText('2.500.000 ₫').first().isVisible());
 
-    const createIntentBtn = page.getByRole('button', { name: 'Tạo lệnh thanh toán VNPay', exact: true });
-    if (await createIntentBtn.isVisible()) {
-      await createIntentBtn.click();
-      await page.waitForLoadState('networkidle');
-      check('FE-45.03', 'Tạo lệnh VNPay hiển thị liên kết tiếp tục thanh toán an toàn',
-        await page.getByText('Tiếp tục thanh toán tại VNPay').isVisible());
-    }
+    const createIntentBtn = page.getByRole('button', { name: 'Thanh toán qua VNPay', exact: true });
     await shot('resident-payment-portal.png');
+    if (await createIntentBtn.isVisible()) {
+      const sandboxPaymentUrl = 'https://sandbox.vnpayment.vn/pay-intent-01';
+      await page.route(sandboxPaymentUrl, route => route.fulfill({ status: 204 }));
+      const redirect = page.waitForRequest(sandboxPaymentUrl);
+      await createIntentBtn.click();
+      check('FE-45.03', 'Thanh toán VNPay chuyển trực tiếp sang địa chỉ của cổng thanh toán', (await redirect).isNavigationRequest());
+    }
 
     // ==========================================
     // FE-44: Responsive Viewports & Accessibility

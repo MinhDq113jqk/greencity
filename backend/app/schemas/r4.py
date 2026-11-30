@@ -53,8 +53,13 @@ class BillingAccountView(ApiModel):
     version: int
 
 
+class BillingAccountListItem(BillingAccountView):
+    unit_number: str
+    building_name: str
+
+
 class BillingAccountListResponse(BaseModel):
-    items: list[BillingAccountView]
+    items: list[BillingAccountListItem]
 
 
 class BillingPaymentView(ApiModel):
@@ -228,6 +233,7 @@ class BillingRunCreate(InputModel):
 
 class BillingRunView(ApiModel):
     id: UUID
+    billing_review_id: UUID | None = None
     accounting_period_id: UUID
     fee_policy_version_id: UUID
     building_id: UUID

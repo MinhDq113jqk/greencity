@@ -86,6 +86,7 @@ PORTAL_METHODS = {
     '/api/v1/portal/assistant/options': {'get'},
     '/api/v1/portal/assistant/conversations': {'get'},
     '/api/v1/portal/assistant/support': {'post'},
+    '/api/v1/portal/assistant/knowledge': {'post'},
     '/api/v1/portal/assistant/sources/{source}/{identifier}': {'get'},
     '/api/v1/portal/control/job-runs/{identifier}/actions': {'post'},
     '/api/v1/portal/completion-options': {'get'},
@@ -122,6 +123,10 @@ PORTAL_METHODS = {
     '/api/v1/portal/operations/treasury/{identifier}/comparison': {'get'},
     '/api/v1/portal/operations/my-work': {'get'},
     '/api/v1/portal/operations/my-work/{identifier}/acknowledge': {'post'},
+    '/api/v1/portal/operations/my-schedule': {'get'},
+    '/api/v1/portal/operations/my-schedule/entries': {'post'},
+    '/api/v1/portal/operations/my-schedule/entries/{identifier}/edit': {'post'},
+    '/api/v1/portal/operations/my-schedule/entries/{identifier}/cancel': {'post'},
     '/api/v1/portal/operations/records/{identifier}/contract-progress': {'get'},
     '/api/v1/portal/operations/assets/{identifier}/summary': {'get'},
     '/api/v1/portal/control/access-cards': {'get', 'post'},
@@ -183,14 +188,24 @@ PORTAL_METHODS = {
     '/api/v1/portal/operations/treasury/{identifier}/actions': {'post'},
     '/api/v1/portal/operations/treasury/{identifier}/reconciliation': {'get'},
     '/api/v1/portal/property/persons': {'post', 'get'},
+    '/api/v1/portal/property/persons/search': {'post'},
     '/api/v1/portal/property/duplicates': {'get'},
     '/api/v1/portal/property/units/{unit_id}/history': {'get'},
     '/api/v1/portal/property/leases': {'get'},
     '/api/v1/portal/property/nodes': {'post', 'get'},
+    '/api/v1/portal/property/nodes/search': {'get'},
     '/api/v1/portal/property/nodes/{identifier}/actions': {'post'},
     '/api/v1/portal/property/units': {'post'},
     '/api/v1/portal/finance/reviews': {'get'},
     '/api/v1/portal/finance/commands': {'post', 'get'},
+    '/api/v1/portal/finance/receipt-tracking': {'get'},
+    '/api/v1/portal/finance/counter-lookup': {'get'},
+    '/api/v1/portal/finance/records-lookup': {'get'},
+    '/api/v1/portal/finance/debt-reductions/source/{identifier}': {'get'},
+    '/api/v1/portal/finance/debt-reductions/{identifier}': {'get'},
+    '/api/v1/portal/finance/receipt-refunds/source/{identifier}': {'get'},
+    '/api/v1/portal/finance/receipt-refunds/{identifier}': {'get'},
+    '/api/v1/portal/finance/receipt-refunds/{identifier}/preview': {'post'},
     '/api/v1/portal/finance/{resource}/{identifier}/history': {'get'},
     '/api/v1/portal/finance/reviews/{identifier}/actions': {'post'},
     '/api/v1/portal/finance/options': {'get'},
@@ -234,10 +249,17 @@ PORTAL_METHODS = {
     '/api/v1/portal/fee-sources/{identifier}/preview': {'get'},
     '/api/v1/portal/fee-sources/{identifier}/post': {'post'},
     '/api/v1/portal/invoices': {'get'},
+    '/api/v1/portal/invoices/{invoice_id}/download': {'get'},
+    '/api/v1/portal/payment-demo/{invoice_id}': {'get'},
     '/api/v1/portal/payment-intents': {'get', 'post'},
+    '/api/v1/portal/payment-intents/{identifier}': {'get'},
+    '/api/v1/portal/payable-invoices': {'get'},
+    '/api/v1/portal/payment-reminders': {'get'},
     '/api/v1/portal/payment-intents/{identifier}/query': {'post'},
     '/api/v1/portal/payment-intents/{identifier}/reconcile': {'post'},
     '/api/v1/portal/payments/vnpay/ipn': {'get'},
+    '/api/v1/portal/payments/vietqr/api/token_generate': {'post'},
+    '/api/v1/portal/payments/vietqr/bank/api/transaction-sync': {'post'},
     '/api/v1/portal/payments/vnpay/return': {'get'},
     '/api/v1/portal/adjustments': {'get', 'post'},
     '/api/v1/portal/adjustments/{identifier}/actions': {'post'},
@@ -250,6 +272,26 @@ PORTAL_METHODS = {
     '/api/v1/portal/content/{identifier}/actions': {'post'},
     '/api/v1/portal/recovery-requests': {'get'},
     '/api/v1/portal/recovery-requests/{identifier}/verify': {'post'},
+    '/api/v1/portal/resident-registrations': {'post'},
+    '/api/v1/portal/resident-registrations/link': {'post'},
+    '/api/v1/portal/resident-registrations/apartment-links/resolve': {'post'},
+    '/api/v1/portal/resident-registrations/owner/apartment-links': {'post'},
+    '/api/v1/portal/resident-registrations/{identifier}/status': {'post'},
+    '/api/v1/portal/resident-registrations/{identifier}/supplement': {'post'},
+    '/api/v1/portal/resident-registrations/{identifier}/activate': {'post'},
+    '/api/v1/portal/resident-registrations/owner': {'get'},
+    '/api/v1/portal/resident-registrations/owner/{identifier}/confirm': {'post'},
+    '/api/v1/portal/resident-registrations/review': {'get'},
+    '/api/v1/portal/resident-registrations/review/{identifier}/decision': {'post'},
+    '/api/v1/portal/resident-registrations/review/{identifier}/activation': {'post'},
+    '/api/v1/portal/staff-provisioning/options': {'get'},
+    '/api/v1/portal/staff-provisioning/heads': {'get'},
+    '/api/v1/portal/staff-provisioning/heads/{identifier}': {'post'},
+    '/api/v1/portal/staff-provisioning/invitations': {'get'},
+    '/api/v1/portal/staff-provisioning/invitations/{identifier}/onboarding': {'get', 'post'},
+    '/api/v1/portal/staff-provisioning/invitations/{identifier}/onboarding/shift': {'post'},
+    '/api/v1/portal/staff-provisioning/invitations/{identifier}/counter': {'post'},
+    '/api/v1/portal/staff-provisioning/invitations/{identifier}/revoke': {'post'},
 }
 
 
@@ -272,6 +314,7 @@ def test_production_app_has_no_test_probes():
         "/api/v1/auth/logout-all",
         "/api/v1/auth/change-password",
         "/api/v1/assistant/chat",
+        "/api/v1/assistant/service-requests/{request_id}/triage-suggestion",
         "/api/v1/billing/accounts",
         "/api/v1/billing/accounts/{billing_account_id}",
         "/api/v1/billing/fee-policies",
@@ -343,6 +386,7 @@ def test_production_app_has_no_test_probes():
          "/api/v1/resident/service-requests",
          "/api/v1/resident/service-request-options",
          "/api/v1/resident/service-requests/{request_id}",
+         "/api/v1/resident/service-requests/{request_id}/recheck",
          "/api/v1/resident/service-requests/{request_id}/evidence",
          "/api/v1/resident/service-requests/{request_id}/evidence/{attachment_id}/content",
          "/api/v1/resident/service-requests/{request_id}/evidence/{attachment_id}/signed-link",
@@ -357,6 +401,7 @@ def test_production_app_has_no_test_probes():
         "/api/v1/service-requests/sla/run",
         "/api/v1/service-requests/{request_id}",
         "/api/v1/service-requests/{request_id}/close",
+        "/api/v1/service-requests/{request_id}/recheck-photo/{attachment_id}",
         "/api/v1/service-requests/{request_id}/triage",
         "/api/v1/service-requests/{request_id}/work-orders",
         "/api/v1/service-requests/{request_id}/assignees",
@@ -374,9 +419,12 @@ def test_production_app_has_no_test_probes():
         "/api/v1/security/shifts/{shift_id}",
         "/api/v1/security/shifts/{shift_id}/handoffs",
         "/api/v1/security/shifts/{shift_id}/start",
+        "/api/v1/staff/overview",
+        "/api/v1/staff/overview/queues/{key}",
         "/api/v1/security/shifts/{shift_id}/visitors",
         "/api/v1/units/import",
         "/api/v1/units/export",
+        "/api/v1/units/search",
         "/api/v1/units/{unit_id}/360",
         "/api/v1/work-orders/{work_order_id}",
         "/api/v1/work-orders/{work_order_id}/accept",
@@ -386,8 +434,11 @@ def test_production_app_has_no_test_probes():
         "/api/v1/work-orders/{work_order_id}/close",
         "/api/v1/work-orders/{work_order_id}/cost-lines",
         "/api/v1/work-orders/{work_order_id}/evidence",
+        "/api/v1/work-orders/{work_order_id}/resident-recheck-photo",
         "/api/v1/work-orders/{work_order_id}/assignees",
         "/api/v1/work-orders/{work_order_id}/reopen",
+        "/api/v1/work-orders/{work_order_id}/request-rework",
+        "/api/v1/work-orders/{work_order_id}/offers/{assignment_id}",
         "/api/v1/work-orders/{work_order_id}/start",
         "/api/v1/work-orders/{work_order_id}/submit",
     }
@@ -395,6 +446,7 @@ def test_production_app_has_no_test_probes():
     assert set(paths) == expected | set(PORTAL_METHODS)
     for path, methods in PORTAL_METHODS.items():
         assert set(paths[path]) == methods
+    assert set(paths["/api/v1/assistant/service-requests/{request_id}/triage-suggestion"]) == {"post"}
     assert set(paths['/api/v1/billing/fee-policies/{fee_policy_id}/versions/{version_id}/edit']) == {'post'}
 
 
@@ -406,6 +458,7 @@ def test_r6_resident_openapi_surface_has_only_intended_methods(contract_client):
         "/api/v1/resident/service-requests": {"get", "post"},
         "/api/v1/resident/service-request-options": {"get"},
         "/api/v1/resident/service-requests/{request_id}": {"get", "patch"},
+        "/api/v1/resident/service-requests/{request_id}/recheck": {"post"},
         "/api/v1/resident/service-requests/{request_id}/timeline": {"get"},
         "/api/v1/resident/service-requests/{request_id}/evidence": {"get", "post"},
         "/api/v1/resident/service-requests/{request_id}/evidence/{attachment_id}/content": {"get"},
@@ -422,11 +475,11 @@ def test_r6_resident_openapi_surface_has_only_intended_methods(contract_client):
 
 def test_readiness_requires_exact_schema_head(contract_client):
     http, database = contract_client
-    database.current_revision.return_value = "0026"
+    database.current_revision.return_value = "0033"
     response = http.get("/api/v1/readiness")
     assert response.status_code == 200
     assert response.json() == {
-        "status": "ready", "database": "connected", "schema_revision": "0026",
+        "status": "ready", "database": "connected", "schema_revision": "0033",
     }
     database.current_revision.return_value = "0019"
     response = http.get("/api/v1/readiness")

@@ -1,5 +1,7 @@
 from app.services.sad_completion import capture_sla, sla_deadline
 import hashlib
+from base64 import b64decode
+from binascii import Error as InvalidBase64
 from datetime import timedelta
 from pathlib import Path
 from uuid import UUID, uuid4
@@ -8,18 +10,22 @@ from fastapi import APIRouter, Depends, Header, Query, Request
 from fastapi.responses import FileResponse
 from sqlalchemy import func, or_, select
 from sqlalchemy.orm import Session
+from pydantic import ValidationError
 
 from app.core.exceptions import AppError
 from app.core.policy import UserContext, get_current_user_context, scope_not_found
 from app.core.security import create_token, decode_token
 from app.models.building import Building
 from app.models.platform import Attachment, AuditEvent
-from app.models.service import ServiceCategory, ServiceRequest
+from app.models.resident_portal import PortalRequestMessage
+from app.models.service import ServiceCategory, ServiceRequest, WorkOrder
 from app.models.site import Site
 from app.models.unit import Unit
 from app.schemas.resident_service_requests import (
     ResidentAttachmentListResponse,
     ResidentAttachmentView,
+    ResidentRequestResult,
+    ResidentRecheckInput,
     ResidentRequestTimelineEvent,
     ResidentRequestTimelineResponse,
     ResidentServiceRequestCreate,
@@ -47,6 +53,12 @@ from app.services.r2 import (
     validate_image_evidence,
 )
 from app.services.private_storage import verified_private_path, write_private_bytes
+from app.services.resident_portal import command
+from app.services.resident_request_followup import (
+    RECHECK_EVENT, previous_request_results, published_request_result, published_result_photo,
+    resident_recheck_view, resident_request_ownership,
+)
+from app.services.sad_work import work_order_assignment_pending
 
 
 router = APIRouter(tags=["R6 resident service requests"])
@@ -61,14 +73,6 @@ def _assert_resident_scope(context: UserContext) -> UUID:
     return active_site_id
 
 
-def _resident_request_ownership(context):
-    from sqlalchemy import and_
-    return or_(ServiceRequest.owner_account_id == context.account_id,
-        ServiceRequest.created_by_id == context.account_id, *(
-            and_(ServiceRequest.unit_id == unit_id, ServiceRequest.owner_account_id == grantor)
-            for unit_id, grantor, permissions in context.resident_delegation_grantors if "requests" in permissions))
-
-
 def _resident_request(
     session: Session, context: UserContext, request_id: UUID, *, lock: bool = False,
 ) -> ServiceRequest:
@@ -77,7 +81,7 @@ def _resident_request(
         ServiceRequest.id == request_id,
         *context.scope_conditions(ServiceRequest),
         ServiceRequest.unit_id.in_(context.resident_units_for("requests")),
-        _resident_request_ownership(context),
+        resident_request_ownership(context),
     )
     if lock:
         statement = statement.with_for_update()
@@ -204,6 +208,8 @@ def _resident_attachment(
         *context.scope_conditions(Attachment),
     ))
     if attachment is None:
+        attachment = published_result_photo(session, context, service_request, attachment_id)
+    if attachment is None:
         raise scope_not_found()
     if attachment.is_quarantined:
         raise AppError("ERR-FILE-QUARANTINED", "Tệp không an toàn và đã bị chặn.", 423)
@@ -245,7 +251,7 @@ def list_resident_service_requests(
     conditions = (
         *current_user.scope_conditions(ServiceRequest),
         ServiceRequest.unit_id.in_(current_user.resident_units_for("requests")),
-        _resident_request_ownership(current_user),
+        resident_request_ownership(current_user),
     )
     if unit_id is not None:
         if unit_id not in current_user.resident_units_for("requests"):
@@ -328,7 +334,107 @@ def get_resident_service_request(
     current_user: UserContext = Depends(get_current_user_context),
 ):
     with request.app.state.database.get_session() as session:
-        return _view(_resident_request(session, current_user, request_id))
+        record = _resident_request(session, current_user, request_id)
+        result = _view(record)
+        result.resident_recheck = resident_recheck_view(session, current_user, record)
+        published = published_request_result(session, current_user, record)
+        if published is not None:
+            result.resident_result = ResidentRequestResult(**published)
+        result.previous_results = previous_request_results(session, current_user, record)
+        if record.status != "IN_PROGRESS":
+            return result
+        recheck_order = result.resident_recheck.work_order_id if result.resident_recheck else None
+        relevant_orders = (WorkOrder.id == recheck_order if recheck_order
+                           else WorkOrder.status.not_in(("COMPLETED", "CLOSED", "CANCELLED")))
+        orders = session.execute(select(WorkOrder.status, work_order_assignment_pending()).where(
+            WorkOrder.service_request_id == record.id, WorkOrder.building_id == record.building_id,
+            *current_user.scope_conditions(WorkOrder), relevant_orders,
+        )).all()
+        statuses = {status for status, _ in orders}
+        if not statuses:
+            return result
+        if statuses == {"WAITING_ACCEPTANCE"}:
+            result.technical_stage = "WAITING_ACCEPTANCE"
+        elif statuses == {"DRAFT"}:
+            result.technical_stage = "WAITING_ACK" if all(pending for _, pending in orders) else "PREPARING"
+        elif statuses == {"ASSIGNED"}:
+            result.technical_stage = "ASSIGNED"
+        elif statuses == {"ON_HOLD"}:
+            result.technical_stage = "ON_HOLD"
+        elif statuses == {"CANCELLED"}:
+            result.technical_stage = "RECHECK_CANCELLED"
+        elif statuses <= {"COMPLETED", "CLOSED"}:
+            result.technical_stage = "RECHECK_COMPLETE"
+        else:
+            result.technical_stage = "PROCESSING"
+        return result
+
+
+@router.post('/resident/service-requests/{request_id}/recheck', status_code=201)
+async def request_resident_recheck(request: Request, request_id: UUID,
+                                   current_user: UserContext = Depends(get_current_user_context),
+                                   key: str = Header(..., alias='Idempotency-Key')):
+    with request.app.state.database.get_session() as session:
+        _resident_request(session, current_user, request_id)
+    buffer = bytearray()
+    limit = 4 * ((MAX_EVIDENCE_BYTES + 2) // 3) + 16000
+    async for chunk in request.stream():
+        if len(buffer) + len(chunk) > limit:
+            raise AppError('ERR-FILE-REJECTED', 'Ảnh vượt giới hạn kích thước.', 422)
+        buffer.extend(chunk)
+    try:
+        body = ResidentRecheckInput.model_validate_json(buffer)
+    except ValidationError:
+        raise AppError('ERR-RECHECK-INPUT', 'Vui lòng nhập nội dung sự cố còn lại.', 422) from None
+    content = None
+    mime = None
+    if body.photo:
+        try:
+            content = b64decode(body.photo.content, validate=True)
+            mime = validate_image_evidence(content, body.photo.mime_type)
+        except (InvalidBase64, ValueError, ImageEvidenceError):
+            raise AppError('ERR-FILE-REJECTED', 'Chọn ảnh PNG hoặc JPEG hợp lệ trong giới hạn kích thước.', 422) from None
+    digest = hashlib.sha256(content).hexdigest() if content is not None else None
+    target = None
+
+    def execute(session):
+        nonlocal target
+        row = _resident_request(session, current_user, request_id, lock=True)
+        require_version(row.version, body.expected_version)
+        current = resident_recheck_view(session, current_user, row)
+        if (row.status not in ('RESOLVED', 'CLOSED') or (current and current.state == 'PENDING')
+            or (row.status == 'RESOLVED' and current and current.state != 'CLOSED')):
+            raise AppError('ERR-STATE-TRANSITION', 'Phản ánh đang được xử lý hoặc đã có phản hồi chờ xem lại.', 409)
+        photo = None
+        if content is not None:
+            extension = '.png' if mime == 'image/png' else '.jpg'
+            storage_key = f'resident/{row.tenant_id}/{row.site_id}/{uuid4().hex}{extension}'
+            target = write_private_bytes(request.app.state.settings.private_storage_path, storage_key, content)
+            photo = Attachment(tenant_id=row.tenant_id, site_id=row.site_id, building_id=row.building_id,
+                service_request_id=row.id, uploaded_by_id=current_user.account_id, original_name=f'anh-phan-hoi{extension}',
+                storage_key=storage_key, mime_type=mime, size_bytes=len(content), sha256=digest)
+            session.add(photo)
+        message = PortalRequestMessage(tenant_id=row.tenant_id, site_id=row.site_id, building_id=row.building_id,
+            unit_id=row.unit_id, account_id=row.owner_account_id, service_request_id=row.id,
+            actor_id=current_user.account_id, action='REQUEST_RECHECK', message=body.reason)
+        row.version += 1
+        row.updated_by_id = current_user.account_id
+        session.add(message)
+        session.flush()
+        audit(session, current_user, request, event_type=RECHECK_EVENT, action='request_recheck',
+              resource_type='ServiceRequest', resource_id=row.id, building_id=row.building_id,
+              after={'status': row.status, 'version': row.version, 'state': 'PENDING',
+                     'message_id': str(message.id), 'photo_id': str(photo.id) if photo else None})
+        return message, 'requests'
+
+    try:
+        return command(request, current_user, key, 'resident-request.recheck',
+            {'request_id': str(request_id), 'expected_version': body.expected_version, 'reason': body.reason,
+             'photo_sha256': digest}, execute)
+    except Exception:
+        if target is not None:
+            target.unlink(missing_ok=True)
+        raise
 
 
 @router.patch("/resident/service-requests/{request_id}", response_model=ResidentServiceRequestView)

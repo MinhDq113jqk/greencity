@@ -20,6 +20,7 @@ function hookHost() {
     useState(initial) { const i = index++; const current = slots; if (!(i in current)) current[i] = typeof initial === 'function' ? initial() : initial; return [current[i], value => { current[i] = typeof value === 'function' ? value(current[i]) : value; }]; },
     useRef(initial) { const i = index++; slots[i] ||= { current: initial }; return slots[i]; },
     useMemo(fn, deps) { const i = index++; if (!slots[i] || deps.some((v, n) => v !== slots[i].deps[n])) slots[i] = { deps, value: fn() }; return slots[i].value; },
+    useCallback(fn, deps) { return hooks.useMemo(() => fn, deps); },
     useEffect(fn, deps) { const i = index++; const current = slots; const previous = current[i]; if (!previous || deps.some((v, n) => v !== previous.deps[n])) effects.push(() => { previous?.cleanup?.(); current[i] = { deps, cleanup: fn() }; }); },
   };
   return {
@@ -73,7 +74,7 @@ const unit = (id, permissions) => ({ id, unit_number: id, building_id: 'b1', per
 const profile = units => ({ selected_unit_id: units[0]?.id, units });
 function browserHash(t) {
   const previous = globalThis.window;
-  globalThis.window = { location: { hash: '' } };
+  globalThis.window = { location: { hash: '' }, addEventListener() {}, removeEventListener() {} };
   t.after(() => { if (previous === undefined) delete globalThis.window; else globalThis.window = previous; });
 }
 const privateCalls = calls => calls.filter(c => ['requests', 'summary', 'invoices', 'payments'].includes(c.name));
@@ -86,13 +87,13 @@ test('resident core tabs remain available during profile loading/failure and ret
   const host = hookHost(); t.after(() => host.unmount()); const { ResidentPortalView } = components(host);
   const render = () => host.render(() => ResidentPortalView({ account, client }));
   let tree = render(); host.flush();
-  for (const label of ['Yêu cầu dịch vụ', 'Công nợ & hóa đơn']) assert.ok(tab(tree, label));
+  for (const label of ['Yêu cầu dịch vụ', 'Công nợ và hóa đơn']) assert.ok(tab(tree, label));
   tab(tree, 'Yêu cầu dịch vụ').props.onClick(); tree = render(); host.flush();
   assert.ok(text(tree).includes('Đang xác minh quyền truy cập căn hộ'));
   assert.equal(privateCalls(calls).length, 0);
   reject(new Error('Synthetic profile failure'));
   tree = await settle(host, render, tree => !!state(tree).error);
-  assert.ok(tab(tree, 'Yêu cầu dịch vụ')); assert.ok(tab(tree, 'Công nợ & hóa đơn'));
+  assert.ok(tab(tree, 'Yêu cầu dịch vụ')); assert.ok(tab(tree, 'Công nợ và hóa đơn'));
   assert.ok(text(tree).includes('Bạn có thể tải lại thông tin căn hộ'));
   assert.equal(privateCalls(calls).length, 0);
   retry = true; tab(tree, 'Tải lại thông tin căn hộ').props.onClick();
@@ -112,7 +113,7 @@ test('resident with no effective unit has a help route without requesting privat
   assert.equal(elements(tree, e => e.type?.name === 'ResidentRequestsPanel').length, 0);
   assert.equal(privateCalls(calls).length, 0);
   assert.equal(tab(tree, 'Tải lại thông tin căn hộ').props.disabled, false);
-  tab(tree, 'Mở Trợ lý & CSKH').props.onClick(); tree = render(); host.flush();
+  tab(tree, 'Mở GreenAssistant').props.onClick(); tree = render(); host.flush();
   assert.equal(elements(tree, e => e.type?.name === 'GroundedAssistantPanel').length, 1);
   assert.equal(privateCalls(calls).length, 0);
 });
@@ -124,7 +125,7 @@ test('resident denied or missing selected unit cannot inherit another unit permi
   const host = hookHost(); t.after(() => host.unmount()); const { ResidentPortalView } = components(host);
   const render = () => host.render(() => ResidentPortalView({ account, client }));
   let tree = await settle(host, render, tree => !state(tree).loading && calls.filter(c => c.name === 'profile').length === 2);
-  tab(tree, 'Công nợ & hóa đơn').props.onClick(); tree = render(); host.flush();
+  tab(tree, 'Công nợ và hóa đơn').props.onClick(); tree = render(); host.flush();
   assert.ok(text(tree).includes('chưa cấp quyền')); assert.equal(privateCalls(calls).length, 0);
   current = profile([unit('u1', ['requests', 'finance'])]);
   unitSelect(tree).props.onChange({ target: { value: 'u2' } });
@@ -195,7 +196,7 @@ test('external billing revision reloads the active financial tab without resetti
   tree = await settle(host, render, tree => calls.includes('/finance/commands') && !elements(tree, e => e.type?.name === 'State')[1].props.state.loading);
   revision++;
   tree = await settle(host, render, tree => calls.filter(path => path === '/finance/commands').length === 2 && !elements(tree, e => e.type?.name === 'State')[1].props.state.loading);
-  assert.equal(tab(tree, 'Hồ sơ tài chính').props['aria-selected'], true);
+  assert.equal(tab(tree, 'Hồ sơ tài chính').props['aria-pressed'], true);
   assert.equal(calls.filter(path => path === '/finance/options').length, 2);
   assert.equal(calls.filter(path => path === '/finance/reviews').length, 1);
 });

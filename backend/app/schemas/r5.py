@@ -23,6 +23,7 @@ class NotificationView(ApiModel):
     acknowledged_at: datetime | None = None
     last_error: str | None
     created_at: datetime
+    requires_work: bool = False
 
 
 class NotificationListResponse(BaseModel):

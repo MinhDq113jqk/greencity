@@ -1,16 +1,28 @@
+import json
 from uuid import UUID
 from fastapi import APIRouter, Depends, Header, Request
+from pydantic import Field, ValidationError
 from sqlalchemy import select
+from starlette.concurrency import run_in_threadpool
+from app.api.assistant import CONTACT_DETAILS, CONTACT_REDACTION, consume_request_budget
 from app.core.exceptions import AppError
 from app.core.policy import UserContext, get_current_user_context, scope_not_found
 from app.models.sad_extensions import AssistantConversation
+from app.schemas.resident_portal import PortalInput
 from app.schemas.sad_extensions import AssistantRequest
 from app.services.resident_portal import command, scope_values, view
 from app.services.r2 import require_version, utc_now
 from app.services import grounded_assistant as service
+from app.services import assistant_knowledge as knowledge
+from app.services.local_assistant_client import LocalAssistantError
 
 router = APIRouter(prefix='/portal/assistant', tags=['Grounded support'])
 ROLES = ('admin', 'director', 'cskh', 'accountant', 'technical_lead', 'technician', 'security', 'cleaning')
+
+
+class KnowledgeQuestion(PortalInput):
+    query: str = Field(min_length=3, max_length=1000)
+    unit_id: UUID | None = None
 
 
 def conversation_for(session, context, identifier, lock=False):
@@ -47,10 +59,72 @@ def options(request: Request, unit_id: UUID | None = None, context: UserContext 
             *((ServiceRequest.unit_id == unit_id,) if unit_id else ())).order_by(ServiceRequest.created_at.desc()).limit(100))
         categories = session.scalars(select(ServiceCategory).where(*context.scope_conditions(ServiceCategory),
             ServiceCategory.is_active.is_(True), or_(ServiceCategory.building_id.is_(None), ServiceCategory.building_id.in_(building_ids))))
-        return {'requests': [{'id':str(r.id), 'label':r.code+' · '+r.title} for r in rows],
+        return {'knowledge_enabled': request.app.state.settings.assistant_knowledge_enabled,
+                'requests': [{'id':str(r.id), 'label':r.code+' · '+r.title} for r in rows],
                 'units': [{'id':str(unit.id), 'unit_number':unit.unit_number, 'building_id':str(building.id), 'building_name':building.name} for unit, building in units],
                 'records': service.record_options(session,context,unit_id),
                 'categories': [{'id':str(c.id),'label':c.name,'building_id':str(c.building_id) if c.building_id else None} for c in categories]}
+
+
+@router.post('/knowledge')
+async def ask_knowledge(body: KnowledgeQuestion, request: Request,
+                        context: UserContext = Depends(get_current_user_context)):
+    context.assert_role('resident', *ROLES)
+    if not request.app.state.settings.assistant_knowledge_enabled:
+        raise AppError('ERR-ASSISTANT-KNOWLEDGE-DISABLED', 'Hỏi nội quy chưa được bật.', 503)
+    database = request.app.state.database
+    query = CONTACT_DETAILS.sub(CONTACT_REDACTION, body.query)
+
+    def prepare():
+        with database.get_session() as session:
+            guides = knowledge.approved_guides(session, context, body.unit_id)
+            passages = knowledge.relevant_passages(guides, query)
+            if passages:
+                consume_request_budget(session, context.account_id)
+            return passages
+
+    passages = await run_in_threadpool(prepare)
+    if not passages:
+        return knowledge.result()
+
+    prompt = json.dumps({
+        'question': query,
+        'passages': [
+            {'number': index, 'guide_title': passage['guide'].title,
+             'section': passage['section'], 'text': passage['text']}
+            for index, passage in enumerate(passages, 1)
+        ],
+    }, ensure_ascii=False)
+    fallback = False
+    try:
+        response = await request.app.state.local_assistant_client.generate_content(
+            prompt, system_instruction=knowledge.INSTRUCTION,
+            response_schema=knowledge.PassageSelection.model_json_schema(),
+            schema_name='knowledge_passages',
+            correlation_id=getattr(request.state, 'correlation_id', None),
+        )
+        decision = knowledge.PassageSelection.model_validate_json(response)
+        selected = list(dict.fromkeys(decision.passage_ids)) if decision.answerable else []
+        if any(index > len(passages) for index in selected):
+            raise ValueError('Unrecognized passage number')
+        passages = [passages[index - 1] for index in selected]
+    except (LocalAssistantError, ValidationError, ValueError):
+        passages = passages[:2]
+        fallback = True
+
+    if not passages:
+        return knowledge.result()
+
+    versions = {passage['guide'].id: passage['guide'].version for passage in passages}
+
+    def checked_result():
+        with database.get_session() as session:
+            current_guides = knowledge.approved_guides(session, context, body.unit_id, versions)
+            if {guide.id: guide.version for guide in current_guides} != versions:
+                return knowledge.result()
+            return knowledge.result(passages, fallback=fallback)
+
+    return await run_in_threadpool(checked_result)
 
 
 @router.get('/conversations')

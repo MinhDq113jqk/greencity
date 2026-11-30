@@ -40,6 +40,7 @@ from app.schemas.import_run import (
     UnitCsvMapping,
 )
 from app.services.private_storage import private_storage_target, write_private_bytes
+from app.services.spreadsheet import safe_csv_cell
 
 
 IMPORT_RUN_ROLES = ("admin", "cskh")
@@ -441,8 +442,7 @@ def _file_digest_and_size(target: Path) -> tuple[str, int]:
 
 
 def _csv_safe(value: object) -> str:
-    text = str(value or "")
-    return "'" + text if text.startswith(("=", "+", "-", "@")) else text
+    return safe_csv_cell(str(value or ""))
 
 
 def _error_report(results: list[RowResult]) -> bytes | None:

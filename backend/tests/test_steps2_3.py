@@ -2,21 +2,31 @@
 from concurrent.futures import ThreadPoolExecutor
 from datetime import UTC, date, datetime, timedelta
 from decimal import Decimal
+from io import BytesIO
+from xml.etree import ElementTree
+from zipfile import ZipFile
 from uuid import UUID, uuid4
 import os
+import secrets
 import pytest
+from fastapi.testclient import TestClient
+from pydantic import SecretStr
 from sqlalchemy import func, select, text
 from sqlalchemy.exc import DBAPIError
 from app.models.account import Account, AccountRole
-from app.models.billing import ArLedgerEntry, BillingInvoice, BillingInvoiceItem, BillingRun, Payment, PaymentAllocation, OverpaymentCredit
+from app.models.billing import AccountingPeriod, ArLedgerEntry, BillingAccount, BillingInvoice, BillingInvoiceItem, BillingRun, Payment, PaymentAllocation, OverpaymentCredit
+from app.models.building import Building
 from app.models.financial_control import BillingReview, FinanceCommand, AllocationReversal
 from app.models.person import Person, UnitPersonRelationship
 from app.models.property import LeaseContract, UnitProfileEpisode, PersonMerge
 from app.models.resident_portal import PortalDeposit, LiabilityEpisode, PortalDossierEvent, PortalDossier, ResidentDelegation
+from app.models.unit import Unit
+from app.services import vnpay
 from auth_test_support import mint_session_token
 from test_step1_fee_proration import concurrent_case
 from test_portal_workflows import post, action
 from test_r4_billing_issue_integration import _policy
+from test_resident_registration_integration import ROOT as REGISTRATIONS, PASSWORD, applicant, activate, decide, delivery, expect
 
 pytestmark=pytest.mark.skipif(os.getenv('GREENCITY_ISOLATED_SECURITY_TESTS')!='1',reason='Disposable PostgreSQL required')
 
@@ -86,8 +96,8 @@ def execute(case,row):
     return next_action(case,'commands',row,'EXECUTE',data={'execution_reference':'SYN-'+row['id']})
 
 
-def payment(case,amount):
-    r=case['client'].post('/api/v1/billing/payments',json={'billing_account_id':str(case['billing_account'].id),'accounting_period_id':str(case['period'].id),'payment_source':'BANK_TRANSFER','source_reference':uuid4().hex,'receipt_number':uuid4().hex,'amount_vnd':amount,'received_at':'2026-09-15T00:00:00Z'},headers={**case['auth']['accountant'],'Idempotency-Key':uuid4().hex})
+def payment(case,amount,source='BANK_TRANSFER'):
+    r=case['client'].post('/api/v1/billing/payments',json={'billing_account_id':str(case['billing_account'].id),'accounting_period_id':str(case['period'].id),'payment_source':source,'source_reference':uuid4().hex,'receipt_number':uuid4().hex,'amount_vnd':amount,'received_at':'2026-09-15T00:00:00Z'},headers={**case['auth']['accountant'],'Idempotency-Key':uuid4().hex})
     assert r.status_code==201,r.text
     return r.json()
 
@@ -170,6 +180,205 @@ def test_deposit_decision_then_execution_and_replay(controlled_case):
     refund=finance(c,'DEPOSIT_REFUND',deposit.id,400);execute(c,refund)
     with c['database'].get_session() as s:
         d=s.get(PortalDeposit,deposit.id);assert (d.balance_vnd,d.refundable_vnd)==(600,0)
+
+
+def test_counter_lookup_requires_exact_code_and_building_scope(controlled_case, monkeypatch):
+    c = controlled_case
+    monkeypatch.setattr('app.api.financial_control.business_date', lambda: c['period'].period_start)
+    with c['database'].get_session() as session:
+        building = Building(site_id=c['site'].id, code='B2', name='Synthetic second building')
+        accountant = Account(tenant_id=c['tenant'].id, username='counter_scope_' + uuid4().hex,
+            full_name='Synthetic scoped accountant', hashed_password='token-only-test-account')
+        session.add_all((building, accountant))
+        session.flush()
+        unit = Unit(building_id=building.id, unit_number=c['unit'].unit_number, floor=1, area_m2=50, status='occupied')
+        session.add(unit)
+        session.flush()
+        other = BillingAccount(tenant_id=c['tenant'].id, site_id=c['site'].id, building_id=building.id,
+            unit_id=unit.id, account_number='SYN-OTHER', opened_on=date(2025, 1, 1))
+        session.add_all((other, AccountRole(account_id=accountant.id, role='accountant', site_id=c['site'].id,
+            building_id=c['building'].id)))
+        session.commit()
+    c['auth']['scoped_accountant'] = {'Authorization': 'Bearer ' + mint_session_token(
+        c['database'], accountant.id, c['settings'].auth_secret(), claims={'active_site_id': str(c['site'].id)})}
+
+    def search(code, actor='accountant'):
+        return c['client'].get('/api/v1/portal/finance/counter-lookup', params={'code': code}, headers=c['auth'][actor])
+
+    code = c['unit'].unit_number
+    assert search(code, 'resident').status_code == 403
+    assert search(' ').status_code == 422
+    assert expect(search(code[:-1]))['matches'] == []
+    assert expect(search(other.account_number.lower(), 'scoped_accountant'))['matches'] == []
+    matches = expect(search(code))['matches']
+    assert {row['building_code'] for row in matches} == {c['building'].code, building.code}
+    scoped = search(code, 'scoped_accountant')
+    assert scoped.headers['cache-control'] == 'private, no-store'
+    matches = expect(scoped)['matches']
+    assert len(matches) == 1 and matches[0]['id'] == str(c['billing_account'].id)
+    assert [period['id'] for period in matches[0]['periods']] == [str(c['period'].id)]
+
+
+def test_counter_submit_and_tracking_through_invoice_download(controlled_case):
+    c = controlled_case
+    client, auth = c['client'], c['auth']
+    unit = {'unit_id': str(c['unit'].id)}
+    share = expect(client.post(f'{REGISTRATIONS}/owner/apartment-links', json=unit, headers=auth['resident']))
+    location = expect(client.post(f'{REGISTRATIONS}/apartment-links/resolve', json={'code': share['code']}))
+    candidate = {**applicant(c, '000000000011'), **location}
+    with TestClient(client.app, client=('192.0.2.10', 50000)) as applicant_client:
+        registration = expect(applicant_client.post(REGISTRATIONS, json=candidate), 201)
+    confirmation = expect(client.post(f"{REGISTRATIONS}/owner/{registration['id']}/confirm", headers=auth['resident']))
+    reviewed = expect(decide(c, {**registration, 'version': confirmation['version']}, identity_number=candidate['identity_number']))
+    code = delivery(c, reviewed, channel='COUNTER', evidence_reference='SYN-RESIDENT-COUNTER')
+    activated = expect(activate(client, reviewed, code['token']))
+    login = expect(client.post('/api/v1/auth/login', json={'username': activated['username'], 'password': PASSWORD}))
+    auth['payer'] = {'Authorization': 'Bearer ' + login['access_token']}
+
+    def get(path, actor='payer', params=unit):
+        return client.get('/api/v1/portal' + path, headers=auth[actor], params=params)
+
+    grant_data = {'delegate_username': activated['username'], 'permissions': ['payment']}
+    today = date.today()
+    grant = dossier(c, 'DELEGATION', grant_data, start=str(today), end=str(today + timedelta(days=7)))
+    assert get('/payable-invoices').status_code == 404
+    assert action(c, f"/dossiers/{grant['id']}/actions", grant, 'APPROVE', 'resident').status_code == 403
+    grant = approve_dossier(c, grant)
+    permissions = expect(get('/profile'))['units'][0]['permissions']
+    assert 'payment' in permissions and 'finance' not in permissions
+    assert get('/invoices').status_code == 404
+    assert get('/fee-sources').status_code == 404
+    assert get('/payable-invoices', params={'unit_id': str(uuid4())}).status_code == 404
+
+    invoice_id = issue(c, draft(c))['issued_invoice_ids'][0]
+    with c['database'].get_session() as session:
+        invoice = session.get(BillingInvoice, UUID(invoice_id))
+        total, number = invoice.total_vnd, invoice.invoice_number
+    payable = expect(get('/payable-invoices'))['items']
+    assert len(payable) == 1 and payable[0]['id'] == invoice_id and payable[0]['outstanding_vnd'] == total
+    assert set(payable[0]) == {'id', 'invoice_number', 'due_on', 'status', 'outstanding_vnd'}
+    reminders = expect(get('/payment-reminders', params={}))
+    assert reminders['items'] == [{'unit_id': unit['unit_id'], 'outstanding_vnd': total}]
+    assert expect(get('/payment-reminders', 'resident', {})) == reminders
+    assert get('/payment-reminders', 'accountant', {}).status_code == 404
+    lookup = expect(get('/finance/counter-lookup', 'accountant', {'code': ' ' + number.lower() + ' '}))
+    assert not lookup['receipt_match'] and len(lookup['matches']) == 1
+    assert lookup['matches'][0]['invoice_id'] == invoice_id and lookup['matches'][0]['invoices'][0]['outstanding_vnd'] == total
+    lookup_path = '/finance/records-lookup'
+    assert get(lookup_path, 'resident', {'code': number}).status_code == 403
+    assert get(lookup_path, 'accountant', {'code': '  '}).status_code == 422
+    assert get(lookup_path, 'accountant', {'code': number, 'invoice_id': invoice_id}).status_code == 422
+    assert expect(get(lookup_path, 'accountant', {'code': number[:-1]}))['invoices'] == []
+    summary = get(lookup_path, 'accountant', {'code': ' ' + number.lower() + ' '})
+    assert summary.headers['cache-control'] == 'private, no-store'
+    match, = expect(summary)['invoices']
+    assert (match['id'], match['unit_number'], match['building_code']) == (invoice_id, c['unit'].unit_number, c['building'].code)
+    for lookup_code in (c['unit'].unit_number, c['billing_account'].account_number):
+        assert invoice_id in {item['id'] for item in expect(get(lookup_path, 'accountant', {'code': lookup_code}))['invoices']}
+    assert expect(get(lookup_path, 'accountant', {'invoice_id': invoice_id}))['invoices'] == [match]
+
+    settings = c['settings']
+    settings.vnpay_enabled = True
+    settings.vnpay_tmn_code = 'SYNTHETC'
+    settings.vnpay_hash_secret = SecretStr(secrets.token_urlsafe(32))
+    settings.vnpay_tenant_id = c['tenant'].id
+    settings.vnpay_service_account_id = c['maker'].id
+    settings.vnpay_return_url = 'http://localhost/api/v1/portal/payments/vnpay/return'
+    intent_body = {**unit, 'invoice_id': invoice_id}
+    intent_key = uuid4().hex
+    intent = expect(post(c, '/payment-intents', intent_body, 'payer', key=intent_key), 201)
+    assert intent['amount_vnd'] == total and intent['payment_url'].startswith('https://')
+    assert expect(post(c, '/payment-intents', intent_body, 'payer', key=intent_key), 201)['id'] == intent['id']
+    assert post(c, '/payment-intents', intent_body, 'resident').status_code == 409
+    assert expect(get('/payment-intents', 'resident'))['items'] == []
+    assert [row['id'] for row in expect(get('/payment-intents'))['items']] == [intent['id']]
+    intent_path = f"/payment-intents/{intent['id']}/query"
+    assert action(c, intent_path, intent, 'QUERY', 'resident').status_code == 404
+
+    received = payment(c, total, source='CASH')
+    body = {
+        'kind': 'ALLOCATE', 'period_id': str(c['period'].id), 'target_id': received['id'],
+        'amount_vnd': total, 'reason': 'Synthetic confirmed receipt', 'evidence_reference': received['receipt_number'],
+        'data': {'allocations': [{'invoice_id': invoice_id, 'amount_vnd': total}]},
+    }
+    preview = post(c, '/finance/commands/preview', body, 'accountant')
+    assert preview.status_code == 200, preview.text
+    command = {**body, 'expected_hash': preview.json()['calculation_hash'], 'submit_for_approval': True}
+    key = uuid4().hex
+    created = post(c, '/finance/commands', command, 'accountant', key=key)
+    assert created.status_code == 201, created.text
+    row = created.json()
+    assert row['status'] == 'SUBMITTED'
+    assert post(c, '/finance/commands', command, 'accountant', key=key).json()['id'] == row['id']
+    assert post(c, '/finance/commands', command, 'accountant').json()['error']['code'] == 'ERR-ALLOCATION-IN-PROGRESS'
+    route = '/api/v1/portal/finance/receipt-tracking'
+
+    def track(code, actor='accountant'):
+        return c['client'].get(route, params={'code': code}, headers=c['auth'][actor])
+
+    tracking = track(received['receipt_number'].lower()).json()
+    assert tracking['payments'][0]['proposal'] == {'id': row['id'], 'status': 'SUBMITTED'}
+    assert tracking['invoices'][0]['outstanding_vnd'] == total
+    assert tracking['invoices'][0]['download_available'] is False
+    assert expect(get('/payment-reminders', params={})) == reminders
+    receipt_lookup = expect(get('/finance/counter-lookup', 'accountant', {'code': received['receipt_number'].lower()}))
+    assert receipt_lookup['receipt_match'] and receipt_lookup['payments'][0]['id'] == received['id']
+    assert receipt_lookup['matches'][0]['pending_count'] == 1
+    assert track(number, 'resident').status_code == 403
+    assert track(number).json()['payments'][0]['id'] == received['id']
+    assert action(c, f"/finance/commands/{row['id']}/actions", row, 'APPROVE', 'accountant').status_code == 403
+    row = next_action(c, 'commands', row, 'APPROVE', 'checker')
+    assert track(number).json()['payments'][0]['proposal']['status'] == 'APPROVED'
+    next_action(c, 'commands', row, 'EXECUTE', data={'execution_reference': 'SYN-COUNTER-TRACKING'})
+    result = track(number).json()
+    assert result['payments'][0]['proposal']['status'] == 'EXECUTED'
+    assert result['invoices'][0]['download_available'] is True
+    assert result['invoices'][0]['outstanding_vnd'] == 0
+    linked = expect(get(lookup_path, 'accountant', {'code': received['receipt_number'].lower()}))
+    assert [item['id'] for item in linked['receipts']] == [received['id']]
+    assert [(item['id'], item['outstanding_vnd']) for item in linked['invoices']] == [(invoice_id, 0)]
+    account_invoices = {'billing_account_id': str(c['billing_account'].id), 'outstanding_only': True}
+    filtered = expect(client.get('/api/v1/billing/invoices', params=account_invoices, headers=auth['accountant']))
+    assert all(item['id'] != invoice_id for item in filtered['items'])
+    assert expect(get('/payable-invoices'))['items'] == []
+    assert expect(get('/payment-reminders', params={}))['items'] == []
+    assert post(c, '/payment-intents', intent_body, 'payer', key=intent_key).status_code == 409
+    download_path = f'/invoices/{invoice_id}/download'
+    assert get(download_path).status_code == 404
+    download = get(download_path, 'resident')
+    assert download.status_code == 200 and download.content.startswith(b'PK')
+    with ZipFile(BytesIO(download.content)) as document:
+        invoice_text = ''.join(ElementTree.fromstring(document.read('word/document.xml')).itertext())
+    assert number in invoice_text and c['unit'].unit_number in invoice_text
+    assert f'Tiền đã thanh toán và phân bổ  {total:,} đồng'.replace(',', '.') in invoice_text
+
+    with c['database'].get_session() as session:
+        other_period = AccountingPeriod(tenant_id=c['tenant'].id, site_id=c['site'].id, building_id=c['building'].id,
+            period_key='2026-10', period_start=date(2026, 10, 1), period_end=date(2026, 10, 31), status='OPEN')
+        session.add(other_period)
+        session.commit()
+    next_month = {**c, 'period': other_period}
+    other_invoice_id = UUID(issue(next_month, draft(next_month, rate=120))['issued_invoice_ids'][0])
+    gateway_time = datetime.combine(c['period'].period_start, datetime.min.time(), tzinfo=vnpay.VN_TIMEZONE)
+    callback = {'vnp_TmnCode': settings.vnpay_tmn_code, 'vnp_TxnRef': intent['reference'],
+                'vnp_Amount': str(total * 100), 'vnp_ResponseCode': '00', 'vnp_TransactionStatus': '00',
+                'vnp_TransactionNo': str(int(uuid4().hex[:12], 16)), 'vnp_PayDate': gateway_time.strftime('%Y%m%d%H%M%S')}
+    callback['vnp_SecureHash'] = vnpay.sign(callback, settings.vnpay_hash_secret.get_secret_value())
+    callback_path = '/api/v1/portal/payments/vnpay/ipn'
+    assert expect(client.get(callback_path, params=callback))['RspCode'] == '00'
+    assert expect(client.get(callback_path, params=callback))['RspCode'] == '02'
+    with c['database'].get_session() as session:
+        gateway_receipt = session.scalar(select(Payment).where(Payment.source_reference == 'VNPAY:' + callback['vnp_TransactionNo']))
+        credit = session.scalar(select(OverpaymentCredit).where(OverpaymentCredit.payment_id == gateway_receipt.id))
+        assert gateway_receipt.status == 'OVERPAID' and credit.remaining_vnd == total
+        assert session.scalar(select(PaymentAllocation.id).where(PaymentAllocation.payment_id == gateway_receipt.id)) is None
+        other_invoice = session.get(BillingInvoice, other_invoice_id)
+        assert other_invoice.outstanding_vnd == other_invoice.total_vnd
+
+    expect(action(c, f"/dossiers/{grant['id']}/actions", grant, 'REVOKE', 'checker'))
+    assert get('/payable-invoices').status_code == 404
+    assert get('/payment-intents').status_code == 404
+    assert post(c, '/payment-intents', intent_body, 'payer', key=intent_key).status_code == 404
 
 
 def test_allocation_reversal_preserves_original_and_ledger(controlled_case):
@@ -303,6 +512,75 @@ def test_overpayment_credit_use_and_refund_reconciliation(controlled_case):
         assert s.get(BillingInvoice,UUID(invoice_id)).outstanding_vnd==0
     body={'kind':'PAYMENT_REVERSE','target_id':p['id'],'period_id':str(c['period'].id),'reason':'Synthetic reversal','evidence_reference':'SYN'}
     assert post(c,'/finance/commands',body,'accountant').status_code==409
+
+
+def test_refund_from_receipt_tracks_approval_and_reconciliation(controlled_case):
+    c = controlled_case
+    client, auth = c['client'], c['auth']
+    invoice_id = issue(c, draft(c))['issued_invoice_ids'][0]
+    receipt = payment(c, 7000, source='CASH')
+    execute(c, finance(c, 'ALLOCATE', receipt['id'], data={'allocations': [{'invoice_id': invoice_id, 'amount_vnd': 5000}]}))
+    expect(post(c, '/finance/policies', {'code': 'PAYMENT_REFUND', 'purpose': 'Duyệt hoàn tiền đã đối soát',
+        'approval_roles': ['admin'], 'max_amount_vnd': 10000}, 'checker'), 201)
+    root = '/api/v1/portal/finance'
+    source_path = f"{root}/receipt-refunds/source/{receipt['id']}"
+    source = expect(client.get(source_path, headers=auth['accountant']))
+    assert source['can_create'] and source['remaining_vnd'] == 2000 and source['unit_number'] == c['unit'].unit_number
+    assert client.get(source_path, headers=auth['resident']).status_code == 403
+    body = {'kind': 'PAYMENT_REFUND', 'target_id': receipt['id'], 'period_id': source['period_id'], 'amount_vnd': 1200,
+            'reason': 'Ghi nhận yêu cầu hoàn phần thu thừa', 'evidence_reference': 'SYN-YEU-CAU', 'data': {'receipt_refund': True}}
+    preview = expect(post(c, '/finance/commands/preview', body, 'accountant'))
+    assert preview['snapshot']['credit_remaining_vnd'] == 2000
+    submission = {**body, 'expected_hash': preview['calculation_hash'], 'submit_for_approval': True}
+    stale = post(c, '/finance/commands', {**submission, 'amount_vnd': 1300}, 'accountant')
+    assert stale.status_code == 409 and stale.json()['error']['code'] == 'ERR-FINANCE-SOURCE-STALE'
+    row = expect(post(c, '/finance/commands', submission, 'accountant'), 201)
+    identifier = row['id']
+    assert row['status'] == 'SUBMITTED'
+    duplicate = post(c, '/finance/commands', submission, 'accountant')
+    assert duplicate.status_code == 409 and duplicate.json()['error']['code'] == 'ERR-REFUND-IN-PROGRESS'
+    assert expect(client.get(source_path, headers=auth['accountant']))['active_id'] == identifier
+
+    def detail(actor):
+        return expect(client.get(f'{root}/receipt-refunds/{identifier}', headers=auth[actor]))
+
+    def receipt_status():
+        tracking = expect(client.get(f'{root}/counter-lookup', params={'code': receipt['receipt_number']}, headers=auth['accountant']))
+        return tracking['payments'][0]['refund']
+
+    def work_notices(actor):
+        result = expect(client.get('/api/v1/notifications', params={'include_read': True}, headers=auth[actor]))
+        return [notice['template_code'] for notice in result['items'] if notice['requires_work']
+                and notice['template_snapshot'].get('receipt_refund_id') == identifier]
+
+    assert work_notices('checker') == ['RECEIPT_REFUND_SUBMITTED']
+    assert 'APPROVE' in detail('checker')['available_actions'] and 'APPROVE' not in detail('accountant')['available_actions']
+    row = next_action(c, 'commands', row, 'REQUEST_INFO', 'checker')
+    assert work_notices('accountant') == ['RECEIPT_REFUND_NEEDS_INFO']
+    assert detail('accountant')['decision']['reason']
+    changed = {**body, 'amount_vnd': 1100, 'evidence_reference': 'SYN-BO-SUNG'}
+    amended = expect(post(c, f'/finance/receipt-refunds/{identifier}/preview', changed, 'accountant'))
+    row = next_action(c, 'commands', row, 'SUPPLEMENT', data={
+        'amount_vnd': 1100, 'evidence_reference': changed['evidence_reference'], 'expected_hash': amended['calculation_hash'],
+    })
+    row = next_action(c, 'commands', row, 'SUBMIT')
+    row = next_action(c, 'commands', row, 'APPROVE', 'checker')
+    assert work_notices('accountant') == ['RECEIPT_REFUND_APPROVED']
+    assert receipt_status()['proposal']['status'] == 'APPROVED'
+    assert receipt_status()['remaining_vnd'] == 2000
+    assert action(c, f'/finance/commands/{identifier}/actions', row, 'EXECUTE', 'checker',
+                  {'execution_reference': 'SYN-TRA-TIEN'}).status_code == 403
+    row = next_action(c, 'commands', row, 'MARK_UNCERTAIN')
+    assert receipt_status()['proposal']['status'] == 'RECONCILIATION' and receipt_status()['remaining_vnd'] == 2000
+    assert action(c, f'/finance/commands/{identifier}/actions', row, 'CONFIRM_EXECUTION', 'accountant').status_code == 422
+    ref = {'execution_reference': 'SYN-TRA-TIEN'}
+    key = uuid4().hex
+    posted = next_action(c, 'commands', row, 'CONFIRM_EXECUTION', data=ref, key=key)
+    assert next_action(c, 'commands', row, 'CONFIRM_EXECUTION', data=ref, key=key) == posted
+    assert receipt_status()['proposal']['status'] == 'EXECUTED' and receipt_status()['remaining_vnd'] == 900
+    assert detail('accountant')['data']['execution_reference'] == ref['execution_reference']
+    with c['database'].get_session() as session:
+        assert session.get(BillingInvoice, UUID(invoice_id)).outstanding_vnd == 0
 
 
 def test_partial_allocation_credit_use_same_invoice_and_reversal(controlled_case):

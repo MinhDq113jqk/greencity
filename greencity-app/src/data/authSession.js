@@ -20,7 +20,7 @@ const AUDIT_ROLES = new Set(['admin', 'director', 'accountant']);
 const IMPORT_ROLES = new Set(['admin', 'cskh']);
 const MAINTENANCE_ROLES = new Set(['technical_lead', 'technician']);
 const STAFF_WORKSPACE_TABS = new Set([
-  'settings', 'workforce', 'overview', 'tasks', 'maintenance', 'cleaning', 'security', 'parcels', 'residents', 'finance', 'imports', 'notifications', 'portal', 'assistant',
+  'settings', 'workforce', 'overview', 'executive-report', 'schedule', 'tasks', 'maintenance', 'cleaning', 'security', 'parcels', 'residents', 'finance', 'imports', 'notifications', 'portal', 'assistant',
 ]);
 
 const ROLE_POLICIES = {
@@ -51,7 +51,7 @@ export const canAccessAuditEvents = value => (value?.roles || []).some(role => A
 export const canCreateServiceRequests = value => (value?.roles || []).includes('cskh');
 export const getWorkspaceKey = account => `${account?.accountId || 'anonymous'}:${account?.activeSiteId || 'no-site'}`;
 export const getStaffTabFromHash = hash => {
-  const id = String(hash || '').replace(/^#\/?/, '');
+  const [id] = String(hash || '').replace(/^#\/?/, '').split('/');
   return STAFF_WORKSPACE_TABS.has(id) ? id : 'overview';
 };
 
@@ -87,7 +87,7 @@ export function createAuthenticatedAccount(user) {
   if (canImportUnits) menu.push('imports');
   if (roles.some(r => ['admin', 'director', 'cskh', 'accountant', 'security', 'technical_lead', 'cleaning'].includes(r))) menu.push('portal');
   if (roles.some(r => ['admin', 'director', 'cskh', 'accountant', 'technical_lead', 'technician', 'cleaning', 'security'].includes(r))) menu.push('assistant');
-  if (roles.some(r => ['admin', 'director', 'cskh', 'technical_lead', 'technician', 'cleaning', 'security'].includes(r))) menu.push('workforce');
+  if (roles.some(r => ['admin', 'director', 'accountant', 'cskh', 'technical_lead', 'technician', 'cleaning', 'security'].includes(r))) menu.push('workforce', 'schedule');
   if (policies.length) menu.push('settings');
   menu.push('notifications');
   const roleLabel = policies.length ? policies.map(policy => policy.label).join(' · ') : primary.label;
@@ -106,7 +106,6 @@ export function createAuthenticatedAccount(user) {
     title: primary.title,
     summary: primary.summary,
     site: activeSite?.name || 'Chưa có site đang hoạt động',
-    scope: activeSite ? `${activeSite.name} · Phạm vi do máy chủ cấp` : 'Chưa có site đang hoạt động',
     menu,
     primary: canListRequests ? 'tasks' : canViewCleaning ? 'cleaning' : canViewSecurity ? 'security' : canViewUnits ? 'residents' : 'notifications',
     primaryLabel: canListRequests ? 'Mở danh sách yêu cầu' : canViewCleaning ? 'Mở ca vệ sinh' : canViewSecurity ? 'Mở ca trực an ninh' : canViewUnits ? 'Tra cứu căn hộ 360°' : 'Xem thông báo phiên',
@@ -146,4 +145,6 @@ export function createAuthenticatedAccount(user) {
 export const getAllowedNav = account => navItems.filter(item => (
   STAFF_WORKSPACE_TABS.has(item.id) && account?.menu?.includes(item.id)
 ));
-export const canViewTab = (account, tab) => STAFF_WORKSPACE_TABS.has(tab) && Boolean(account?.menu?.includes(tab));
+export const canViewTab = (account, tab) => tab === 'executive-report'
+  ? canAccessExecutiveDashboard(account)
+  : STAFF_WORKSPACE_TABS.has(tab) && Boolean(account?.menu?.includes(tab));

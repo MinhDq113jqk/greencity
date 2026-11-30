@@ -13,7 +13,9 @@ from app.models.resident_portal import PortalDossier, ResidentDocument, PortalCo
 from app.schemas.resident_portal import ContentInput, PortalAction
 from app.services.r2 import MAX_EVIDENCE_BYTES, validate_image_evidence, ImageEvidenceError, require_version, utc_now
 from app.services.private_storage import verified_private_path, write_private_bytes
-from app.services.resident_portal import MANAGERS, command, resident, scope_values, scoped, staff_conditions, unit_for, view
+from app.services.resident_portal import (
+    MANAGERS, command, resident, retire_content_predecessor, scope_values, scoped, staff_conditions, unit_for, view,
+)
 
 router = APIRouter(prefix="/portal", tags=["Resident documents and content"])
 
@@ -284,11 +286,11 @@ def content_action(identifier: UUID, body: PortalAction, request: Request,
                 raise AppError('ERR-APPROVAL-STALE', 'Người duyệt không còn hoạt động.', 409)
             independent(context_for_account(session, checker, row.site_id), row)
             row.status = "PUBLISHED"
-            if row.previous_id and row.publish_at <= utc_now():
-                previous = session.scalar(select(PortalContent).where(PortalContent.id == row.previous_id).with_for_update())
-                previous.status = 'WITHDRAWN'; previous.version += 1
-                from app.services.operational_control import event
-                event(session, context, previous, 'REPLACED', row.change_reason)
+            now = utc_now()
+            if row.publish_at <= now and (
+                row.kind != 'GUIDE' or row.starts_at is None or row.starts_at <= now
+            ):
+                retire_content_predecessor(session, context, row)
         elif body.action == 'CLOSE' and row.status == 'PUBLISHED':
             if row.kind == 'MEETING':
                 from app.models.sad_completion import CommunityTask
@@ -302,6 +304,10 @@ def content_action(identifier: UUID, body: PortalAction, request: Request,
             notify_content_change(session,context,request,row,'Nội dung đã rút: '+body.reason)
         else:
             raise AppError("ERR-STATE-TRANSITION", "Nội dung cần tạo bản mới nếu đã công bố.", 409)
+        if row.kind == 'GUIDE' and body.action in ('CLOSE', 'WITHDRAW'):
+            now = utc_now()
+            if row.publish_at <= now and (row.starts_at is None or row.starts_at <= now):
+                retire_content_predecessor(session, context, row)
         row.version += 1
         from app.services.operational_control import event
         event(session, context, row, body.action, body.reason)

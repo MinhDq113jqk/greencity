@@ -1,4 +1,4 @@
-"""Small, synchronous Gemini REST client for backend services."""
+"""Asynchronous Gemini REST client for backend services."""
 
 from __future__ import annotations
 
@@ -9,6 +9,7 @@ from urllib.parse import quote
 from uuid import UUID, uuid4
 
 import httpx
+from anyio import to_thread
 from dotenv import dotenv_values
 
 
@@ -18,7 +19,7 @@ BACKEND_ROOT = Path(__file__).resolve().parents[2]
 ENV_FILE = BACKEND_ROOT / ".env"
 GEMINI_API_BASE_URL = "https://generativelanguage.googleapis.com/v1beta"
 DEFAULT_MODEL = "gemini-2.5-flash"
-DEFAULT_TIMEOUT = httpx.Timeout(30.0, connect=5.0)
+DEFAULT_TIMEOUT = httpx.Timeout(30.0, connect=5.0, pool=5.0)
 
 
 class GeminiClientError(RuntimeError):
@@ -108,8 +109,8 @@ def _response_text(payload: Any, correlation_id: str) -> str:
     parts = content.get("parts") if isinstance(content, dict) else None
     text = "".join(
         part.get("text", "")
-        for part in parts or []
-        if isinstance(part, dict) and isinstance(part.get("text", ""), str)
+        for part in (parts if isinstance(parts, list) else [])
+        if isinstance(part, dict) and not part.get("thought") and isinstance(part.get("text", ""), str)
     )
     if not text.strip():
         raise GeminiResponseError(
@@ -124,20 +125,25 @@ class GeminiClient:
 
     def __init__(
         self,
+        client: httpx.AsyncClient,
         *,
         model: str = DEFAULT_MODEL,
         timeout: httpx.Timeout | float = DEFAULT_TIMEOUT,
     ) -> None:
         if not model.strip():
             raise ValueError("model must not be empty")
+        self.client = client
         self.model = model.strip()
         self.timeout = timeout
 
-    def generate_content(
+    async def generate_content(
         self,
         prompt: str,
         *,
+        system_instruction: str | None = None,
         correlation_id: str | UUID | None = None,
+        model: str | None = None,
+        response_schema: dict[str, Any] | None = None,
     ) -> str:
         """Generate text for prompt and return the first candidate's text."""
         request_correlation_id = _normalize_correlation_id(correlation_id)
@@ -147,20 +153,29 @@ class GeminiClient:
                 correlation_id=request_correlation_id,
             )
 
-        api_key = _load_api_key(request_correlation_id)
+        api_key = await to_thread.run_sync(_load_api_key, request_correlation_id)
         url = (
             f"{GEMINI_API_BASE_URL}/models/"
-            f"{quote(self.model, safe='')}:generateContent"
+            f"{quote(model or self.model, safe='')}:generateContent"
         )
         headers = {
             "Content-Type": "application/json",
             "X-Correlation-ID": request_correlation_id,
             "x-goog-api-key": api_key,
         }
-        payload = {"contents": [{"parts": [{"text": prompt}]}]}
+        payload: dict[str, Any] = {"contents": [{"parts": [{"text": prompt}]}]}
+        if system_instruction is not None:
+            payload["contents"][0]["role"] = "user"
+            payload["systemInstruction"] = {"parts": [{"text": system_instruction}]}
+        if response_schema is not None:
+            payload["generationConfig"] = {
+                "responseMimeType": "application/json",
+                "responseJsonSchema": response_schema,
+                "maxOutputTokens": 768,
+            }
 
         try:
-            response = httpx.post(
+            response = await self.client.post(
                 url,
                 headers=headers,
                 json=payload,

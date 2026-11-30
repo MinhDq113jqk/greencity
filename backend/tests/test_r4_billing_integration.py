@@ -139,6 +139,9 @@ def test_r4_billing_account_read_is_server_scoped(billing_case):
     listed = case["client"].get("/api/v1/billing/accounts", headers=case["auth"]["accountant"])
     assert listed.status_code == 200
     assert [item["id"] for item in listed.json()["items"]] == [str(west_account.id)]
+    with case["database"].get_session() as session:
+        assert listed.json()["items"][0]["unit_number"] == session.get(Unit, west_account.unit_id).unit_number
+        assert listed.json()["items"][0]["building_name"] == session.get(Building, west_account.building_id).name
     assert case["client"].get("/api/v1/billing/accounts", headers=case["auth"]["cskh"]).status_code == 403
     hidden = case["client"].get(
         f"/api/v1/billing/accounts/{west_account.id}",

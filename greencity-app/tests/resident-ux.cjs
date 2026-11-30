@@ -10,6 +10,7 @@ fs.mkdirSync(output, { recursive: true });
 const siteId = randomUUID();
 const tenantId = randomUUID();
 const unitId = randomUUID();
+const secondUnitId = randomUUID();
 const buildingId = randomUUID();
 const categoryId = randomUUID();
 const residentAccountId = randomUUID();
@@ -21,6 +22,12 @@ const requests = [];
 let serviceRequests = [];
 let failNextCreate = true;
 let notificationRead = false;
+let followup;
+let followupQuestion;
+let followupNotice;
+const recheckPhotoId = randomUUID();
+const resultPhotoId = randomUUID();
+const resultPhoto = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+aPwoAAAAASUVORK5CYII=', 'base64');
 
 const requestView = body => ({
   id: randomUUID(), code: `SR-R6-${String(serviceRequests.length + 1).padStart(3, '0')}`,
@@ -53,21 +60,44 @@ const requestView = body => ({
     });
     if (url.pathname.endsWith('/portal/profile')) return respond({
       person: { id: residentPersonId, full_name: 'Nguyễn Văn An', phone_masked: '***', email_masked: '***' },
-      selected_unit_id: unitId,
-      units: [{ id: unitId, unit_number: 'W1-0101', building_id: buildingId, building_name: 'Tòa W1', area_m2: 50, permissions: ['profile', 'requests', 'finance', 'parking', 'booking', 'documents'] }],
+      selected_unit_id: url.searchParams.get('unit_id') || unitId,
+      units: [{ id: unitId, unit_number: 'W1-0101', building_id: buildingId, building_name: 'Tòa W1', area_m2: 50, permissions: ['profile', 'requests', 'finance', 'parking', 'booking', 'documents'] },
+        { id: secondUnitId, unit_number: 'W1-0202', building_id: buildingId, building_name: 'Tòa W1', area_m2: 60, permissions: ['requests', 'profile'] }],
       relationships: [{ relationship_type: 'owner' }], relationship_history: [],
     });
-    if (/\/portal\/requests\/[^/]+\/messages$/.test(url.pathname)) return respond({ items: [] });
+    if (/\/portal\/requests\/[^/]+\/messages$/.test(url.pathname)) {
+      if (!followup || !url.pathname.includes(followup.id)) return respond({ items: [] });
+      if (request.method() === 'POST') {
+        assert.equal(body.action, 'REPLY');
+        assert.equal(body.expected_version, followup.version);
+        followup = { ...followup, status: 'TRIAGED', version: followup.version + 1 };
+        return respond({ id: randomUUID() });
+      }
+      return respond({ items: [followupQuestion], version: followup.version, status: followup.status, csat_score: null });
+    }
     if (url.pathname.endsWith('/portal/finance/ar')) return respond({ items: [], cases: [], ledger: [], aging: {}, ledger_balance_vnd: 250000 });
+    if (url.pathname.endsWith('/portal/payable-invoices')) return respond({ items: [] });
+    if (url.pathname.endsWith('/portal/payment-reminders')) return respond({ items: [] });
     if (url.pathname.endsWith('/resident/service-request-options')) return respond({
       buildings: [{ id: buildingId, code: 'W1', name: 'Tòa W1' }],
       categories: [{ id: categoryId, code: 'TECHNICAL', name: 'Yêu cầu kỹ thuật', building_id: buildingId }],
-      units: [{ id: unitId, unit_number: 'W1-0101', building_id: buildingId }],
+      units: [{ id: unitId, unit_number: 'W1-0101', building_id: buildingId },
+        { id: secondUnitId, unit_number: 'W1-0202', building_id: buildingId }],
     });
     if (url.pathname.endsWith('/resident/service-requests') && request.method() === 'GET') return respond({
-      items: serviceRequests, page: 1, page_size: 50, total: serviceRequests.length,
+      items: serviceRequests.filter(item => item.unit_id === url.searchParams.get('unit_id')),
+      page: 1, page_size: 50, total: url.searchParams.get('unit_id') === secondUnitId ? 51 : serviceRequests.length,
     });
     const detailMatch = url.pathname.match(/\/resident\/service-requests\/([^/]+)$/);
+    if (followup && detailMatch?.[1] === followup.id && request.method() === 'GET') return respond(followup);
+    if (followup && url.pathname.endsWith(`/resident/service-requests/${followup.id}/recheck`) && request.method() === 'POST') {
+      assert.equal(body.expected_version, followup.version);
+      assert.equal(body.photo.mime_type, 'image/png');
+      assert.deepEqual(Buffer.from(body.photo.content, 'base64'), resultPhoto);
+      followup = { ...followup, version: followup.version + 1, resident_recheck: { id: randomUUID(),
+        state: 'PENDING', message: body.reason, requested_at: '2026-09-30T04:20:00Z', photo_id: recheckPhotoId } };
+      return respond({ id: followup.resident_recheck.id }, 201);
+    }
     if (detailMatch && request.method() === 'GET') return respond(serviceRequests.find(item => item.id === detailMatch[1]) || { error: { code: 'ERR-SCOPE-NOTFOUND', message: 'Không tìm thấy' } }, serviceRequests.some(item => item.id === detailMatch[1]) ? 200 : 404);
     if (url.pathname.endsWith('/resident/service-requests') && request.method() === 'POST') {
       if (failNextCreate) { failNextCreate = false; return route.abort('connectionreset'); }
@@ -75,13 +105,26 @@ const requestView = body => ({
     }
     if (url.pathname.endsWith('/timeline')) return respond({ items: serviceRequests.length ? [{ id: randomUUID(), event_type: 'ResidentServiceRequestCreated', action: 'create', before_status: null, after_status: 'NEW', before_priority: null, after_priority: 'HIGH', created_at: '2026-09-30T01:00:00Z' }] : [] });
     if (url.pathname.endsWith('/evidence')) return respond({ items: [] });
+    const resultPhotoPath = `/api/v1/resident/service-requests/${followup?.id}/evidence/${resultPhotoId}`;
+    if (url.pathname === `${resultPhotoPath}/signed-link`) return respond({ url: `${resultPhotoPath}/content?signed_token=synthetic-photo-token`, expires_at: '2026-12-01T00:00:00Z' });
+    if (url.pathname === `${resultPhotoPath}/content`) return route.fulfill({ status: 200, contentType: 'image/png', body: resultPhoto });
     if (url.pathname.includes('/resident/billing/summary')) { return respond({ as_of: url.searchParams.get('as_of'), total_ar_balance_vnd: 250000, items: [{ unit_id: unitId, ar_balance_vnd: 250000 }] }); }
     if (url.pathname.includes('/resident/billing/invoices')) { return respond({ as_of: url.searchParams.get('as_of'), items: [{ id: randomUUID(), unit_id: unitId, invoice_number: 'INV-2026-09-0101', issued_on: '2026-09-30', due_on: '2026-10-10', total_vnd: 250000, items: [{ line_number: 1, description: 'Phí quản lý tháng', basis: 'UNIT_AREA_M2', basis_quantity: 50, unit_rate_vnd_snapshot: 5000, rounding_unit_vnd_snapshot: 1, amount_vnd: 250000 }] }] }); }
-    if (url.pathname.includes('/resident/billing/payments')) { return respond({ as_of: url.searchParams.get('as_of'), items: [] }); }
-    if (url.pathname.endsWith('/resident/notifications') && request.method() === 'GET') return respond({
+    if (url.pathname.includes('/resident/billing/payments')) { return respond({ as_of: url.searchParams.get('as_of'), items: [
+      { id: randomUUID(), unit_id: unitId, payment_source: 'CASH', receipt_number: 'BL-QUAY-01', amount_vnd: 50000,
+        received_at: '2026-09-30T02:00:00Z', processing_status: 'RECEIVED' },
+    ] }); }
+    if (url.pathname.endsWith('/resident/notifications') && request.method() === 'GET') {
+      if (followupNotice) return respond({ items: [followupNotice], page: 1, page_size: 50, total: 1, unread_count: followupNotice.read_at ? 0 : 1 });
+      return respond({
       items: [{ id: notificationId, template_code: 'R6_WELCOME', template_snapshot: { title: 'Chào mừng cư dân', body: 'Hồ sơ của bạn đã được xác minh.' }, delivery_status: 'PUBLISHED', delivered_at: '2026-09-30T02:00:00Z', read_at: notificationRead ? '2026-09-30T03:00:00Z' : null, correlation_id: notificationCorrelation, created_at: '2026-09-30T02:00:00Z' }], page: 1, page_size: 50, total: 1, unread_count: notificationRead ? 0 : 1,
-    });
+      });
+    }
     const readMatch = url.pathname.match(/\/resident\/notifications\/([^/]+)\/read$/);
+    if (followupNotice && readMatch?.[1] === followupNotice.id && request.method() === 'POST') {
+      followupNotice = { ...followupNotice, read_at: '2026-09-30T03:00:00Z' };
+      return respond(followupNotice);
+    }
     if (readMatch && request.method() === 'POST') { notificationRead = true; return respond({ id: notificationId, template_code: 'R6_WELCOME', template_snapshot: { title: 'Chào mừng cư dân', body: 'Hồ sơ của bạn đã được xác minh.' }, delivery_status: 'PUBLISHED', delivered_at: '2026-09-30T02:00:00Z', read_at: '2026-09-30T03:00:00Z', correlation_id: notificationCorrelation, created_at: '2026-09-30T02:00:00Z' }); }
     return respond({ error: { code: 'ERR-NOTFOUND', message: 'Not found' } }, 404);
   });
@@ -93,10 +136,10 @@ const requestView = body => ({
     await page.getByRole('button', { name: 'Đăng nhập', exact: true }).click();
     await page.locator('.resident-shell').waitFor();
     check('Resident shell is selected from server role', await page.getByText('Cổng cư dân', { exact: true }).isVisible());
-    check('Resident scope shows active site', await page.getByLabel('Site hiện hành').inputValue() === siteId);
-    check('Resident navigation exposes profile and core self-service surfaces', await page.getByRole('tab', { name: 'Hồ sơ & căn hộ', exact: true }).isVisible()
+    check('Resident scope shows active site', await page.getByLabel('Khu đô thị', { exact: true }).inputValue() === siteId);
+    check('Resident navigation exposes profile and core self-service surfaces', await page.getByRole('tab', { name: 'Hồ sơ và căn hộ', exact: true }).isVisible()
       && await page.getByRole('tab', { name: 'Yêu cầu dịch vụ', exact: true }).isVisible()
-      && await page.getByRole('tab', { name: 'Công nợ & hóa đơn', exact: true }).isVisible());
+      && await page.getByRole('tab', { name: 'Công nợ và hóa đơn', exact: true }).isVisible());
     await page.getByRole('tab', { name: 'Yêu cầu dịch vụ', exact: true }).click();
     check('Resident request list starts empty', await page.getByText('Chưa có yêu cầu nào', { exact: true }).isVisible());
 
@@ -126,10 +169,17 @@ const requestView = body => ({
 
     await page.getByRole('button', { name: /Rò rỉ nước tại bếp/ }).click();
     await page.getByText('Lịch sử xử lý', { exact: true }).waitFor();
-    check('Request detail includes timeline from API', await page.getByText('ResidentServiceRequestCreated', { exact: true }).isVisible());
+    const progress = page.getByRole('region', { name: 'Tiến độ xử lý' });
+    check('Resident sees submission status before technical intake', await progress.getByText('Đã gửi phản ánh', { exact: true }).isVisible());
+    check('Request detail includes a readable timeline event from the API',
+      await page.locator('.resident-timeline').getByText('Đã gửi yêu cầu dịch vụ', { exact: true }).isVisible());
     check('Request detail includes evidence workspace', await page.getByText('Ảnh bằng chứng', { exact: true }).isVisible());
+    serviceRequests[0] = { ...serviceRequests[0], status: 'IN_PROGRESS', technical_stage: 'WAITING_ACCEPTANCE' };
+    await progress.getByRole('button', { name: 'Cập nhật tiến độ' }).click();
+    await progress.getByText('Đang chờ nghiệm thu', { exact: true }).waitFor();
+    check('Resident sees the technical stage before the request is closed');
 
-    await page.getByRole('tab', { name: 'Công nợ & hóa đơn' }).click();
+    await page.getByRole('tab', { name: 'Công nợ và hóa đơn' }).click();
     await page.getByText('250.000 ₫', { exact: true }).first().waitFor();
     check('Billing panel displays integer VND from server', await page.getByText('250.000 ₫', { exact: true }).first().isVisible());
     const cutoffGroups = new Map();
@@ -142,6 +192,9 @@ const requestView = body => ({
     check('Billing reads share a cutoff within each refresh', billingReads.length >= 3
       && [...cutoffGroups].every(([cutoff, kinds]) => cutoff && ['summary', 'invoices', 'payments'].every(k => kinds.has(k))));
     check('Invoice snapshot is read-only in resident portal', await page.getByText('INV-2026-09-0101', { exact: true }).isVisible() && await page.getByText(/Phí quản lý tháng/).isVisible());
+    await page.getByText('Đã nhận tiền · Chờ phân bổ', { exact: true }).waitFor();
+    check('Counter receipt explains why debt remains after funds were received',
+      await page.getByText('Công nợ cập nhật khi khoản thu được phân bổ vào hóa đơn.', { exact: true }).isVisible());
 
     await page.getByRole('tab', { name: 'Thông báo' }).click();
     await page.getByText('Chào mừng cư dân', { exact: true }).waitFor();
@@ -149,6 +202,87 @@ const requestView = body => ({
     await page.getByRole('button', { name: 'Đánh dấu đã đọc' }).click();
     await page.getByText('0 thông báo chưa đọc', { exact: true }).waitFor();
     check('Resident can acknowledge notification without exposing event internals', await page.getByText(new RegExp(`Mã đối chiếu ${notificationCorrelation}`)).isVisible());
+
+    followup = { ...requestView({ unit_id: secondUnitId, category_id: categoryId, title: 'Đèn sảnh không sáng',
+      description: 'Đèn ở tầng hai không sáng.', priority: 'MEDIUM' }), status: 'WAITING_INFO', version: 4 };
+    followupQuestion = { id: randomUUID(), action: 'REQUEST_INFO', message: 'Cho biết đèn nằm ở phía nào của sảnh.', created_at: '2026-09-30T02:00:00Z' };
+    const noticeFor = (template_code, title) => ({ id: randomUUID(), template_code,
+      template_snapshot: { title, body: `Yêu cầu ${followup.code}`, service_request_id: followup.id, unit_id: secondUnitId },
+      delivery_status: 'PUBLISHED', delivered_at: null, read_at: null, correlation_id: randomUUID(), created_at: '2026-09-30T02:00:00Z' });
+    followupNotice = noticeFor('RESIDENT_REQUEST_NEEDS_INFO', 'Phản ánh cần bổ sung thông tin');
+    await page.getByRole('checkbox', { name: 'Hiện đã đọc' }).check();
+    await page.getByRole('button', { name: 'Mở để bổ sung' }).click();
+    await page.locator('.resident-followup-question').getByText(followupQuestion.message, { exact: true }).waitFor();
+    check('Follow-up opens a request from another authorized apartment even outside the first list page',
+      await page.getByLabel('Căn hộ đang xem', { exact: true }).inputValue() === secondUnitId
+      && await page.getByRole('heading', { name: followup.title, exact: true }).isVisible());
+    await page.waitForFunction(() => document.activeElement?.textContent === 'Đèn sảnh không sáng');
+    check('Notification navigation moves focus to the requested record');
+    await page.getByLabel('Thông tin bổ sung', { exact: true }).fill('Đèn cạnh cửa thang bộ bên trái.');
+    await page.getByRole('button', { name: 'Gửi bổ sung' }).click();
+    await progress.getByText('Đã tiếp nhận phản ánh', { exact: true }).waitFor();
+    check('The resident sends supplementary text from the same record', requests.some(item => item.body?.action === 'REPLY'
+      && item.path.includes(followup.id) && item.body.reason === 'Đèn cạnh cửa thang bộ bên trái.'));
+
+    followup = { ...followup, status: 'CLOSED', version: 6, resolved_at: '2026-09-30T04:00:00Z', closed_at: '2026-09-30T04:10:00Z',
+      resident_result: { summary: 'Đã thay bóng đèn và kiểm tra công tắc.', photo_id: resultPhotoId } };
+    followupNotice = noticeFor('RESIDENT_REQUEST_RESULT', 'Phản ánh đã xử lý xong');
+    await page.getByRole('tab', { name: 'Thông báo' }).click();
+    await page.getByRole('checkbox', { name: 'Hiện đã đọc' }).uncheck();
+    await page.getByRole('button', { name: 'Xem kết quả xử lý' }).click();
+    await progress.getByText('Đã thay bóng đèn và kiểm tra công tắc.').waitFor();
+    check('The result shows the shared summary and completion time', await progress.locator('time').getAttribute('datetime') === followup.resolved_at);
+    await progress.getByRole('button', { name: 'Xem ảnh kết quả' }).click();
+    await progress.getByRole('img', { name: 'Ảnh kết quả xử lý do Ban quản lý chia sẻ' }).waitFor();
+    await page.waitForFunction(() => document.querySelector('.resident-result-photo img')?.naturalWidth > 0);
+    check('The result photo opens through the scoped evidence route', requests.some(item => item.path.endsWith(`/evidence/${resultPhotoId}/content`)));
+
+    await progress.getByRole('button', { name: 'Vẫn còn sự cố', exact: true }).click();
+    await progress.getByLabel('Sự cố còn lại', { exact: true }).fill('Đèn ở cửa thang bộ vẫn chớp tắt.');
+    await progress.getByLabel('Ảnh sự cố (không bắt buộc)').setInputFiles({
+      name: 'anh-su-co.png', mimeType: 'image/png', buffer: resultPhoto,
+    });
+    await progress.getByRole('button', { name: 'Gửi cho Chăm sóc khách hàng' }).click();
+    await progress.getByRole('status').filter({ hasText: 'Chăm sóc khách hàng đang xem lại' }).waitFor();
+    const rechecks = requests.filter(item => item.path.endsWith(`/${followup.id}/recheck`));
+    check('One submission attaches the photo to the original request and shows pending review',
+      rechecks.length === 1 && Boolean(rechecks[0].idempotencyKey)
+      && rechecks[0].body.reason === followup.resident_recheck.message
+      && !await progress.getByRole('button', { name: 'Vẫn còn sự cố', exact: true }).isVisible());
+
+    followup = { ...followup, status: 'IN_PROGRESS', resident_result: null, resolved_at: null, closed_at: null,
+      technical_stage: 'PREPARING',
+      resident_recheck: { ...followup.resident_recheck, state: 'ACCEPTED', work_order_id: randomUUID() },
+      previous_results: [{ id: randomUUID(), published_at: '2026-09-30T04:10:00Z', photo_id: resultPhotoId,
+        summary: 'Đã thay bóng đèn và kiểm tra công tắc.' }] };
+    followupNotice = noticeFor('RESIDENT_REQUEST_RECHECK_REVIEWED', 'Đã xem lại phản ánh của bạn');
+    await page.getByRole('tab', { name: 'Thông báo' }).click();
+    await page.getByRole('button', { name: 'Xem phản hồi của Chăm sóc khách hàng' }).click();
+    await progress.getByText('Chăm sóc khách hàng đã chuyển yêu cầu sang tiếp tục xử lý').waitFor();
+    check('The review notification returns the resident to the original request',
+      await page.getByRole('heading', { name: followup.title, exact: true }).isVisible());
+    await progress.getByText('Chờ phân công kiểm tra lại', { exact: true }).waitFor();
+    await page.getByText('Kết quả các lần trước', { exact: true }).click();
+    const previousResult = page.locator('.resident-previous-results');
+    await previousResult.getByText(followup.previous_results[0].summary, { exact: true }).waitFor();
+    await previousResult.getByRole('button', { name: 'Xem ảnh kết quả' }).click();
+    await previousResult.getByRole('img').waitFor();
+    check('Residents see the pending assignment and retain the previously published result on the original request');
+    followup = { ...followup, technical_stage: 'PROCESSING' };
+    await progress.getByRole('button', { name: 'Cập nhật tiến độ' }).click();
+    await progress.getByText('Đang kiểm tra lại', { exact: true }).waitFor();
+    followup = { ...followup, technical_stage: 'RECHECK_CANCELLED',
+      resident_recheck: { ...followup.resident_recheck, state: 'REDISPATCH' } };
+    await progress.getByRole('button', { name: 'Cập nhật tiến độ' }).click();
+    await progress.getByText('Chờ điều phối lại', { exact: true }).waitFor();
+    check('A cancelled inspection keeps the resident request open');
+    followup = { ...followup, status: 'CLOSED', closed_at: '2026-09-30T06:10:00Z',
+      resident_recheck: { ...followup.resident_recheck, state: 'ACCEPTED' },
+      resident_result: { summary: 'Đã sửa lại đầu nối của đèn.' } };
+    await progress.getByRole('button', { name: 'Cập nhật tiến độ' }).click();
+    await progress.getByText('Có kết quả mới', { exact: true }).waitFor();
+    check('The same request shows inspection in progress and the newly published result',
+      await progress.getByText(followup.resident_result.summary, { exact: true }).isVisible());
 
     await page.setViewportSize({ width: 390, height: 844 });
     check('Resident layout remains within mobile viewport', await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth + 1));

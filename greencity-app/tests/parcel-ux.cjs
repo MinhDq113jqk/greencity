@@ -89,7 +89,7 @@ const evidencePng = Buffer.from(
     await page.getByLabel('Tên đăng nhập').fill(user.username);
     await page.getByLabel('Mật khẩu').fill('browser-only-password');
     await page.getByRole('button', { name: 'Đăng nhập', exact: true }).click();
-    await page.getByRole('navigation', { name: 'Điều hướng chính' }).getByRole('button', { name: 'Bưu phẩm & Bàn giao', exact: true }).click();
+    await page.getByRole('navigation', { name: 'Điều hướng chính' }).getByRole('button', { name: 'Bưu phẩm và bàn giao', exact: true }).click();
     await page.getByRole('heading', { name: 'Tiếp nhận và bàn giao bưu phẩm', exact: true }).waitFor();
     await page.getByText('P-UX-001', { exact: true }).first().waitFor();
     await page.getByRole('button', { name: 'Xem bằng chứng locker.png', exact: true }).click();
