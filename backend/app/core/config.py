@@ -30,6 +30,8 @@ class Settings(BaseSettings):
     gemini_api_key: SecretStr | None = None
     # Provider use is held off until quota, budget, and retention policy is approved.
     assistant_enabled: bool = False
+    assistant_triage_enabled: bool = False
+    assistant_knowledge_enabled: bool = False
     # Read only by the demo-data seed command. It stays optional so ordinary
     # application startup, migrations and runtime checks never need demo secrets.
     demo_seed_enabled: bool = False
@@ -50,6 +52,20 @@ class Settings(BaseSettings):
     vnpay_server_ip: str = "127.0.0.1"
     vnpay_return_url: str = ""
     vnpay_intent_ttl_seconds: int = Field(default=900, ge=300, le=3600)
+    vietqr_enabled: bool = False
+    vietqr_environment: Literal["sandbox", "production"] = "sandbox"
+    vietqr_tenant_id: UUID | None = None
+    vietqr_service_account_id: UUID | None = None
+    vietqr_api_username: str = ""
+    vietqr_api_password: SecretStr | None = None
+    vietqr_bank_code: str = ""
+    vietqr_bank_account: SecretStr | None = None
+    vietqr_bank_name_on_account: str = ""
+    vietqr_callback_username: str = ""
+    vietqr_callback_password: SecretStr | None = None
+    vietqr_callback_signing_key: SecretStr | None = None
+    vietqr_intent_ttl_seconds: int = Field(default=900, ge=300, le=3600)
+    timo_payment_demo_enabled: bool = False
     portal_public_url: str = "http://localhost:5173"
     recovery_token_ttl_seconds: int = Field(default=900, ge=300, le=3600)
     booking_hold_seconds: int = Field(default=1800, ge=300, le=86400)
@@ -61,6 +77,10 @@ class Settings(BaseSettings):
     smtp_password: SecretStr | None = None
     smtp_from_email: str = ""
     smtp_timeout_seconds: int = Field(default=15, ge=1, le=30)
+
+    @property
+    def timo_payment_demo_available(self) -> bool:
+        return self.timo_payment_demo_enabled and self.app_env in {"development", "test"}
 
     def auth_secret(self) -> str:
         value = self.secret_key.get_secret_value() if self.secret_key else ""

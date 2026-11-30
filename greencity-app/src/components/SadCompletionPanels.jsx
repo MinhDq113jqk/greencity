@@ -6,17 +6,42 @@ const lines = value => value.split('\n').map(v => v.trim()).filter(Boolean);
 const select = (rows, value, change, label) => <Field label={copyText(label)}><select required value={value} onChange={e => change(e.target.value)}><option value="">{copyText("Chọn")}</option>{rows?.map(r => <option key={r.id} value={r.id}>{copyText(r.label)}</option>)}</select></Field>;
 const contentFields = row => Object.fromEntries(['building_id', 'unit_id', 'kind', 'title', 'body', 'publish_at', 'starts_at', 'ends_at', 'document_id', 'policy'].map(k => [k, row[k]]));
 
+function localDateTime(value) {
+  if (!value) return '';
+  const date = new Date(value);
+  return new Date(date.getTime() - date.getTimezoneOffset() * 60000).toISOString().slice(0, 16);
+}
+
 export function ContentExecution({ client, row, unitId, manager, onDone }) {
   const [open, setOpen] = useState(false); const [title, setTitle] = useState(row.title); const [body, setBody] = useState(row.body); const [reason, setReason] = useState('');
   const [participants, setParticipants] = useState(''); const [basis, setBasis] = useState('');
   const [decisions, setDecisions] = useState([{ key: 'D1', title: '', owner_id: '', due_at: '' }]);
+  const [useForAssistant, setUseForAssistant] = useState(row.policy?.assistant_knowledge === true);
+  const [startsAt, setStartsAt] = useState(() => localDateTime(row.starts_at));
+  const [endsAt, setEndsAt] = useState(() => localDateTime(row.ends_at));
+  const guide = row.kind === 'GUIDE' && !row.unit_id;
   const history = usePortalData(client, `/content/${row.id}/chain`, { unit_id: unitId }, open);
   const options = usePortalData(client, '/completion-options', { building_id: row.building_id }, open && manager);
   const command = usePortalCommand(client, () => { history.refresh(); onDone?.(); });
   return <section className="portal-detail"><button type="button" className="button-secondary" aria-expanded={open} onClick={() => setOpen(v => !v)}>{copyText("Phiên bản & quyết định")}</button>{open && <>
     <State state={history} /><State state={command} /><Records items={history.data?.items}>{r => <><h3>{r.title}</h3><Badge status={r.status} /><p>{r.change_reason || copyText("Công bố đầu tiên")} · {when(r.publish_at)}</p></>}</Records>
-    {manager && ['DRAFT', 'REJECTED', 'PUBLISHED', 'CLOSED'].includes(row.status) && <form className="portal-form" onSubmit={e => { e.preventDefault(); command.run(`/content/${row.id}/revision`, { expected_version: row.version, reason, content: { ...contentFields(row), title, body, publish_at: new Date().toISOString() } }); }}>
-      <h3>{['DRAFT', 'REJECTED'].includes(row.status) ? copyText("Sửa bản nháp") : copyText("Tạo bản thay thế để trình duyệt")}</h3><Field label={copyText("Tiêu đề")} required minLength={3} maxLength={200} value={title} onChange={e => setTitle(e.target.value)} /><Field label={copyText("Nội dung")}><textarea required minLength={3} maxLength={20000} value={body} onChange={e => setBody(e.target.value)} /></Field><Field label={copyText("Lý do sửa / thay thế")} required minLength={3} maxLength={1000} value={reason} onChange={e => setReason(e.target.value)} /><button disabled={command.busy} className="resident-primary">{copyText("Lưu bản sửa")}</button>
+    {manager && ['DRAFT', 'REJECTED', 'PUBLISHED', 'CLOSED'].includes(row.status) && <form className="portal-form" onSubmit={e => {
+      e.preventDefault();
+      const content = { ...contentFields(row), title, body, publish_at: new Date().toISOString() };
+      if (guide) {
+        content.policy = { ...row.policy, assistant_knowledge: useForAssistant };
+        content.starts_at = startsAt ? new Date(startsAt).toISOString() : null;
+        content.ends_at = endsAt ? new Date(endsAt).toISOString() : null;
+      }
+      command.run(`/content/${row.id}/revision`, { expected_version: row.version, reason, content });
+    }}>
+      <h3>{['DRAFT', 'REJECTED'].includes(row.status) ? copyText("Sửa bản nháp") : copyText("Tạo bản thay thế để trình duyệt")}</h3><Field label={copyText("Tiêu đề")} required minLength={3} maxLength={200} value={title} onChange={e => setTitle(e.target.value)} /><Field label={copyText("Nội dung")}><textarea required minLength={3} maxLength={20000} value={body} onChange={e => setBody(e.target.value)} /></Field>
+      {guide && <>
+        <Field label={copyText("Hiệu lực từ")} type="datetime-local" value={startsAt} onChange={e => setStartsAt(e.target.value)} />
+        <Field label={copyText("Hết hiệu lực lúc")} type="datetime-local" value={endsAt} onChange={e => setEndsAt(e.target.value)} />
+        <label><input type="checkbox" checked={useForAssistant} onChange={e => setUseForAssistant(e.target.checked)} /> {copyText("Dùng làm nguồn cho GreenAssistant")}</label>
+      </>}
+      <Field label={copyText("Lý do sửa / thay thế")} required minLength={3} maxLength={1000} value={reason} onChange={e => setReason(e.target.value)} /><button disabled={command.busy} className="resident-primary">{copyText("Lưu bản sửa")}</button>
     </form>}
     {row.minutes?.participants && <><h3>{copyText("Biên bản")}</h3><p>{copyText("Tham gia: ")}{row.minutes.participants.join(', ')}</p><p>{phrase("Căn cứ kết quả: {0}", row.minutes.result_basis)}</p><Records items={row.minutes.decisions.map(d => ({ ...d, id: d.key }))}>{d => <><h4>{d.key} · {d.title}</h4><p>{copyText("Hạn: ")}{when(d.due_at)}{phrase(" · Đầu mối: {0}", d.owner_id)}</p></>}</Records></>}
     {manager && row.kind === 'MEETING' && row.status === 'PUBLISHED' && !row.minutes?.participants && <form className="portal-form" onSubmit={e => { e.preventDefault(); command.run(`/content/${row.id}/minutes`, { action: 'RECORD_MINUTES', expected_version: row.version, reason: basis, data: { participants: lines(participants), result_basis: basis, decisions: decisions.map(d => ({ ...d, due_at: new Date(d.due_at).toISOString() })) } }); }}>

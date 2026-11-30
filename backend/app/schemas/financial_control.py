@@ -22,6 +22,8 @@ class CommandData(PortalInput):
     effective_on: date | None = None
     account_number: str | None = Field(default=None,min_length=2,max_length=80)
     execution_reference: str | None = Field(default=None,min_length=3,max_length=150)
+    debt_reduction: Literal[True] | None = None
+    receipt_refund: Literal[True] | None = None
 
     @model_validator(mode='after')
     def distinct(self):
@@ -34,6 +36,7 @@ class CommandData(PortalInput):
 
 class CommandInput(PortalInput):
     expected_hash: str | None = Field(default=None, pattern=r'^[a-f0-9]{64}$')
+    submit_for_approval: bool = False
     kind: CommandKind
     period_id: UUID
     target_id: UUID
@@ -44,6 +47,12 @@ class CommandInput(PortalInput):
 
     @model_validator(mode='after')
     def complete(self):
+        if self.data.debt_reduction and self.kind != 'CREDIT':
+            raise ValueError('Giảm công nợ cần nghiệp vụ điều chỉnh ghi có.')
+        if self.data.receipt_refund and self.kind != 'PAYMENT_REFUND':
+            raise ValueError('Hoàn tiền theo biên lai cần nghiệp vụ hoàn tiền thu thừa.')
+        if self.submit_for_approval and (not (self.kind == 'ALLOCATE' or self.data.debt_reduction or self.data.receipt_refund) or not self.expected_hash):
+            raise ValueError('Cần xem trước đề nghị trước khi trình duyệt.')
         if self.kind in {'ALLOCATE','CREDIT_USE'} and not self.data.allocations:
             raise ValueError('Cần phân bổ cụ thể.')
         if self.kind == 'PERIOD_REOPEN' and (not self.data.expires_at or not self.data.allowed_kinds or not self.data.target_ids):
@@ -56,6 +65,12 @@ class CommandInput(PortalInput):
         if self.kind in monetary and self.amount_vnd <= 0:
             raise ValueError('Số tiền phải lớn hơn không.')
         return self
+
+
+class FinanceProposalUpdate(PortalInput):
+    amount_vnd: StrictInt = Field(gt=0,le=9999999999)
+    evidence_reference: str = Field(min_length=3,max_length=300)
+    expected_hash: str = Field(pattern=r'^[a-f0-9]{64}$')
 
 
 class ArInput(PortalInput):

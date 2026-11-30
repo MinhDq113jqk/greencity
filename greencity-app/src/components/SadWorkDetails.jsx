@@ -1,6 +1,6 @@
 import { codeLabel, message as copyText, phrase } from "../preferences/messages.js";
 import React, { useState } from 'react';
-import { Field, Records, State, usePortalCommand, usePortalData } from './PortalPanels';
+import { Field, Records, State, usePortalCommand, usePortalData, when } from './PortalPanels';
 import { fieldLabels } from '../data/operationalForms';
 
 export function StructuredDetails({ value }) {
@@ -24,7 +24,14 @@ export function MyWorkPanel({ client }) {
   const state = usePortalData(client, '/operations/my-work'); const command = usePortalCommand(client, state.refresh);
   const [forms, setForms] = useState({});
   const items = [...(state.data?.items || []), ...(state.data?.handoffs || [])];
-  return <section className="portal-detail"><h2>{copyText("Đào tạo, tiếp nhận & bàn giao của tôi")}</h2><State state={state} /><State state={command} /><Records items={items}>{row => {
+  return <section className="portal-detail"><h2>{copyText("Đào tạo, tiếp nhận & bàn giao của tôi")}</h2><State state={state} /><State state={command} />
+    {state.data && <section className="portal-detail">
+      <h3>{copyText('Ca làm việc của tôi')}</h3>
+      {state.data.shifts?.length ? <ul>{state.data.shifts.map(shift => <li key={shift.id}>
+        <strong>{shift.task}</strong><p>{when(shift.starts_at)} – {when(shift.ends_at)}</p>
+      </li>)}</ul> : <p>{copyText('Chưa có ca làm việc sắp tới.')}</p>}
+    </section>}
+    <Records items={items}>{row => {
     const form = forms[row.id] || {}; const action = row.kind === 'TRAINING' ? 'ACK_TRAINING' : row.kind === 'ROSTER' ? 'ACK_HANDOVER' : 'ACCEPT_WORK';
     const set = key => e => setForms(v => ({ ...v, [row.id]: { ...v[row.id], [key]: e.target.value } }));
     return <><h3>{row.title}</h3><StructuredDetails value={row.data} />{row.kind === 'TRAINING' && row.my_acknowledgement ? <section><p role="status">{copyText("Đã xác nhận đào tạo đúng phiên bản.")}</p><StructuredDetails value={row.my_acknowledgement} /></section> : <form onSubmit={e => { e.preventDefault(); command.run(`/operations/my-work/${row.id}/acknowledge`, { action, expected_version: row.version, reason: form.result, data: form }); }}><Field label={copyText("Kết quả / nội dung đã tiếp nhận")} required minLength={3} maxLength={1000} value={form.result || ''} onChange={set('result')} /><Field label={copyText("Căn cứ xác nhận")} required minLength={3} maxLength={1000} value={form.evidence_reference || ''} onChange={set('evidence_reference')} /><button className="resident-primary" disabled={command.busy}>{copyText("Xác nhận ")}{row.kind === 'TRAINING' ? copyText("đào tạo đúng phiên bản") : row.kind === 'ROSTER' ? copyText("nhận bàn giao") : copyText("nhận công việc")}</button></form>}</>;

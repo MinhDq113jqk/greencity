@@ -6,6 +6,7 @@ from concurrent.futures import ThreadPoolExecutor
 from datetime import UTC, datetime, timedelta
 from uuid import UUID, uuid4
 import pytest
+from fastapi.testclient import TestClient
 from sqlalchemy import select, func
 from app.core.security import hash_password
 from app.models.account import Account, AccountRole
@@ -150,6 +151,29 @@ def test_recovery_requires_configured_delivery(case, monkeypatch):
     with case['database'].get_session() as session:
         request = session.get(AccountRecovery, UUID(row['id']))
         assert request.status == 'PENDING' and request.token_hash is None
+
+
+def test_recovery_request_budget_is_source_scoped_and_keeps_one_pending_request(case):
+    client = case['client']
+    target = case['worker']
+    path = '/api/v1/auth/recovery/request'
+    body = {'username': target.username}
+    for _ in range(case['settings'].login_throttle_failure_threshold):
+        accepted = client.post(path, json=body)
+        assert accepted.status_code == 200
+    limited = client.post(path, json=body)
+    assert limited.status_code == 429
+    assert limited.json()['error']['code'] == 'ERR-RECOVERY-THROTTLED'
+    assert 1 <= int(limited.headers['retry-after']) <= case['settings'].login_throttle_base_backoff_seconds
+    with TestClient(client.app, client=('192.0.2.21', 50000)) as other_source:
+        other_response = other_source.post(path, json=body)
+    assert other_response.status_code == 200
+    assert other_response.json() == accepted.json()
+    with case['database'].get_session() as session:
+        pending_count = session.scalar(select(func.count()).select_from(AccountRecovery).where(
+            AccountRecovery.account_id == target.id, AccountRecovery.status == 'PENDING',
+        ))
+        assert pending_count == 1
 
 
 @pytest.mark.parametrize('invalidate', ['sessions', 'roles', 'locked', 'purpose', 'expired', 'not-delivered'])

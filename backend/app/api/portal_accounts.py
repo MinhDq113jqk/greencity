@@ -17,7 +17,7 @@ from app.services.portal_mail import require_smtp, send_recovery
 from app.services.account_control import recovery_authority, token_digest, revoke_sessions, is_tenant_admin
 from app.services.login_throttle import (load_active_throttle, lock_login_identity,
     lock_new_identity_admission, recovery_identity_key, login_throttle_has_capacity,
-    prune_expired_login_identities, record_login_failure)
+    prune_expired_login_identities, record_recovery_request, retry_after_seconds)
 
 router = APIRouter(tags=["Resident account recovery"])
 PUBLIC_RESPONSE = {"message": "Nếu tài khoản hợp lệ, Ban quản lý sẽ tiếp nhận yêu cầu. Hãy liên hệ Ban quản lý để xác minh danh tính.", "mode": "VERIFIED_SUPPORT"}
@@ -26,23 +26,30 @@ PUBLIC_RESPONSE = {"message": "Nếu tài khoản hợp lệ, Ban quản lý s�
 @router.post("/auth/recovery/request")
 def request_recovery(body: RecoveryInput, request: Request):
     settings = request.app.state.settings
+    client_ip = request.client.host if request.client else None
     with request.app.state.database.get_session() as session:
-        now = session.scalar(select(func.now()))
-        identity = recovery_identity_key(body.username, settings.auth_secret())
+        identity = recovery_identity_key(client_ip, body.username, settings.auth_secret())
         lock_login_identity(session, identity)
+        now = session.scalar(select(func.clock_timestamp()))
         prune_expired_login_identities(session, now, settings)
         state = load_active_throttle(session, identity, now, settings)
         if state is not None and state.locked_until and state.locked_until > now:
+            retry_after = retry_after_seconds(state, now)
             session.commit()
-            raise AppError("ERR-RECOVERY-THROTTLED", "Vui lòng đợi trước khi gửi lại yêu cầu.", 429)
+            raise AppError("ERR-RECOVERY-THROTTLED", "Vui lòng đợi trước khi gửi lại yêu cầu.", 429,
+                           headers={"Retry-After": str(retry_after)})
         if state is None:
             lock_new_identity_admission(session)
             if not login_throttle_has_capacity(session, settings):
                 session.commit()
-                raise AppError("ERR-RECOVERY-THROTTLED", "Vui lòng thử lại sau.", 429)
-        record_login_failure(session, identity, state, now, settings)
+                raise AppError("ERR-RECOVERY-THROTTLED", "Vui lòng thử lại sau.", 429,
+                               headers={"Retry-After": str(settings.login_throttle_base_backoff_seconds)})
+        # Count public requests uniformly without treating them as failed logins.
+        record_recovery_request(session, identity, state, now, settings)
+        session.commit()
+
         accounts = session.scalars(select(Account).where(Account.username == body.username,
-            Account.is_active.is_(True)).limit(2)).all()
+            Account.is_active.is_(True)).limit(2).with_for_update()).all()
         if len(accounts) == 1:
             account = accounts[0]
             roles = set(session.scalars(select(AccountRole.role).where(AccountRole.account_id == account.id, AccountRole.effective_at())))

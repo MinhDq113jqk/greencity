@@ -1,11 +1,11 @@
 import { errorMessage, roleLabels, message as copyText, phrase } from "../preferences/messages.js";
 import React from 'react';
-import { LayoutDashboard, CheckSquare, Wrench, Sparkles, ShieldCheck, Package, Users, BadgePercent, Upload, Bell, PanelLeftClose, PanelLeftOpen, Building, LogOut, ChevronRight } from 'lucide-react';
+import { LayoutDashboard, CalendarDays, CheckSquare, Wrench, Sparkles, ShieldCheck, Package, Users, BadgePercent, Upload, Bell, PanelLeftClose, PanelLeftOpen, Building, LogOut, ChevronRight } from 'lucide-react';
 import { GreenCityLogo } from './GreenCityLogo';
 
-const icons = { LayoutDashboard, CheckSquare, Wrench, Sparkles, ShieldCheck, Package, Users, BadgePercent, Upload, Bell };
+const icons = { LayoutDashboard, CalendarDays, CheckSquare, Wrench, Sparkles, ShieldCheck, Package, Users, BadgePercent, Upload, Bell };
 const groups = [
-  { label: 'Không gian làm việc', ids: ['overview', 'tasks', 'workforce', 'assistant'] },
+  { label: 'Không gian làm việc', ids: ['overview', 'schedule', 'tasks', 'workforce', 'assistant'] },
   { label: 'Vận hành khu đô thị', ids: ['maintenance', 'cleaning', 'security', 'parcels', 'residents', 'portal', 'finance'] },
   { label: 'Dữ liệu căn hộ', ids: ['imports'] },
   { label: 'Thông báo', ids: ['notifications'] },
@@ -56,7 +56,7 @@ export const Sidebar = ({ currentTab, setCurrentTab, navItems, collapsed, setCol
           if (!item) return null;
           const Icon = icons[item.icon];
           const count = id === 'tasks' ? taskCount : id === 'notifications' ? unreadCount : null;
-          return <button key={id} type="button" onClick={() => setCurrentTab(id)} aria-current={currentTab === id ? 'page' : undefined}
+          return <button key={id} type="button" data-nav={id} onClick={() => setCurrentTab(id)} aria-current={currentTab === id ? 'page' : undefined}
             aria-label={copyText(item.label)} title={copyText(item.label)} className={`nav-item ${currentTab === id ? 'is-active' : ''}`}>
             <Icon size={19} aria-hidden="true" /><span className="sidebar-copy nav-label">{copyText(item.label)}</span>
             {count > 0 && <span className="nav-count sidebar-copy">{count}</span>}

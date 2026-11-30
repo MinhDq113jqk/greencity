@@ -43,7 +43,7 @@ def create_adjustment(body: FinancialAdjustmentInput, request: Request, context:
         if body.kind == 'CREDIT' and body.amount_vnd > invoice.total_vnd:
             raise AppError('ERR-ADJUSTMENT-AMOUNT', 'Điều chỉnh vượt giá trị hóa đơn.', 422)
         if body.kind == 'REFUND':
-            if intent.status != 'PAID' or intent.unit_id != unit.id or intent.invoice_id != invoice.id:
+            if intent.provider != 'VNPAY' or intent.status != 'PAID' or intent.unit_id != unit.id or intent.invoice_id != invoice.id:
                 raise AppError('ERR-REFUND-SOURCE', 'Cần giao dịch VNPay đã xác nhận của hóa đơn này.', 409)
             from app.services.financial_control import guard_payment_decisions
             guard_payment_decisions(session,intent.payment_id,provider=True)

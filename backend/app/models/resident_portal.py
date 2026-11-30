@@ -307,12 +307,16 @@ class PortalPaymentIntent(IdentityTimestampMixin, PortalScope, Base):
     __tablename__ = "portal_payment_intents"
     __table_args__ = portal_scope(__tablename__) + (
         UniqueConstraint("reference", name="uq_portal_payment_intents_reference"),
-        UniqueConstraint("provider_transaction", name="uq_portal_payment_intents_provider"),
+        UniqueConstraint("provider", "provider_transaction", name="uq_portal_payment_intents_provider"),
+        CheckConstraint("provider IN ('VNPAY','VIETQR')", name="portal_payment_intents_provider"),
         CheckConstraint("amount_vnd > 0", name="portal_payment_intents_amount"),
         CheckConstraint("status IN ('PENDING','PAID','FAILED','EXPIRED','RECONCILIATION')", name="portal_payment_intents_status"),
     )
     invoice_id: Mapped[UUID] = mapped_column(ForeignKey("greencity.billing_invoices.id"), nullable=False)
     reference: Mapped[str] = mapped_column(String(64), nullable=False)
+    provider: Mapped[str] = mapped_column(String(8), nullable=False, default="VNPAY", server_default="VNPAY")
+    vietqr_bank_account: Mapped[str | None] = mapped_column(String(64))
+    vietqr_payload: Mapped[str | None] = mapped_column(String(1000))
     amount_vnd: Mapped[int] = mapped_column(BigInteger, nullable=False)
     status: Mapped[str] = mapped_column(String(24), nullable=False, default="PENDING")
     expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)

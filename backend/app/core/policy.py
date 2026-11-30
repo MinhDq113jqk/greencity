@@ -54,6 +54,7 @@ class UserContext:
     role_grants: tuple[UnitGrant, ...] = ()
     resident_person_id: UUID | None = None
     resident_unit_ids: tuple[UUID, ...] = ()
+    resident_limited_unit_ids: tuple[UUID, ...] = ()
     resident_delegations: tuple[tuple[UUID, tuple[str, ...]], ...] = ()
     resident_delegation_grantors: tuple[tuple[UUID, UUID, tuple[str, ...]], ...] = ()
     must_change_password: bool = False
@@ -62,9 +63,12 @@ class UserContext:
         return "admin" in self.roles
 
     def resident_units_for(self, permission: str) -> tuple[UUID, ...]:
-        return tuple(dict.fromkeys((*self.resident_unit_ids, *(
+        direct = self.resident_unit_ids
+        if permission in {"finance", "documents", "payment"}:
+            direct = tuple(unit for unit in direct if unit not in self.resident_limited_unit_ids)
+        return tuple(dict.fromkeys((*direct, *(
             unit_id for unit_id, permissions in self.resident_delegations
-            if permission in permissions
+            if permission in permissions and (permission != "payment" or unit_id in self.resident_unit_ids)
         ))))
 
     def can_access_site(self, site_id: UUID) -> bool:
@@ -158,6 +162,7 @@ def context_for_account(session: Session, account: Account,
         resident_scope_rows = session.execute(select(
             UnitPersonRelationship.site_id,
             UnitPersonRelationship.unit_id,
+            UnitPersonRelationship.limited_access,
         ).distinct().where(
             UnitPersonRelationship.person_id.in_(person_ids),
             UnitPersonRelationship.tenant_id == account.tenant_id,
@@ -226,9 +231,11 @@ def context_for_account(session: Session, account: Account,
         known_role,
         or_(role_scope, and_(AccountRole.role == "admin", AccountRole.site_id.is_(None))),
     )).all()
-    resident_unit_ids = tuple(
+    resident_unit_ids = tuple(dict.fromkeys(
         row.unit_id for row in resident_scope_rows if row.site_id == active_site_id
-    )
+    ))
+    unrestricted = {row.unit_id for row in resident_scope_rows if row.site_id == active_site_id and not row.limited_access}
+    limited = tuple(unit for unit in resident_unit_ids if unit not in unrestricted)
     resident_delegations = tuple((row.unit_id, tuple(row.permissions)) for row in delegation_rows
                                 if row.site_id == active_site_id)
     role_names = {grant.role for grant in roles}
@@ -250,6 +257,7 @@ def context_for_account(session: Session, account: Account,
         role_grants=role_grants,
         resident_person_id=account.person_id if resident_unit_ids or resident_delegations else None,
         resident_unit_ids=resident_unit_ids,
+        resident_limited_unit_ids=limited,
         resident_delegations=resident_delegations,
         resident_delegation_grantors=tuple((row.unit_id, row.account_id, tuple(row.permissions)) for row in delegation_rows if row.site_id == active_site_id),
         must_change_password=account.must_change_password,

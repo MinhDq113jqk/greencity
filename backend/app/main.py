@@ -1,6 +1,7 @@
 import logging
-from contextlib import asynccontextmanager
+from contextlib import AsyncExitStack, asynccontextmanager
 
+import httpx
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 
@@ -26,6 +27,7 @@ from app.api.portal_accounts import router as portal_accounts_router
 from app.api.portal_adjustments import router as portal_adjustments_router
 from app.api.portal_control import router as portal_control_router
 from app.api.account_administration import router as account_administration_router
+from app.api.resident_registration import router as resident_registration_router
 from app.api.operational_ledgers import router as operational_ledgers_router
 from app.api.operations_records import router as operations_records_router
 from app.api.sad_work import router as sad_work_router
@@ -36,6 +38,8 @@ from app.core.database import Database
 from app.core.exceptions import register_exception_handlers
 from app.middleware.correlation_id import CorrelationMiddleware
 from app.schemas.errors import ERROR_RESPONSES
+from app.services.gemini_client import GeminiClient
+from app.services.local_assistant_client import LocalAssistantClient
 
 
 def create_app(settings: Settings | None = None, database: Database | None = None) -> FastAPI:
@@ -46,7 +50,14 @@ def create_app(settings: Settings | None = None, database: Database | None = Non
     async def lifespan(app: FastAPI):
         app.state.database = database if database is not None else Database(settings)
         try:
-            yield
+            async with AsyncExitStack() as resources:
+                if settings.assistant_enabled:
+                    gemini_http = await resources.enter_async_context(httpx.AsyncClient())
+                    app.state.gemini_client = GeminiClient(gemini_http)
+                if settings.assistant_triage_enabled or settings.assistant_knowledge_enabled:
+                    local_http = await resources.enter_async_context(httpx.AsyncClient(trust_env=False))
+                    app.state.local_assistant_client = LocalAssistantClient(local_http)
+                yield
         finally:
             if database is None:
                 app.state.database.close()
@@ -85,6 +96,9 @@ def create_app(settings: Settings | None = None, database: Database | None = Non
     app.include_router(resident_service_requests_router, prefix="/api/v1")
     app.include_router(resident_billing_router, prefix="/api/v1")
     app.include_router(resident_notifications_router, prefix="/api/v1")
+    app.include_router(resident_registration_router, prefix="/api/v1")
+    from app.api.staff_provisioning import router as staff_provisioning_router
+    app.include_router(staff_provisioning_router, prefix="/api/v1")
     app.include_router(maintenance_router, prefix="/api/v1")
     app.include_router(cleaning_router, prefix="/api/v1")
     app.include_router(security_router, prefix="/api/v1")
@@ -107,7 +121,7 @@ def create_app(settings: Settings | None = None, database: Database | None = Non
                        allow_credentials=False, allow_methods=["GET", "POST", "PATCH"],
                        allow_headers=["Authorization", "Content-Type", "Idempotency-Key",
                                       "X-Correlation-ID", "X-File-Name"],
-                       expose_headers=["X-Correlation-ID", "Retry-After"])
+                       expose_headers=["X-Correlation-ID", "Retry-After", "Content-Disposition"])
 
     # Outer scoped middleware also sees the safe 500 response from the
     # correlation layer when an auth or assistant handler fails unexpectedly.

@@ -1,0 +1,130 @@
+from datetime import date, datetime, time, timedelta, timezone
+from uuid import UUID
+
+from sqlalchemy import or_, select
+
+from app.models.maintenance import MaintenanceOccurrence
+from app.models.operational_control import OperationsRecord, StaffCalendarEntry
+from app.models.operations import CleaningRoute, CleaningShift, CleaningTask, SecurityShift
+from app.models.service import ServiceRequest, WorkOrder
+from app.services.resident_portal import staff_conditions
+from app.services.sad_completion import sla_deadline
+
+WORKFORCE = ('admin', 'director', 'cskh', 'accountant', 'technical_lead', 'technician', 'cleaning', 'security')
+CALENDAR_ZONE = timezone(timedelta(hours=7))
+
+
+def personal_conditions(context):
+    return (*context.scope_conditions(StaffCalendarEntry), StaffCalendarEntry.account_id == context.account_id)
+
+
+def _calendar_timestamp(value):
+    parsed = datetime.fromisoformat(value)
+    return parsed if parsed.utcoffset() is not None else parsed.replace(tzinfo=CALENDAR_ZONE)
+
+
+def staff_calendar(session, context, day: date):
+    start = datetime.combine(day, time.min, CALENDAR_ZONE)
+    end = start + timedelta(days=7)
+
+    def scoped(model):
+        return (*context.scope_conditions(model), *staff_conditions(context, model, WORKFORCE))
+
+    def overlaps(starts_at, ends_at):
+        return starts_at < end, ends_at > start
+
+    items = []
+    backlog = []
+
+    def schedule(row, kind, title, starts_at, ends_at=None):
+        if starts_at < end and (ends_at > start if ends_at is not None else starts_at >= start):
+            items.append({
+                "id": row.id, "kind": kind, "title": title, "status": row.status,
+                "starts_at": starts_at, "ends_at": ends_at, "version": row.version if kind == "PERSONAL" else None,
+            })
+
+    def pending_work(row, kind, title, due_at=None, waiting=False):
+        backlog.append({
+            "id": row.id, "kind": kind, "title": title,
+            "status": "WAITING_ACK" if waiting else row.status, "due_at": due_at,
+        })
+
+    personal = session.scalars(select(StaffCalendarEntry).where(
+        *personal_conditions(context), StaffCalendarEntry.status == "PLANNED",
+        *overlaps(StaffCalendarEntry.starts_at, StaffCalendarEntry.ends_at),
+    ))
+    for row in personal:
+        schedule(row, "PERSONAL", row.title, row.starts_at, row.ends_at)
+
+    operations = select(OperationsRecord).where(*scoped(OperationsRecord))
+    profiles = {str(identifier) for identifier in session.scalars(operations.with_only_columns(
+        OperationsRecord.id,
+    ).where(OperationsRecord.kind == "STAFF", OperationsRecord.status == "APPROVED",
+            OperationsRecord.data["account_id"].as_string() == str(context.account_id)))}
+
+    active_rosters = set()
+    if profiles:
+        rosters = session.scalars(operations.where(
+            OperationsRecord.kind == "ROSTER", OperationsRecord.data["staff_id"].as_string().in_(profiles),
+            OperationsRecord.status.in_(("APPROVED", "IN_PROGRESS", "COMPLETED")),
+        ))
+        for roster in rosters:
+            schedule(roster, "ROSTER", roster.data["task"], _calendar_timestamp(roster.data["starts_at"]),
+                     _calendar_timestamp(roster.data["ends_at"]))
+            if roster.status != "COMPLETED":
+                active_rosters.add(str(roster.id))
+        for training in session.scalars(operations.where(
+            OperationsRecord.kind == "TRAINING", OperationsRecord.status.in_(("APPROVED", "COMPLETED")),
+        )):
+            if profiles.intersection(training.data["staff_ids"]):
+                schedule(training, "TRAINING", training.title, _calendar_timestamp(training.data["scheduled_at"]))
+
+    assigned = {"WORK_ORDER": set(), "CLEANING": set(), "SECURITY": set()}
+    if active_rosters:
+        for data in session.scalars(operations.with_only_columns(OperationsRecord.data).where(
+            OperationsRecord.kind == "WORK_ASSIGNMENT", OperationsRecord.status == "APPROVED",
+            OperationsRecord.data["roster_id"].as_string().in_(active_rosters),
+        )):
+            assigned[data["target_type"]].add(UUID(data["target_id"]))
+
+    def ownership(model, kind):
+        return or_(model.assigned_to_id == context.account_id, model.id.in_(assigned[kind]))
+
+    work_orders = session.execute(select(WorkOrder, MaintenanceOccurrence.due_at, ServiceRequest).outerjoin(
+        MaintenanceOccurrence, MaintenanceOccurrence.id == WorkOrder.maintenance_occurrence_id,
+    ).outerjoin(
+        ServiceRequest, (ServiceRequest.id == WorkOrder.service_request_id)
+        & (ServiceRequest.building_id == WorkOrder.building_id) & (ServiceRequest.site_id == WorkOrder.site_id),
+    ).where(*scoped(WorkOrder), ownership(WorkOrder, "WORK_ORDER"),
+            WorkOrder.status.not_in(("COMPLETED", "CLOSED", "CANCELLED"))))
+    for row, due, request in work_orders:
+        pending_work(row, "WORK_ORDER", row.title, sla_deadline(request) if request else due,
+                     row.id in assigned["WORK_ORDER"])
+
+    shifts = session.scalars(select(SecurityShift).where(
+        *scoped(SecurityShift), ownership(SecurityShift, "SECURITY"), SecurityShift.status != "CANCELLED",
+        *overlaps(SecurityShift.scheduled_start_at, SecurityShift.scheduled_end_at),
+    ))
+    for shift in shifts:
+        schedule(shift, "SECURITY", "Ca trực an ninh", shift.scheduled_start_at, shift.scheduled_end_at)
+
+    cleaning_shifts = session.execute(select(CleaningShift, CleaningRoute.name).join(
+        CleaningRoute, CleaningRoute.id == CleaningShift.route_id,
+    ).join(CleaningTask, CleaningTask.shift_id == CleaningShift.id).where(
+        *scoped(CleaningShift), ownership(CleaningTask, "CLEANING"), CleaningShift.status != "CANCELLED",
+        CleaningTask.status != "CANCELLED", *overlaps(CleaningShift.scheduled_start_at, CleaningShift.scheduled_end_at),
+    )).unique()
+    for shift, route in cleaning_shifts:
+        schedule(shift, "CLEANING", route, shift.scheduled_start_at, shift.scheduled_end_at)
+
+    requests = session.scalars(select(ServiceRequest).where(
+        *scoped(ServiceRequest), ServiceRequest.owner_account_id == context.account_id,
+        ServiceRequest.status.not_in(("CLOSED", "CANCELLED")),
+    ))
+    for row in requests:
+        due = None if row.status == "RESOLVED" else sla_deadline(row)
+        pending_work(row, "SERVICE_REQUEST", row.title, due)
+
+    items.sort(key=lambda item: (item["starts_at"], item["title"], item["id"]))
+    backlog.sort(key=lambda item: (item["due_at"] or datetime.max.replace(tzinfo=timezone.utc), item["title"], item["id"]))
+    return {"day": day, "starts_at": start, "ends_at": end, "items": items, "unscheduled": backlog}

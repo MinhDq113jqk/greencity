@@ -45,7 +45,9 @@ def test_login_throttle_key_is_domain_separated_opaque_and_stable():
     assert key == login_identity_key("::ffff:192.0.2.10", "unknown.user", "server-secret")
     assert key != login_identity_key("192.0.2.11", "unknown.user", "server-secret")
     assert key != login_identity_key("192.0.2.10", "unknown.user", "other-secret")
-    assert key != recovery_identity_key("unknown.user", "server-secret")
+    recovery_key = recovery_identity_key("192.0.2.10", "unknown.user", "server-secret")
+    assert key != recovery_key
+    assert recovery_key != recovery_identity_key("192.0.2.11", "unknown.user", "server-secret")
     assert "192.0.2.10" not in key
     assert "unknown.user" not in key
 

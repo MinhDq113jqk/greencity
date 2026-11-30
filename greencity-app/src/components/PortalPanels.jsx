@@ -6,7 +6,7 @@ import './portal-workspace.css';
 export const PORTAL_LABELS = {
   ENTERED: 'Đang gửi xe', EXITED: 'Đã ra', RECONCILED: 'Đã đối chiếu', AVAILABLE: 'Sẵn có', DISCARDED: 'Đã loại', SENT: 'Đã gửi', NOT_CONFIGURED: 'Chưa cấu hình kết nối', SUPERSEDED: 'Đã được thay thế', SUCCEEDED: 'Chạy đạt', PART_PAID: 'Đã chi một phần', SETTLED: 'Đã hoàn ứng', HOST_CONFIRMED: 'Đã xác nhận tiếp đón', EXPLAINED: 'Đã giải trình', APPEALED: 'Đang xem xét lại', DECIDED: 'Đã quyết định', ABSENT: 'Vắng mặt', UNKNOWN: 'Cần đối chiếu kết quả gửi', QUEUED: 'Trong hàng đợi', IN_PROGRESS: 'Đang thực hiện', POSTED: 'Đã ghi sổ',
   SUBMITTED: 'Đã gửi', WAITING_INFO: 'Cần bổ sung', APPROVED: 'Đã duyệt', REJECTED: 'Từ chối',
-  CANCELLED: 'Đã hủy', COMPLETED: 'Hoàn tất', REVOKED: 'Thu hồi', PENDING: 'Chờ xử lý',
+  CANCELLED: 'Đã hủy', COMPLETED: 'Hoàn tất', EXECUTED: 'Đã ghi nhận', REVOKED: 'Thu hồi', PENDING: 'Chờ xử lý',
   WAITING: 'Danh sách chờ', OFFERED: 'Được mời nhận suất', ACTIVE: 'Đang hoạt động', PAUSED: 'Tạm dừng',
   AWAITING_DEPOSIT: 'Chờ đủ cọc', CONFIRMED: 'Đã xác nhận', CHECKED_IN: 'Đang sử dụng', NO_SHOW: 'Không đến',
   AWAITING_FUNDS: 'Chờ nhận tiền', HELD: 'Đang giữ cọc', RELEASED: 'Đã giải tỏa', CLOSED: 'Đã kết thúc',
@@ -107,12 +107,20 @@ export function ResidentProfilePanel({ profile, unitId, onOpenDossiers }) {
   </Page>;
 }
 
+const delegationPermissions = {
+  profile: 'Xem hồ sơ', documents: 'Tài liệu', requests: 'Yêu cầu dịch vụ',
+  parking: 'Xe/thẻ', booking: 'Đặt tiện ích', payment: 'Thanh toán phí căn hộ',
+};
+
 export function DossierForm({ unitId, command, isOwner }) {
   const [kind, setKind] = useState('PROFILE_CHANGE'); const [values, setValues] = useState({ title: '', valid_from: today(), valid_to: '', full_name: '', phone: '', email: '', target_username: '', delegate_username: '', contract_reference: '', description: '', contractor: '', ownership_ratio: '1' });
-  const [permissions, setPermissions] = useState(['profile', 'documents']);
+  const [permissions, setPermissions] = useState([]);
+  const needsPermission = kind === 'DELEGATION' && permissions.length === 0;
   const set = field => event => setValues(previous => ({ ...previous, [field]: event.target.value }));
   const submit = async event => {
-    event.preventDefault(); let data = {};
+    event.preventDefault();
+    if (needsPermission) return;
+    let data = {};
     if (kind === 'PROFILE_CHANGE') data = { full_name: values.full_name, ...(values.phone ? { phone: values.phone } : {}), ...(values.email ? { email: values.email } : {}) };
     if (kind === 'MOVE_IN') data = { full_name: values.full_name, relationship_type: 'family_member' };
     if (kind === 'LEASE') data = { target_person_id: values.target_username, contract_reference: values.contract_reference };
@@ -120,7 +128,10 @@ export function DossierForm({ unitId, command, isOwner }) {
     if (kind === 'TRANSFER') data = { target_username: values.target_username, ownership_ratio: values.ownership_ratio };
     if (kind === 'RENOVATION') data = { description: values.description, contractor: values.contractor };
     const result = await command.run('/dossiers', { unit_id: unitId, kind, title: values.title, valid_from: values.valid_from, valid_to: values.valid_to || null, data });
-    if (result) setValues(previous => ({ ...previous, title: '', description: '' }));
+    if (result) {
+      setValues(previous => ({ ...previous, title: '', description: '' }));
+      setPermissions([]);
+    }
   };
   return <form className="surface portal-form" onSubmit={submit}><h2>{copyText("Gửi hồ sơ mới")}</h2><div className="portal-grid">
     <Field label={copyText("Loại hồ sơ")}><select value={kind} onChange={event => setKind(event.target.value)}>{Object.entries(DOSSIER_KINDS).filter(([key]) => isOwner || ['PROFILE_CHANGE', 'MOVE_OUT', 'ABSENCE', 'RETURN'].includes(key)).map(([key, label]) => <option key={key} value={key}>{copyText(label)}</option>)}</select></Field>
@@ -131,9 +142,19 @@ export function DossierForm({ unitId, command, isOwner }) {
     {kind === 'PROFILE_CHANGE' && <><Field label={copyText("Số điện thoại")} type="tel" maxLength={30} value={values.phone} onChange={set('phone')} /><Field label={copyText("Địa chỉ thư điện tử")} type="email" maxLength={254} value={values.email} onChange={set('email')} /></>}{['LEASE', 'TRANSFER'].includes(kind) && <Field label={copyText("Mã người thuê (hợp đồng) / tên đăng nhập người nhận (chuyển nhượng)")} value={values.target_username} onChange={set('target_username')} required />}
     {kind === 'LEASE' && <Field label={copyText("Mã hợp đồng thuê")} value={values.contract_reference} onChange={set('contract_reference')} required />}
     {kind === 'TRANSFER' && <Field label={copyText("Tỷ lệ chuyển nhượng (1 = toàn phần)")} type="number" min="0.0001" max="1" step="0.0001" value={values.ownership_ratio} onChange={set('ownership_ratio')} required />}
-    {kind === 'DELEGATION' && <><Field label={copyText("Tên đăng nhập người được ủy quyền")} value={values.delegate_username} onChange={set('delegate_username')} required /><fieldset className="portal-permissions"><legend>{copyText("Phạm vi ủy quyền")}</legend>{[['profile', 'Xem hồ sơ'], ['documents', 'Tài liệu'], ['requests', 'Yêu cầu dịch vụ'], ['parking', 'Xe/thẻ'], ['booking', 'Đặt tiện ích']].map(([key, label]) => <label key={key}><input type="checkbox" checked={permissions.includes(key)} onChange={event => setPermissions(previous => event.target.checked ? [...previous, key] : previous.filter(value => value !== key))} />{copyText(label)}</label>)}</fieldset></>}
+    {kind === 'DELEGATION' && <>
+      <Field label="Tên đăng nhập người được ủy quyền" value={values.delegate_username} onChange={set('delegate_username')} required />
+      <fieldset className="portal-permissions"><legend>{copyText('Phạm vi ủy quyền')}</legend>
+        {Object.entries(delegationPermissions).map(([key, label]) => <label key={key}>
+          <input type="checkbox" checked={permissions.includes(key)} onChange={event => setPermissions(previous =>
+            event.target.checked ? [...previous, key] : previous.filter(value => value !== key))} />{copyText(label)}
+        </label>)}
+      </fieldset>
+      {needsPermission && <p>{copyText('Chọn ít nhất một quyền để gửi hồ sơ.')}</p>}
+      {permissions.includes('payment') && <p>{copyText('Người nhận quyền cần có tài khoản đã liên kết với căn hộ này.')}</p>}
+    </>}
     {kind === 'RENOVATION' && <><Field label={copyText("Nội dung thi công")} value={values.description} onChange={set('description')} minLength={3} required /><Field label={copyText("Nhà thầu / đơn vị thi công")} value={values.contractor} onChange={set('contractor')} required /></>}
-  </div><p className="portal-help">{copyText("Sau khi gửi, mở hồ sơ để bổ sung tài liệu PDF hoặc ảnh. Thông tin có hiệu lực sau khi Ban quản lý xử lý.")}</p><button className="resident-primary" disabled={command.busy} type="submit">{command.busy ? copyText("Đang gửi…") : copyText("Gửi hồ sơ")}</button></form>;
+  </div><p className="portal-help">{copyText("Sau khi gửi, mở hồ sơ để bổ sung tài liệu PDF hoặc ảnh. Thông tin có hiệu lực sau khi Ban quản lý xử lý.")}</p><button className="resident-primary" disabled={command.busy || needsPermission} type="submit">{command.busy ? copyText("Đang gửi…") : copyText("Gửi hồ sơ")}</button></form>;
 }
 
 function DossierDetail({ row, client, unitId, onChange, manager = false }) {
@@ -146,7 +167,7 @@ function DossierDetail({ row, client, unitId, onChange, manager = false }) {
   const [renovationAllowed, setRenovationAllowed] = useState([]); const [renovationReason, setRenovationReason] = useState('');
   return <div className="portal-detail"><State state={detail} /><State state={command} /><p>{data.decision_reason}</p>
     <State state={{ error: downloadError }} /><ul>{documents.data?.items?.filter(d => d.dossier_id === data.id).map(d => <li key={d.id}><button className="button-secondary" onClick={async () => { try { const result = await client.downloadPortalDocument(d.id, data.unit_id || unitId); const url = URL.createObjectURL(result.blob); const a = document.createElement("a"); a.href = url; a.download = result.filename; a.click(); setTimeout(() => URL.revokeObjectURL(url), 1000); } catch (error) { setDownloadError(error); } }}>{phrase("{0} · phiên bản {1}", d.title, d.content_version)}</button></li>)}</ul><p>{copyText("Hiệu lực ")}{data.valid_from}{data.valid_to ? ` → ${data.valid_to}` : ''}</p>
-    <dl className="portal-facts">{Object.entries(data.data || {}).map(([key, value]) => <div key={key}><dt>{copyText({ full_name: 'Họ tên', phone: 'Điện thoại', email: 'Email', target_username: 'Người nhận', delegate_username: 'Người được ủy quyền', contractor: 'Nhà thầu', description: 'Nội dung', contract_reference: 'Hợp đồng', ownership_ratio: 'Tỷ lệ', permissions: 'Phạm vi', allowed_operations: 'Nghiệp vụ được phép khi thi công' }[key]) || key}</dt><dd>{Array.isArray(value) ? value.join(', ') : String(value)}</dd></div>)}</dl>
+    <dl className="portal-facts">{Object.entries(data.data || {}).map(([key, value]) => <div key={key}><dt>{copyText({ full_name: 'Họ tên', phone: 'Điện thoại', email: 'Email', target_username: 'Người nhận', delegate_username: 'Người được ủy quyền', contractor: 'Nhà thầu', description: 'Nội dung', contract_reference: 'Hợp đồng', ownership_ratio: 'Tỷ lệ', permissions: 'Phạm vi', allowed_operations: 'Nghiệp vụ được phép khi thi công' }[key]) || key}</dt><dd>{Array.isArray(value) ? value.map(item => key === 'permissions' ? copyText(delegationPermissions[item] || item) : item).join(', ') : String(value)}</dd></div>)}</dl>
     {['SUBMITTED', 'WAITING_INFO'].includes(data.status) && <form className="portal-upload" onSubmit={async event => { event.preventDefault(); if (file && await command.run('/documents', { unit_id: data.unit_id || unitId, dossier_id: data.id, title: file.name }, file)) setFile(null); }}><Field label={copyText("Tài liệu minh chứng")}><input type="file" accept="application/pdf,image/png,image/jpeg" onChange={event => setFile(event.target.files?.[0] || null)} /></Field><button className="button-secondary" disabled={!file || command.busy} type="submit">{copyText("Tải tài liệu")}</button></form>}
     <div className="portal-actions">{manager && ['SUBMITTED', 'WAITING_INFO'].includes(data.status) && <><Action row={data} command={command} path={`/dossiers/${data.id}/actions`} action="REJECT" label={copyText("Từ chối")} />{data.status === 'SUBMITTED' && <><Action row={data} command={command} path={`/dossiers/${data.id}/actions`} action="REQUEST_INFO" label={copyText("Yêu cầu bổ sung")} /><Action row={data} command={command} path={`/dossiers/${data.id}/actions`} action="APPROVE" label={copyText("Phê duyệt")} /></>}</>}
       {!manager && ['SUBMITTED', 'WAITING_INFO'].includes(data.status) && <Action row={data} command={command} path={`/dossiers/${data.id}/actions`} action="CANCEL" label={copyText("Hủy hồ sơ")} />}
@@ -205,16 +226,29 @@ export function BookingsPanel({ client, unitId, manager = false }) {
   </Page>;
 }
 
-export function RequestConversation({ client, requestId, onChange, manager = false }) {
+export function RequestConversation({ client, requestId, onChange, manager = false, readOnly = false }) {
   const state = usePortalData(client, `/requests/${requestId}/messages`); const command = usePortalCommand(client, () => { state.refresh(); onChange?.(); });
   const [message, setMessage] = useState(''); const [score, setScore] = useState(5); const data = state.data;
-  return <section className="portal-conversation"><h3>{copyText("Trao đổi & phản hồi")}</h3><State state={state} /><State state={command} /><ol className="portal-history">{data?.items?.map(row => <li key={row.id}><strong>{when(row.created_at)}</strong><span>{row.message}</span></li>)}</ol>
-    {data && <>{!["CLOSED", "CANCELLED"].includes(data.status) && <form className="portal-action-form" onSubmit={async event => { event.preventDefault(); if (await command.run(`/requests/${requestId}/messages`, { action: 'REPLY', expected_version: data.version, reason: message, data: {} })) setMessage(''); }}><Field label={copyText("Nội dung trao đổi")}><textarea value={message} onChange={event => setMessage(event.target.value)} minLength={3} maxLength={4000} required rows={3} /></Field><button className="resident-primary" disabled={command.busy}>{copyText("Gửi trao đổi")}</button></form>}<div className="portal-actions">
+  const waitingForResident = !manager && data?.status === 'WAITING_INFO';
+  const lastQuestion = waitingForResident && data.items?.findLast(item => item.action === 'REQUEST_INFO');
+  const history = <ol className="portal-history">{data?.items?.map(row => <li key={row.id}><strong>{when(row.created_at)}</strong><span>{row.message}</span></li>)}</ol>;
+  return <section className="portal-conversation"><h3>{copyText(waitingForResident ? 'Bổ sung thông tin' : 'Trao đổi & phản hồi')}</h3><State state={state} /><State state={command} />
+    {lastQuestion && <div className="resident-followup-question"><strong>{copyText('Nội dung cần bổ sung')}</strong><p>{lastQuestion.message}</p></div>}
+    {!waitingForResident && history}
+    {data && !readOnly && <>{!["CLOSED", "CANCELLED"].includes(data.status) && <form className="portal-action-form" onSubmit={async event => { event.preventDefault(); if (await command.run(`/requests/${requestId}/messages`, { action: 'REPLY', expected_version: data.version, reason: message.trim(), data: {} })) setMessage(''); }}><Field label={copyText(waitingForResident ? 'Thông tin bổ sung' : 'Nội dung trao đổi')}><textarea value={message} onChange={event => setMessage(event.target.value)} minLength={3} maxLength={4000} required rows={3} /></Field><button className="resident-primary" disabled={command.busy || message.trim().length < 3}>{copyText(waitingForResident ? 'Gửi bổ sung' : 'Gửi trao đổi')}</button></form>}
+    {waitingForResident && <details><summary>{copyText('Lịch sử trao đổi')}</summary>{history}</details>}<div className="portal-actions">
       {manager && ['NEW', 'TRIAGED', 'IN_PROGRESS'].includes(data.status) && <Action row={data} command={command} path={`/requests/${requestId}/messages`} action="REQUEST_INFO" label={copyText("Yêu cầu bổ sung")} />}
       {manager && data.status === 'WAITING_INFO' && <Action row={data} command={command} path={`/requests/${requestId}/messages`} action="RESUME" label={copyText("Tiếp tục xử lý")} />}
-      {manager && <Action row={data} command={command} path={`/requests/${requestId}/messages`} action="RESOLVE_COMPLAINT" label={copyText("Giải quyết khiếu nại")} />}
-      {!manager && ['RESOLVED', 'CLOSED'].includes(data.status) && <>{data.status === 'RESOLVED' && <Action row={data} command={command} path={`/requests/${requestId}/messages`} action="CONFIRM" label={copyText("Xác nhận kết quả")} />}<Action row={data} command={command} path={`/requests/${requestId}/messages`} action="REOPEN" label={copyText("Chưa đồng ý / mở lại")} /><Action row={data} command={command} path={`/requests/${requestId}/messages`} action="COMPLAINT" label={copyText("Gửi khiếu nại")} /></>}
+      {!manager && data.status === 'RESOLVED' && data.can_confirm !== false && <Action row={data} command={command}
+        path={`/requests/${requestId}/messages`} action="CONFIRM" label={copyText('Xác nhận kết quả')} />}
       {!manager && data.status === 'CLOSED' && data.csat_score === null && <div><Field label={copyText("Mức hài lòng")}><select value={score} onChange={event => setScore(Number(event.target.value))}>{[5, 4, 3, 2, 1].map(n => <option key={n} value={n}>{n} / 5</option>)}</select></Field><Action row={data} command={command} path={`/requests/${requestId}/messages`} action="RATE" data={{ score }} label={copyText("Gửi đánh giá")} /></div>}
     </div>{data.csat_score != null && <p>{phrase("Đánh giá đã ghi nhận: {0}/5.", data.csat_score)}</p>}</>}
+    {data?.complaint_open && (manager
+      ? <Action row={data} command={command} path={`/requests/${requestId}/messages`}
+        action="RESOLVE_COMPLAINT" label={copyText('Gửi kết quả giải quyết khiếu nại')} />
+      : <p role="status">{copyText('Khiếu nại đang được xem xét.')}</p>)}
+    {!manager && data && !data.complaint_open && ['RESOLVED', 'CLOSED'].includes(data.status) &&
+      <Action row={data} command={command} path={`/requests/${requestId}/messages`}
+        action="COMPLAINT" label={copyText('Gửi khiếu nại về cách phục vụ')} />}
   </section>;
 }

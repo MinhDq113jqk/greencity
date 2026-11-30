@@ -183,3 +183,30 @@ test('assistant workspace hides controls on options failure and can retry', asyn
   assert.equal(elements(tree, element => element.type === panel.GroundedAssistantPanel).length, 1);
   host.unmount();
 });
+
+test('asking about rules uses the scoped read-only route and shows the cited section', async () => {
+  const citation = { source: 'portal_content', id: 'guide', title: 'Nội quy giả lập', version: 4,
+    section: 'Điều 5. Gửi xe', effective_at: '2025-01-02T00:00:00Z' };
+  const { client, calls } = await api(url => {
+    if (url.includes('/assistant/options')) return { knowledge_enabled: true };
+    if (url.endsWith('/assistant/conversations')) return { items: [] };
+    assert.ok(url.endsWith('/assistant/knowledge'), url);
+    return { reply: '[1] Cư dân gửi xe tại vị trí ghi trên thẻ đăng ký.', citations: [citation], needs_handoff: false };
+  }, ['resident']);
+  const host = hookHost();
+  const { GroundedAssistantPanel } = components(host);
+  const renderPanel = () => host.render(() => GroundedAssistantPanel({ client, unitId: 'unit-1', roles: ['resident'] }));
+  let tree = renderPanel(); host.flush(); await settle(); tree = renderPanel();
+  field(tree, 'Thao tác').props.children.props.onChange({ target: { value: 'KNOWLEDGE' } });
+  tree = renderPanel();
+  const query = 'Tôi phải để xe ở đâu?';
+  field(tree, 'Nội dung cần hỗ trợ').props.onChange({ target: { value: query } });
+  tree = renderPanel(); forms(tree)[0].props.onSubmit(submit); await settle(); tree = renderPanel();
+  const call = calls.find(entry => entry.url.endsWith('/assistant/knowledge'));
+  assert.deepEqual(JSON.parse(call.options.body), { query, unit_id: 'unit-1' });
+  const [source] = elements(tree, element => element.type?.name === 'CitationSource');
+  assert.deepEqual(source.props.citation, citation);
+  assert.equal(source.props.index, 1);
+  assert.equal(calls.some(entry => entry.url.endsWith('/assistant/support')), false);
+  host.unmount();
+});

@@ -40,6 +40,16 @@ class ServiceRequestCreate(InputModel):
         return self
 
 
+class ResidentRecheckView(ApiModel):
+    id: UUID
+    state: Literal['PENDING', 'ACCEPTED', 'CLOSED', 'REDISPATCH']
+    message: str
+    requested_at: datetime
+    photo_id: UUID | None = None
+    review_note: str | None = None
+    work_order_id: UUID | None = None
+
+
 class ServiceRequestView(ApiModel):
     id: UUID
     code: str
@@ -48,6 +58,8 @@ class ServiceRequestView(ApiModel):
     building_id: UUID
     unit_id: UUID | None
     category_id: UUID
+    category_code: str | None = None
+    category_name: str | None = None
     linked_request_id: UUID | None
     link_type: str | None
     link_reason: str | None
@@ -64,6 +76,9 @@ class ServiceRequestView(ApiModel):
     closed_at: datetime | None
     csat_score: int | None
     version: int
+    resident_recheck: ResidentRecheckView | None = None
+    request_location: str | None = None
+    complaint_open: bool = False
 
 
 class ServiceRequestListItem(ApiModel):
@@ -128,6 +143,14 @@ class WorkOrderCreate(InputModel):
     title: str = Field(min_length=3, max_length=200)
     description: str = Field(min_length=3, max_length=4000)
     checklist: list[ChecklistTemplateItem] = Field(min_length=1, max_length=50)
+    recheck_id: UUID | None = None
+    replaces_work_order_id: UUID | None = None
+
+    @model_validator(mode="after")
+    def validate_replacement(self):
+        if self.replaces_work_order_id and not self.recheck_id:
+            raise ValueError("Phiếu thay thế phải có lượt kiểm tra lại.")
+        return self
 
 
 class WorkOrderAssign(InputModel):
@@ -174,6 +197,11 @@ class WorkOrderClose(VersionCommand):
     csat_score: int | None = Field(default=None, ge=1, le=5)
 
 
+class ServiceRequestClose(WorkOrderClose):
+    resident_result: str | None = Field(default=None, max_length=2000)
+    resident_photo_id: UUID | None = None
+
+
 class ChecklistItemView(ApiModel):
     id: UUID
     position: int
@@ -185,6 +213,9 @@ class ChecklistItemView(ApiModel):
 
 
 class WorkOrderView(ApiModel):
+    resident_recheck_photo_id: UUID | None = None
+    resident_recheck_id: UUID | None = None
+    cancelled_reason: str | None = None
     id: UUID
     code: str
     tenant_id: UUID
@@ -198,10 +229,12 @@ class WorkOrderView(ApiModel):
     description: str
     status: str
     assigned_to_id: UUID | None
+    assignment_pending: bool = False
     acceptance_mode: str | None
     acceptance_reason: str | None
     acceptance_evidence_id: UUID | None
     result_summary: str | None
+    rework_reason: str | None = None
     completed_at: datetime | None
     closed_at: datetime | None
     version: int
@@ -213,6 +246,9 @@ class WorkOrderAssigneeView(ApiModel):
     id: UUID
     full_name: str
     role: Literal["cskh", "technical_lead", "technician"]
+    eligible: bool | None = None
+    reason: str | None = None
+    shift_ends_at: datetime | None = None
 
 
 class MaintenanceOccurrenceListItem(ApiModel):

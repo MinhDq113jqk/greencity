@@ -20,6 +20,7 @@ function hookHost() {
     useState(initial) { const i = index++; const current = slots; if (!(i in current)) current[i] = typeof initial === 'function' ? initial() : initial; return [current[i], value => { current[i] = typeof value === 'function' ? value(current[i]) : value; }]; },
     useRef(initial) { const i = index++; slots[i] ||= { current: initial }; return slots[i]; },
     useMemo(fn, deps) { const i = index++; if (!slots[i] || deps.some((v, n) => v !== slots[i].deps[n])) slots[i] = { deps, value: fn() }; return slots[i].value; },
+    useCallback(fn, deps) { return hooks.useMemo(() => fn, deps); },
     useEffect(fn, deps) { const i = index++; const current = slots; const previous = current[i]; if (!previous || deps.some((v, n) => v !== previous.deps[n])) effects.push(() => { previous?.cleanup?.(); current[i] = { deps, cleanup: fn() }; }); },
   };
   return {
@@ -73,7 +74,7 @@ const unit = (id, permissions) => ({ id, unit_number: id, building_id: 'b1', per
 const profile = units => ({ selected_unit_id: units[0]?.id, units });
 function browserHash(t) {
   const previous = globalThis.window;
-  globalThis.window = { location: { hash: '' } };
+  globalThis.window = { location: { hash: '' }, addEventListener() {}, removeEventListener() {} };
   t.after(() => { if (previous === undefined) delete globalThis.window; else globalThis.window = previous; });
 }
 const privateCalls = calls => calls.filter(c => ['requests', 'summary', 'invoices', 'payments'].includes(c.name));

@@ -10,6 +10,7 @@ from app.schemas.operational_control import (VendorData, PurchaseData, Quotation
 from app.services.operational_control import load, data_model, as_uuid, state, event, independent, TECHNICAL, MANAGEMENT, FINANCIAL, SECURITY
 from app.services.resident_portal import scope_values
 from app.services.r2 import utc_now
+from app.services.staff_provisioning import STAFF_ROLES
 from app.schemas.operational_control import ContractRevisionData, DepositPolicyData, LeaseDepositData, DataQualityData
 
 RECORDS = {
@@ -114,11 +115,10 @@ def validate_links(session, context, row):
         if not account:
             raise scope_not_found()
         ctx = context_for_account(session, account, row.site_id)
-        if not any(g.role in ('cskh', 'technical_lead', 'technician', 'cleaning', 'security') and g.building_id == row.building_id for g in ctx.role_grants):
+        if not any(g.role in STAFF_ROLES and g.building_id == row.building_id for g in ctx.role_grants):
             raise AppError('ERR-STAFF-SCOPE', 'Nhân sự cần quyền vận hành trong tòa phụ trách.', 422)
     if row.kind == 'ROSTER':
-        staff = linked_record(session, context, as_uuid(d['staff_id']), ('STAFF',), MANAGEMENT)
-        state(staff, ('APPROVED',))
+        staff = sad_work.record_ref(session, context, row, d['staff_id'], 'STAFF', ('APPROVED',))
         if d['required_skill'] not in staff.data['skills'] or staff.data.get('certificate_expires_on') and date.fromisoformat(staff.data['certificate_expires_on']) < datetime.fromisoformat(d['ends_at']).date():
             raise AppError('ERR-STAFF-SKILL', 'Nhân sự thiếu kỹ năng hoặc chứng nhận còn hiệu lực.', 409)
         # Lock staff serializes all assignments; check overlap again at approval/replacement.

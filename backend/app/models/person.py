@@ -3,6 +3,7 @@ from decimal import Decimal
 from uuid import UUID
 
 from sqlalchemy import (
+    Boolean,
     CheckConstraint,
     Date,
     ForeignKey,
@@ -13,6 +14,7 @@ from sqlalchemy import (
     UniqueConstraint,
     Uuid,
     func,
+    false,
 )
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
@@ -85,6 +87,7 @@ class UnitPersonRelationship(IdentityTimestampMixin, Base):
     site_id: Mapped[UUID] = mapped_column(Uuid, nullable=False)
     building_id: Mapped[UUID] = mapped_column(Uuid, nullable=False)
     relationship_type: Mapped[str] = mapped_column(String(50), nullable=False, default="owner")
+    limited_access: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False, server_default=false())
     ownership_ratio: Mapped[Decimal | None] = mapped_column(Numeric(5, 4), nullable=True)
     valid_from: Mapped[date] = mapped_column(
         Date, nullable=False, default=date.today, server_default=func.current_date(),

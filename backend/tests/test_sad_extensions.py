@@ -1,5 +1,7 @@
 """Remaining SAD business workflows on disposable PostgreSQL, no external traffic."""
+import json
 import os
+from types import SimpleNamespace
 from datetime import date, datetime, UTC, timedelta
 from decimal import Decimal
 from uuid import UUID, uuid4
@@ -17,6 +19,7 @@ from app.models.site import Site
 from app.models.unit import Unit
 from app.models.billing import Payment
 from app.models.maintenance import Asset
+from app.services.local_assistant_client import LocalAssistantError
 from test_steps4_5 import controlled_case, create, act, record, approve, treasury
 from test_step1_fee_proration import concurrent_case
 from test_portal_workflows import post as portal_post, action, resource
@@ -207,6 +210,151 @@ def test_grounded_assistant_scope_history_idempotency_and_handoff(controlled_cas
     status=post(c,'/assistant/support',{'mode':'STATUS','query':'Xem trạng thái','request_id':row['request_id']},'resident')
     assert status.status_code==200 and 'NEW' in status.json()['messages'][-1]['reply']
     assert post(c,'/assistant/support',{'mode':'DRAFT','query':'Soạn phản hồi'},'resident').status_code==403
+
+
+def test_knowledge_uses_only_the_approved_guide_and_preserves_exact_passages(controlled_case, monkeypatch):
+    c = controlled_case
+    path = '/assistant/knowledge'
+    excerpt = 'Cư dân gửi xe tại vị trí ghi trên thẻ đăng ký.'
+    guide = create(c, '/content', {
+        'building_id': str(c['building'].id),
+        'kind': 'GUIDE',
+        'title': 'Nội quy giả lập',
+        'body': (
+            f'Điều 5. Gửi xe\n{excerpt}\n'
+            'Điều 6. Phòng sinh hoạt chung\nGiờ mở cửa phòng sinh hoạt chung do ban quản lý công bố.\n'
+            'Điều 7. Phòng đọc sách\nPhòng đọc sách mở cửa lúc 07:00 hằng ngày.'
+        ),
+        'publish_at': '2025-01-01T00:00:00Z',
+        'starts_at': '2025-01-02T00:00:00Z',
+        'policy': {'assistant_knowledge': True},
+    })
+    action_path = f'/content/{guide["id"]}/actions'
+    body = {'query': 'Tôi phải để xe ở đâu?', 'unit_id': str(c['unit'].id)}
+    assert post(c, path, body, 'resident').status_code == 503
+    state = c['client'].app.state
+    monkeypatch.setattr(state.settings, 'assistant_knowledge_enabled', True)
+    calls = []
+    selection = '{"answerable":true,"passage_ids":[1]}'
+
+    async def model(prompt, **options):
+        calls.append(json.loads(prompt))
+        assert options['schema_name'] == 'knowledge_passages'
+        if selection is None:
+            raise LocalAssistantError('local transport detail')
+        return selection
+
+    monkeypatch.setattr(state, 'local_assistant_client', SimpleNamespace(generate_content=model), raising=False)
+    assert get(c, '/assistant/options', 'resident')['knowledge_enabled']
+    assert post(c, path, body, 'resident').json()['citations'] == []
+    guide = act(c, action_path, guide, 'SUBMIT')
+    guide = act(c, action_path, guide, 'APPROVE', 'checker')
+    assert post(c, path, body, 'resident').json()['citations'] == []
+    assert not calls
+    guide = act(c, action_path, guide, 'PUBLISH')
+
+    response = post(c, path, {**body, 'query': body['query'] + ' Địa chỉ resident@example.test'}, 'resident')
+    assert response.status_code == 200, response.text
+    answer = response.json()
+    assert answer['reply'] == f'[1] {excerpt}'
+    (citation,) = answer['citations']
+    assert citation['id'] == guide['id'] and citation['version'] == guide['version']
+    assert citation['section'] == 'Điều 5. Gửi xe'
+    assert citation['effective_at'].startswith('2025-01-02')
+    assert get(c, f'/assistant/sources/portal-content/{guide["id"]}', 'resident', unit_id=body['unit_id'])['body'].find(excerpt) >= 0
+    (sent,) = calls
+    assert 'resident@example.test' not in sent['question']
+    assert sent['passages'] == [{
+        'number': 1, 'guide_title': guide['title'], 'section': 'Điều 5. Gửi xe', 'text': excerpt,
+    }]
+    assert get(c, '/assistant/conversations', 'resident')['items'] == []
+
+    assert post(c, path, {**body, 'unit_id': str(uuid4())}, 'resident').status_code == 404
+    assert post(c, path, {**body, 'query': 'Dự báo thời tiết Đà Nẵng?'}, 'resident').json()['citations'] == []
+    hours = post(c, path, {**body, 'query': 'Phòng sinh hoạt chung mở cửa mấy giờ?'}, 'resident').json()
+    assert hours['needs_handoff'] and not hours['citations']
+    assert len(calls) == 1
+
+    selection = '{"answerable":false,"passage_ids":[]}'
+    unknown = post(c, path, {**body, 'query': 'Phí gửi xe tháng này là bao nhiêu?'}, 'resident').json()
+    assert unknown['needs_handoff'] and not unknown['citations']
+    for invalid_selection in (None, '{"answerable":true,"passage_ids":[99]}'):
+        selection = invalid_selection
+        fallback = post(c, path, body, 'resident').json()
+        assert fallback['needs_handoff'] and fallback['citations'][0]['excerpt'] == excerpt
+        assert 'tạm thời' in fallback['reply'] and 'transport' not in fallback['reply']
+
+    # An approval withdrawn while the model is running cannot produce an answer.
+    async def model_during_withdrawal(prompt, **options):
+        with c['database'].get_session() as session:
+            row = session.get(PortalContent, UUID(guide['id']))
+            row.status = 'WITHDRAWN'
+            row.version += 1
+            session.commit()
+        return '{"answerable":true,"passage_ids":[1]}'
+
+    state.local_assistant_client.generate_content = model_during_withdrawal
+    final = post(c, path, body, 'resident').json()
+    assert final['needs_handoff'] and final['citations'] == []
+
+
+def test_knowledge_picks_up_supplements_and_switches_only_at_effective_date(controlled_case, monkeypatch):
+    c = controlled_case
+    state = c['client'].app.state
+    monkeypatch.setattr(state.settings, 'assistant_knowledge_enabled', True)
+    now = datetime(2026, 11, 29, tzinfo=UTC)
+    starts = now + timedelta(days=7)
+    for module in ('app.api.portal_documents', 'app.services.assistant_knowledge', 'app.services.grounded_assistant'):
+        monkeypatch.setattr(f'{module}.utc_now', lambda: now)
+
+    async def pick_first(prompt, **options):
+        return '{"answerable":true,"passage_ids":[1]}'
+
+    monkeypatch.setattr(state, 'local_assistant_client', SimpleNamespace(generate_content=pick_first), raising=False)
+    base = {
+        'building_id': str(c['building'].id), 'kind': 'GUIDE',
+        'publish_at': now.isoformat(), 'policy': {'assistant_knowledge': True},
+    }
+
+    def publish(row):
+        actions = f'/content/{row["id"]}/actions'
+        row = act(c, actions, row, 'SUBMIT')
+        row = act(c, actions, row, 'APPROVE', 'checker')
+        return act(c, actions, row, 'PUBLISH')
+
+    def ask(query):
+        response = post(c, '/assistant/knowledge', {'query': query, 'unit_id': str(c['unit'].id)}, 'resident')
+        assert response.status_code == 200, response.text
+        return response.json()
+
+    first = publish(create(c, '/content', {
+        **base, 'title': 'Chỗ đỗ xe', 'body': 'Điều 1. Bãi xe\nBãi xe nằm tại tầng hầm thứ nhất.',
+    }))
+    assert ask('Bãi xe nằm ở đâu?')['citations'][0]['id'] == first['id']
+    supplement = publish(create(c, '/content', {
+        **base, 'title': 'Sử dụng phòng đọc sách', 'body': 'Điều 1. Phòng đọc sách\nPhòng đọc sách mở cửa lúc 07:00 hằng ngày.',
+    }))
+    assert ask('Phòng đọc sách mở cửa mấy giờ?')['citations'][0]['id'] == supplement['id']
+    publish(create(c, '/content', {
+        **base, 'policy': {}, 'title': 'Hướng dẫn sử dụng hồ bơi',
+        'body': 'Điều 1. Hồ bơi\nHồ bơi mở cửa lúc 10:00 hằng ngày.',
+    }))
+    assert not ask('Hồ bơi mở cửa mấy giờ?')['citations']
+
+    response = post(c, f'/content/{first["id"]}/revision', {
+        'expected_version': first['version'], 'reason': 'Đổi vị trí bãi xe',
+        'content': {**base, 'title': first['title'], 'starts_at': starts.isoformat(),
+                    'body': 'Điều 1. Bãi xe\nBãi xe nằm tại tầng hầm thứ hai.'},
+    })
+    assert response.status_code == 200, response.text
+    replacement = publish(response.json())
+    assert ask('Bãi xe nằm ở đâu?')['citations'][0]['id'] == first['id']
+    now = starts
+    answer = ask('Bãi xe nằm ở đâu?')
+    assert answer['citations'][0]['id'] == replacement['id']
+    assert 'tầng hầm thứ hai' in answer['reply']
+    act(c, f'/content/{replacement["id"]}/actions', replacement, 'WITHDRAW')
+    assert not ask('Bãi xe nằm ở đâu?')['citations']
 
 
 @pytest.fixture

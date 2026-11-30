@@ -1,0 +1,36 @@
+.periodic-review-page { display: grid; gap: 16px; }
+.periodic-review-page > button { justify-self: start; }
+.periodic-review { display: grid; gap: 16px; min-width: 0; border-top: 3px solid var(--accent-indigo); }
+.periodic-review h2, .periodic-review h3, .periodic-review p { margin: 0; }
+.periodic-review-heading { display: flex; justify-content: space-between; align-items: start; flex-wrap: wrap; gap: 10px; }
+.periodic-review-metrics, .periodic-review-actors { display: grid; gap: 10px; grid-template-columns: repeat(auto-fit, minmax(min(100%, 165px), 1fr)); margin: 0; }
+.periodic-review-metrics > div, .periodic-review-actors > div {
+  padding: 12px 14px;
+  border: 1px solid var(--line);
+  border-top: 3px solid var(--primary-vivid);
+  border-radius: 10px;
+  background: var(--surface-subtle);
+  color: var(--ink);
+}
+.periodic-review-metrics > div:nth-child(4n+2) { border-top-color: var(--accent-sky-vivid); }
+.periodic-review-metrics > div:nth-child(4n+3) { border-top-color: var(--accent-amber); }
+.periodic-review-metrics > div:nth-child(4n+4) { border-top-color: var(--accent-indigo); }
+.periodic-review-metrics dd { font-size: 21px; font-weight: 800; font-variant-numeric: tabular-nums; margin-top: 4px; }
+.periodic-review dd { margin: 0; }
+.periodic-review section { display: grid; gap: 8px; }
+.periodic-review-checks { padding-inline-start: 20px; max-height: 16rem; overflow: auto; }
+.periodic-review-checks li { margin-block: 6px; }
+.periodic-review-reason {
+  border-inline-start: 4px solid var(--accent-amber);
+  border-radius: 8px;
+  padding: 10px 14px;
+  background: var(--badge-amber-bg);
+  color: var(--badge-amber-ink);
+  overflow-wrap: anywhere;
+}
+.periodic-review-form { display: grid; gap: 10px; }
+.periodic-review-form textarea { width: 100%; }
+.periodic-review-buttons { display: flex; gap: 8px; flex-wrap: wrap; }
+.periodic-review-buttons button, .periodic-review summary { min-height: 44px; }
+.periodic-review summary { padding-block: 10px; cursor: pointer; font-weight: 650; color: var(--primary); }
+.periodic-review details details { margin-inline-start: 10px; }

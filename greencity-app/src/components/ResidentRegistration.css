@@ -1,0 +1,59 @@
+.registration-stack { display: grid; gap: 13px; }
+.staff-login-card.registration-login-card { max-width: 660px; }
+.registration-login-card h2 { margin-block-end: 16px; }
+.registration-login-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 10px 14px; margin-block-start: 18px; }
+.registration-stack input[readonly] { overflow: auto; background: var(--surface-subtle); }
+.registration-stack h1, .registration-stack h2, .registration-stack h3 { font-weight: 750; color: var(--ink); }
+.registration-grid {
+  display: grid;
+  gap: 11px;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  min-width: 0;
+  border: 1px solid var(--badge-teal-line);
+  padding: 14px;
+  border-radius: 11px;
+  background: var(--surface-subtle);
+}
+.registration-grid legend { font-weight: 750; color: var(--primary); padding-inline: 6px; font-size: 12px; }
+.registration-grid input, .registration-grid select, .registration-stack textarea { min-width: 0; width: 100%; }
+.registration-stack textarea { min-height: 78px; }
+.registration-note {
+  display: grid;
+  gap: 6px;
+  padding: 13px 15px;
+  border: 1px solid var(--badge-blue-line);
+  border-left: 4px solid var(--accent-sky-vivid);
+  border-radius: 10px;
+  background: var(--badge-blue-bg);
+  color: var(--badge-blue-ink);
+  overflow-wrap: anywhere;
+}
+.registration-actions, .registration-list-row { display: flex; gap: 10px; align-items: end; flex-wrap: wrap; }
+.registration-list-row {
+  justify-content: space-between;
+  align-items: center;
+  padding: 14px;
+  border-left: 4px solid var(--primary-vivid);
+}
+.registration-list-row p { color: var(--muted); }
+.registration-review { min-width: 0; }
+.registration-review :is(button, input, select) { min-height: 44px; }
+.registration-decisions button[aria-pressed="true"] {
+  border-color: var(--primary);
+  color: var(--badge-emerald-ink);
+  background: var(--badge-emerald-bg);
+  font-weight: 700;
+}
+.registration-result {
+  margin: 0;
+  padding: 11px 14px;
+  border-left: 4px solid var(--primary-vivid);
+  border-radius: 8px;
+  background: var(--badge-emerald-bg);
+  color: var(--badge-emerald-ink);
+  font-weight: 600;
+}
+.registration-field-error { margin: 0; color: var(--danger, #be123c); font-weight: 600; }
+.registration-review-actions { align-items: center; }
+.registration-stack > .button-primary, .registration-stack > .button-secondary, .registration-note > .button-secondary { justify-self: start; }
+@media (max-width: 520px) { .registration-grid { grid-template-columns: 1fr; } }

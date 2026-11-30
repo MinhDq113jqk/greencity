@@ -1,22 +1,33 @@
 """Controlled financial proposals, draft billing and receivable follow-up."""
 from datetime import date
 from uuid import UUID
-from fastapi import APIRouter, Depends, Header, Request
-from sqlalchemy import func, select
+from fastapi import APIRouter, Depends, Header, Query, Request, Response
+from sqlalchemy import cast, func, or_, select
+from sqlalchemy.dialects.postgresql import JSONB
 from pydantic import ValidationError
 from app.core.exceptions import AppError
 from app.core.policy import UserContext, context_for_account, get_current_user_context, scope_not_found
 from app.models.account import Account
-from app.models.billing import AccountingPeriod, ArLedgerEntry, BillingAccount, BillingInvoice, BillingInvoiceItem
-from app.models.financial_control import BillingReview, FinanceCommand, ArCase, FinanceEvent, FinancePolicy, ApprovalDelegation
-from app.schemas.financial_control import CommandInput, ArInput, PolicyInput, DelegationInput
+from app.models.billing import (AccountingPeriod, ArLedgerEntry, BillingAccount, BillingInvoice, BillingInvoiceItem,
+    OverpaymentCredit, Payment, PaymentAllocation)
+from app.models.building import Building
+from app.models.financial_control import BillingReview, CreditUseAllocation, FinanceCommand, ArCase, FinanceEvent, FinancePolicy, ApprovalDelegation
+from app.models.unit import Unit
+from app.schemas.financial_control import CommandInput, FinanceProposalUpdate, ArInput, PolicyInput, DelegationInput
 from app.schemas.resident_portal import PortalAction
 from app.services.r2 import require_version, utc_now
-from app.services.resident_portal import FINANCE, command, resident, scope_values, scoped, unit_for, view, visible_conditions
+from app.services.resident_portal import FINANCE, command, resident, scope_values, scoped, staff_conditions, unit_for, view, visible_conditions
+from app.services.invoice_export import confirmed_invoice_amount, invoice_download_available
+from app.services.issued_invoices import electronic_invoice_available
+from app.services.portal_finance import business_date
 from app.services.financial_control import (check_approver, command_snapshot, digest, event, execute_command,
-    financial_record, issue_review, recalculate_review, decision_amount)
+    financial_record, guard_payment_decisions, issue_review, recalculate_review, decision_amount)
+from app.services.billing_review_inbox import billing_approval_allowed, finance_approval_allowed, notify_periodic_review, review_total
+from app.services.finance_command_inbox import notify_finance_command
 
 router=APIRouter(prefix='/portal/finance',tags=['Financial decisions'])
+ACTIVE_ALLOCATION_STATES = ('DRAFT', 'SUBMITTED', 'WAITING_INFO', 'APPROVED')
+ACTIVE_REFUND_STATES = (*ACTIVE_ALLOCATION_STATES, 'RECONCILIATION')
 
 
 def approved_actor(session,row):
@@ -25,20 +36,425 @@ def approved_actor(session,row):
     return context_for_account(session,account,row.site_id)
 
 
-def records(request,context,model):
+def records(request,context,model,identifier=None):
     context.assert_role(*FINANCE)
     with request.app.state.database.get_session() as session:
-        return {'items':[view(r) for r in session.scalars(select(model).where(*visible_conditions(context,model,'finance',roles=FINANCE,own=False)).order_by(model.created_at.desc()).limit(300))]}
+        query=select(model).where(*visible_conditions(context,model,'finance',roles=FINANCE,own=False))
+        if identifier is not None:
+            query=query.where(model.id==identifier)
+        rows = session.scalars(query.order_by(model.created_at.desc()).limit(300)).all()
+        return {'items': [periodic_review_view(session, context, row)
+                          if model is BillingReview and identifier and row.billing_run_id else view(row)
+                          for row in rows]}
+
+
+def periodic_review_view(session, context, row):
+    period = session.get(AccountingPeriod, row.period_id)
+    building = session.get(Building, row.building_id)
+    maker = row.account_id == context.account_id
+    actions = []
+    if maker:
+        actions = {
+            'DRAFT': ['SUBMIT', 'REFRESH', 'CANCEL'],
+            'WAITING_INFO': ['SUPPLEMENT', 'CANCEL'],
+            'REJECTED': ['REFRESH'],
+            'SUBMITTED': ['CANCEL'],
+            'APPROVED': ['REFRESH'],
+            'CANCELLED': ['REFRESH'],
+        }.get(row.status, [])
+    if row.status == 'SUBMITTED' and billing_approval_allowed(session, context, row):
+        actions = ['REQUEST_INFO', 'REJECT']
+        if billing_approval_allowed(session, context, row, review_total(row)):
+            actions.insert(0, 'APPROVE')
+    if row.status == 'APPROVED':
+        try:
+            issuer_allowed = billing_approval_allowed(session, approved_actor(session, row), row, review_total(row))
+        except AppError:
+            issuer_allowed = False
+        if issuer_allowed and period.status in ('OPEN', 'CLOSING'):
+            actions.insert(0, 'ISSUE')
+    version = FinanceEvent.snapshot['version'].as_integer()
+    latest = session.scalar(select(FinanceEvent).where(
+        FinanceEvent.resource_type == 'BillingReview', FinanceEvent.resource_id == row.id,
+        version == row.version,
+    ).order_by(FinanceEvent.created_at.desc(), FinanceEvent.id.desc()).limit(1))
+    issuer_id = latest.actor_id if latest and latest.action == 'ISSUE' else None
+    actor_names = dict(session.execute(select(Account.id, Account.full_name).where(
+        Account.tenant_id == row.tenant_id,
+        Account.id.in_({row.account_id, row.approved_by_id, issuer_id} - {None}),
+    )).all())
+    unit_ids = {UUID(invoice['unit_id']) for invoice in row.snapshot['invoices']}
+    units = session.execute(select(Unit.id, Unit.unit_number).where(
+        Unit.building_id == row.building_id, Unit.id.in_(unit_ids),
+    )).all()
+    return {**view(row), 'review_context': {
+        'period_key': period.period_key, 'building_name': building.name, 'period_start': period.period_start,
+        'period_end': period.period_end, 'available_actions': actions,
+        'decision_reason': latest.reason if latest and latest.action in ('REQUEST_INFO', 'REJECT', 'APPROVE') else None,
+        'maker_name': actor_names.get(row.account_id), 'approver_name': actor_names.get(row.approved_by_id),
+        'issuer_name': actor_names.get(issuer_id),
+        'unit_numbers': {str(identifier): number for identifier, number in units},
+    }}
 
 
 @router.get('/reviews')
-def reviews(request:Request,context:UserContext=Depends(get_current_user_context)):
-    return records(request,context,BillingReview)
+def reviews(request:Request,identifier:UUID|None=None,context:UserContext=Depends(get_current_user_context)):
+    return records(request,context,BillingReview,identifier)
 
 
 @router.get('/commands')
-def commands(request:Request,context:UserContext=Depends(get_current_user_context)):
-    return records(request,context,FinanceCommand)
+def commands(request:Request,identifier:UUID|None=None,context:UserContext=Depends(get_current_user_context)):
+    return records(request,context,FinanceCommand,identifier)
+
+
+def active_debt_reduction(session, context, invoice_id, exclude_id=None):
+    query = select(FinanceCommand.id).where(
+        *context.scope_conditions(FinanceCommand), FinanceCommand.kind == 'CREDIT',
+        FinanceCommand.target_id == invoice_id, FinanceCommand.status.in_(ACTIVE_ALLOCATION_STATES),
+        FinanceCommand.data['debt_reduction'].as_boolean().is_(True),
+    )
+    if exclude_id is not None:
+        query = query.where(FinanceCommand.id != exclude_id)
+    return session.scalar(query.order_by(FinanceCommand.created_at.desc()).limit(1))
+
+
+def active_receipt_refund(session, context, payment_id, exclude_id=None):
+    query = select(FinanceCommand.id).where(
+        *context.scope_conditions(FinanceCommand), FinanceCommand.kind == 'PAYMENT_REFUND',
+        FinanceCommand.target_id == payment_id, FinanceCommand.status.in_(ACTIVE_REFUND_STATES),
+    )
+    if exclude_id is not None:
+        query = query.where(FinanceCommand.id != exclude_id)
+    return session.scalar(query.limit(1))
+
+
+def debt_reduction_source_view(session, context, invoice, period):
+    account = financial_record(session, context, BillingAccount, invoice.billing_account_id, invoice.building_id, lock=False)
+    unit = session.get(Unit, account.unit_id)
+    building = session.get(Building, invoice.building_id)
+    invoice_period = session.get(AccountingPeriod, invoice.accounting_period_id)
+    return {
+        'invoice_id': invoice.id, 'invoice_number': invoice.invoice_number,
+        'unit_number': unit.unit_number, 'building_name': building.name,
+        'invoice_period_key': invoice_period.period_key,
+        'period_id': period.id if period else None, 'period_key': period.period_key if period else None,
+        'outstanding_vnd': invoice.outstanding_vnd,
+    }
+
+
+def open_posting_period(session, context, source):
+    original = financial_record(session, context, AccountingPeriod, source.accounting_period_id, source.building_id, lock=False)
+    if original.status == 'OPEN':
+        return original
+    today = business_date()
+    return session.scalar(select(AccountingPeriod).where(
+        *context.scope_conditions(AccountingPeriod), AccountingPeriod.building_id == source.building_id,
+        AccountingPeriod.status == 'OPEN', AccountingPeriod.period_start <= today, AccountingPeriod.period_end >= today,
+    ).order_by(AccountingPeriod.period_start.desc(), AccountingPeriod.id).limit(1))
+
+
+@router.get('/debt-reductions/source/{identifier}')
+def debt_reduction_source(identifier: UUID, request: Request, context: UserContext = Depends(get_current_user_context)):
+    with request.app.state.database.get_session() as session:
+        invoice = financial_record(session, context, BillingInvoice, identifier, lock=False)
+        period = open_posting_period(session, context, invoice)
+        return {**debt_reduction_source_view(session, context, invoice, period),
+                'active_id': active_debt_reduction(session, context, invoice.id),
+                'can_create': period is not None and invoice.status in ('ISSUED', 'PARTIALLY_PAID') and invoice.outstanding_vnd > 0}
+
+
+@router.get('/debt-reductions/{identifier}')
+def debt_reduction_detail(identifier: UUID, request: Request, context: UserContext = Depends(get_current_user_context)):
+    with request.app.state.database.get_session() as session:
+        row = scoped(session, context, FinanceCommand, identifier, 'finance', roles=FINANCE, own=False)
+        if row.kind != 'CREDIT' or not row.data.get('debt_reduction'):
+            raise scope_not_found()
+        invoice = financial_record(session, context, BillingInvoice, row.target_id, row.building_id, lock=False)
+        period = financial_record(session, context, AccountingPeriod, row.period_id, row.building_id, lock=False)
+        maker = row.account_id == context.account_id
+        actions = []
+        if maker:
+            actions = {
+                'DRAFT': ['SUBMIT', 'REFRESH', 'CANCEL'], 'WAITING_INFO': ['SUPPLEMENT', 'CANCEL'],
+                'REJECTED': ['REFRESH', 'CANCEL'], 'SUBMITTED': ['CANCEL'], 'APPROVED': ['REFRESH'],
+            }.get(row.status, [])
+        if row.status == 'SUBMITTED' and finance_approval_allowed(session, context, row, row.kind, row.amount_vnd):
+            actions = ['APPROVE', 'REQUEST_INFO', 'REJECT']
+        if maker and row.status == 'APPROVED':
+            try:
+                approver = approved_actor(session, row)
+                if finance_approval_allowed(session, approver, row, row.kind, row.amount_vnd):
+                    actions.insert(0, 'EXECUTE')
+            except AppError:
+                pass
+        history = finance_command_history(session, row)
+        decision = next((item for item in history if item['action'] in ('APPROVE', 'REQUEST_INFO', 'REJECT')), None)
+        return {**view(row), 'source': debt_reduction_source_view(session, context, invoice, period),
+                'available_actions': actions, 'decision': decision, 'history': history}
+
+
+def finance_command_history(session, row):
+    events = session.execute(select(FinanceEvent, Account.full_name).join(Account, Account.id == FinanceEvent.actor_id).where(
+        FinanceEvent.resource_type == 'FinanceCommand', FinanceEvent.resource_id == row.id,
+    ).order_by(FinanceEvent.created_at.desc(), FinanceEvent.id.desc())).all()
+    return [{'id': item.id, 'action': item.action, 'reason': item.reason,
+             'actor_name': name, 'created_at': item.created_at} for item, name in events]
+
+
+def receipt_refund_summary(session, context, payment_ids):
+    if not payment_ids:
+        return {}
+    results = {credit.payment_id: {'remaining_vnd': credit.remaining_vnd if credit.status == 'OPEN' else 0,
+                                   'original_vnd': credit.original_vnd, 'proposal': None}
+               for credit in session.scalars(select(OverpaymentCredit).where(
+                   *context.scope_conditions(OverpaymentCredit), *staff_conditions(context, OverpaymentCredit, FINANCE),
+                   OverpaymentCredit.payment_id.in_(payment_ids)))}
+    refunds = session.scalars(select(FinanceCommand).where(
+        *context.scope_conditions(FinanceCommand), *staff_conditions(context, FinanceCommand, FINANCE),
+        FinanceCommand.kind == 'PAYMENT_REFUND', FinanceCommand.target_id.in_(payment_ids),
+    ).order_by(FinanceCommand.status.in_(ACTIVE_REFUND_STATES).desc(), FinanceCommand.created_at.desc(), FinanceCommand.id))
+    for row in refunds:
+        if row.target_id in results and results[row.target_id]['proposal'] is None:
+            results[row.target_id]['proposal'] = {'id': row.id, 'status': row.status, 'amount_vnd': row.amount_vnd}
+    return results
+
+
+def receipt_refund_source_view(session, context, payment, period):
+    account = financial_record(session, context, BillingAccount, payment.billing_account_id, payment.building_id, lock=False)
+    unit = session.get(Unit, account.unit_id)
+    building = session.get(Building, payment.building_id)
+    source_period = session.get(AccountingPeriod, payment.accounting_period_id)
+    return {'payment_id': payment.id, 'receipt_number': payment.receipt_number, 'paid_vnd': payment.amount_vnd,
+            'unit_number': unit.unit_number, 'building_name': building.name, 'receipt_period_key': source_period.period_key,
+            'period_id': period.id if period else None, 'period_key': period.period_key if period else None}
+
+
+@router.get('/receipt-refunds/source/{identifier}')
+def receipt_refund_source(identifier: UUID, request: Request, response: Response, context: UserContext = Depends(get_current_user_context)):
+    response.headers['Cache-Control'] = 'private, no-store'
+    with request.app.state.database.get_session() as session:
+        payment = financial_record(session, context, Payment, identifier, lock=False)
+        credit = receipt_refund_summary(session, context, (payment.id,)).get(payment.id)
+        if credit is None or payment.billing_account_id is None:
+            raise scope_not_found()
+        period = open_posting_period(session, context, payment)
+        active = credit['proposal'] and credit['proposal']['status'] in ACTIVE_REFUND_STATES
+        can_start = not active and credit['remaining_vnd'] > 0 and period is not None
+        unavailable_reason = None
+        if can_start:
+            try:
+                guard_payment_decisions(session, payment.id, operation='PAYMENT_REFUND')
+            except AppError as error:
+                can_start = False
+                unavailable_reason = error.message
+        return {**receipt_refund_source_view(session, context, payment, period), **credit,
+                'active_id': credit['proposal']['id'] if active else None,
+                'can_create': bool(can_start), 'unavailable_reason': unavailable_reason}
+
+
+@router.get('/receipt-refunds/{identifier}')
+def receipt_refund_detail(identifier: UUID, request: Request, response: Response,
+                          context: UserContext = Depends(get_current_user_context)):
+    context.assert_role(*FINANCE)
+    response.headers['Cache-Control'] = 'private, no-store'
+    with request.app.state.database.get_session() as session:
+        row = scoped(session, context, FinanceCommand, identifier, 'finance', roles=FINANCE, own=False)
+        if row.kind != 'PAYMENT_REFUND':
+            raise scope_not_found()
+        payment = financial_record(session, context, Payment, row.target_id, row.building_id, lock=False)
+        period = financial_record(session, context, AccountingPeriod, row.period_id, row.building_id, lock=False)
+        credit = receipt_refund_summary(session, context, (payment.id,)).get(payment.id) or {}
+        actions = []
+        maker = row.account_id == context.account_id
+        if maker:
+            actions = {
+                'DRAFT': ['SUBMIT', 'REFRESH', 'CANCEL'], 'SUBMITTED': ['CANCEL'],
+                'WAITING_INFO': ['SUPPLEMENT', 'CANCEL'], 'REJECTED': ['REFRESH', 'CANCEL'], 'APPROVED': ['REFRESH'],
+            }.get(row.status, [])
+        if (maker or not row.data.get('receipt_refund')) and row.status in ('APPROVED', 'RECONCILIATION'):
+            try:
+                valid = finance_approval_allowed(session, approved_actor(session, row), row, row.kind, row.amount_vnd)
+            except AppError:
+                valid = False
+            if valid:
+                actions = ['EXECUTE', 'MARK_UNCERTAIN', *actions] if row.status == 'APPROVED' else ['CONFIRM_EXECUTION']
+        if row.status == 'SUBMITTED' and finance_approval_allowed(session, context, row, row.kind, row.amount_vnd):
+            actions = ['APPROVE', 'REQUEST_INFO', 'REJECT']
+        history = finance_command_history(session, row)
+        return {**view(row), 'source': {**receipt_refund_source_view(session, context, payment, period),
+                'remaining_vnd': credit.get('remaining_vnd', 0)}, 'available_actions': actions,
+                'decision': next((item for item in history if item['action'] in ('APPROVE', 'REQUEST_INFO', 'REJECT')), None),
+                'history': history}
+
+
+@router.get('/receipt-tracking')
+def receipt_tracking(request: Request, response: Response, code: str = Query(min_length=1, max_length=120),
+                     context: UserContext = Depends(get_current_user_context)):
+    response.headers['Cache-Control'] = 'private, no-store'
+    with request.app.state.database.get_session() as session:
+        return _receipt_tracking(session, context, code.strip().upper())
+
+
+@router.get('/records-lookup')
+def finance_records_lookup(request: Request, response: Response, code: str | None = Query(default=None, max_length=120),
+                           invoice_id: UUID | None = None, page: int = Query(default=1, ge=1, le=500),
+                           context: UserContext = Depends(get_current_user_context)):
+    context.assert_role(*FINANCE)
+    response.headers['Cache-Control'] = 'private, no-store'
+    code = (code or '').strip().upper()
+    if bool(code) == bool(invoice_id):
+        raise AppError('ERR-FINANCE-LOOKUP', 'Nhập một mã để tra cứu hóa đơn hoặc biên lai.', 422)
+
+    def scope(model):
+        return (*context.scope_conditions(model), *staff_conditions(context, model, FINANCE))
+
+    size = 20
+    offset = (page - 1) * size
+    with request.app.state.database.get_session() as session:
+        receipts = []
+        if invoice_id:
+            invoice_filter = BillingInvoice.id == invoice_id
+        else:
+            receipts = session.execute(select(Payment.id, Payment.receipt_number, Payment.amount_vnd,
+                Payment.received_at, Payment.status, Building.name.label('building_name'))
+                .join(Building, Building.id == Payment.building_id)
+                .where(*scope(Payment), func.upper(Payment.receipt_number) == code)
+                .order_by(Payment.received_at.desc(), Payment.id).offset(offset).limit(size + 1)).mappings().all()
+            receipt_ids = select(Payment.id).where(*scope(Payment), func.upper(Payment.receipt_number) == code)
+            paid_invoices = select(PaymentAllocation.billing_invoice_id).where(
+                *scope(PaymentAllocation), PaymentAllocation.payment_id.in_(receipt_ids))
+            credit_invoices = select(CreditUseAllocation.invoice_id).join(OverpaymentCredit,
+                OverpaymentCredit.id == CreditUseAllocation.credit_id).where(
+                *scope(OverpaymentCredit), OverpaymentCredit.payment_id.in_(receipt_ids))
+            invoice_filter = or_(func.upper(BillingInvoice.invoice_number) == code,
+                func.upper(Unit.unit_number) == code, func.upper(BillingAccount.account_number) == code,
+                BillingInvoice.id.in_(paid_invoices), BillingInvoice.id.in_(credit_invoices))
+        invoices = session.execute(select(BillingInvoice.id, BillingInvoice.invoice_number, BillingInvoice.status,
+            BillingInvoice.total_vnd, BillingInvoice.outstanding_vnd, Unit.unit_number, BillingAccount.account_number,
+            Building.name.label('building_name'), Building.code.label('building_code'), AccountingPeriod.period_key)
+            .join(BillingAccount, BillingAccount.id == BillingInvoice.billing_account_id)
+            .join(Unit, Unit.id == BillingAccount.unit_id)
+            .join(Building, Building.id == BillingInvoice.building_id)
+            .join(AccountingPeriod, AccountingPeriod.id == BillingInvoice.accounting_period_id)
+            .where(*scope(BillingInvoice), BillingInvoice.status != 'DRAFT', invoice_filter)
+            .order_by(BillingInvoice.issued_on.desc().nulls_last(), BillingInvoice.invoice_number, BillingInvoice.id)
+            .offset(offset).limit(size + 1)).mappings().all()
+        return {'invoices': [dict(row) for row in invoices[:size]], 'receipts': [dict(row) for row in receipts[:size]],
+                'has_more': page < 500 and (len(invoices) > size or len(receipts) > size)}
+
+
+@router.get('/counter-lookup')
+def counter_lookup(request: Request, response: Response, code: str = Query(min_length=1, max_length=120),
+                   context: UserContext = Depends(get_current_user_context)):
+    context.assert_role(*FINANCE)
+    response.headers['Cache-Control'] = 'private, no-store'
+    code = code.strip().upper()
+    if not code:
+        raise AppError('ERR-COUNTER-CODE', 'Nhập mã để tra cứu.', 422)
+
+    def scope(model):
+        return (*context.scope_conditions(model), *staff_conditions(context, model, FINANCE))
+
+    with request.app.state.database.get_session() as session:
+        receipt_match = session.scalar(select(Payment.id).where(
+            *scope(Payment), func.upper(Payment.receipt_number) == code).limit(1)) is not None
+        invoice_matches = [] if receipt_match else session.execute(select(BillingInvoice.id, BillingInvoice.billing_account_id).where(
+            *scope(BillingInvoice), BillingInvoice.status != 'DRAFT', func.upper(BillingInvoice.invoice_number) == code,
+        )).all()
+        tracking = _receipt_tracking(session, context, code) if receipt_match or invoice_matches else {'payments': [], 'invoices': []}
+        if receipt_match:
+            match_condition = BillingAccount.id.in_([row['billing_account_id'] for row in tracking['payments'] if row['billing_account_id']])
+        else:
+            match_condition = or_(BillingAccount.id.in_([row.billing_account_id for row in invoice_matches]),
+                func.upper(BillingAccount.account_number) == code, func.upper(Unit.unit_number) == code)
+        rows = session.execute(select(BillingAccount, Unit.unit_number, Building.code, Building.name)
+            .join(Unit, Unit.id == BillingAccount.unit_id).join(Building, Building.id == BillingAccount.building_id)
+            .where(*scope(BillingAccount), match_condition)
+            .order_by(Building.code, Unit.unit_number, BillingAccount.id).limit(21)).all()
+        matches = []
+        for account, unit_number, building_code, building_name in rows[:20]:
+            candidates = [row.id for row in invoice_matches if row.billing_account_id == account.id]
+            matches.append({'id': account.id, 'building_id': account.building_id, 'unit_number': unit_number, 'building_code': building_code,
+                'building_name': building_name, 'account_number': account.account_number, 'status': account.status,
+                'invoice_id': candidates[0] if len(candidates) == 1 else None})
+        result = {**tracking, 'matches': matches, 'receipt_match': receipt_match, 'has_more': len(rows) > 20}
+        if not matches:
+            return result
+
+        account_ids = [row['id'] for row in matches]
+        invoice_ids = [row.id for row in invoice_matches]
+        invoices = session.execute(select(BillingInvoice.id, BillingInvoice.billing_account_id, BillingInvoice.invoice_number,
+            BillingInvoice.status, BillingInvoice.outstanding_vnd, BillingInvoice.due_on).where(
+            *scope(BillingInvoice), BillingInvoice.billing_account_id.in_(account_ids),
+            or_(BillingInvoice.id.in_(invoice_ids),
+                (BillingInvoice.status.in_(('ISSUED', 'PARTIALLY_PAID'))) & (BillingInvoice.outstanding_vnd > 0)),
+        ).order_by(BillingInvoice.due_on, BillingInvoice.invoice_number)).mappings().all()
+        pending = dict(session.execute(select(Payment.billing_account_id, func.count()).where(
+            *scope(Payment), Payment.billing_account_id.in_(account_ids), Payment.status.in_(('RECEIVED', 'PARTIALLY_ALLOCATED')),
+        ).group_by(Payment.billing_account_id)).tuples().all())
+        today = business_date()
+        periods = session.execute(select(AccountingPeriod.id, AccountingPeriod.building_id, AccountingPeriod.period_key,
+            AccountingPeriod.period_start, AccountingPeriod.period_end, AccountingPeriod.status).where(
+            *scope(AccountingPeriod), AccountingPeriod.building_id.in_([row[0].building_id for row in rows[:20]]),
+            AccountingPeriod.status.in_(('OPEN', 'CLOSING')),
+            AccountingPeriod.period_start <= today, AccountingPeriod.period_end >= today,
+        ).order_by(AccountingPeriod.period_start, AccountingPeriod.id)).mappings().all()
+        for match, (account, *_) in zip(matches, rows):
+            match.update(invoices=[dict(row) for row in invoices if row['billing_account_id'] == account.id],
+                pending_count=pending.get(account.id, 0),
+                periods=[dict(row) for row in periods if row['building_id'] == account.building_id])
+        return result
+
+
+def _receipt_tracking(session, context, code):
+    def scope(model):
+        return (*context.scope_conditions(model), *staff_conditions(context, model, FINANCE))
+
+    invoice_query = select(BillingInvoice, BillingAccount.unit_id,
+        invoice_download_available(confirmed_invoice_amount()), electronic_invoice_available(context)).join(
+            BillingAccount, BillingAccount.id == BillingInvoice.billing_account_id
+        ).where(*scope(BillingInvoice), BillingInvoice.status != 'DRAFT')
+    invoice_ids = list(session.scalars(select(BillingInvoice.id).where(
+        *scope(BillingInvoice), BillingInvoice.status != 'DRAFT', func.upper(BillingInvoice.invoice_number) == code)))
+    command_query = select(FinanceCommand).where(*scope(FinanceCommand), FinanceCommand.kind == 'ALLOCATE')
+    payment_query = select(Payment).where(*scope(Payment))
+    payment_ids = set(session.scalars(payment_query.with_only_columns(Payment.id)
+                                     .where(func.upper(Payment.receipt_number) == code)))
+    credit_links = select(OverpaymentCredit.payment_id, CreditUseAllocation.invoice_id).join(
+        CreditUseAllocation, CreditUseAllocation.credit_id == OverpaymentCredit.id
+    ).where(*scope(OverpaymentCredit))
+    if invoice_ids:
+        payment_ids.update(session.scalars(select(PaymentAllocation.payment_id).where(
+            *scope(PaymentAllocation), PaymentAllocation.billing_invoice_id.in_(invoice_ids))))
+        payment_ids.update(session.scalars(credit_links.where(CreditUseAllocation.invoice_id.in_(invoice_ids))))
+        payment_ids.update(session.scalars(command_query.with_only_columns(FinanceCommand.target_id).where(or_(*(
+            cast(FinanceCommand.data, JSONB).contains({'allocations': [{'invoice_id': str(identifier)}]})
+            for identifier in invoice_ids)))))
+    payments = session.scalars(payment_query.where(Payment.id.in_(payment_ids))
+                               .order_by(Payment.received_at.desc(), Payment.id)).all()
+    commands = session.scalars(command_query.where(FinanceCommand.target_id.in_(payment_ids))
+                               .order_by(FinanceCommand.created_at.desc(), FinanceCommand.id)).all()
+    proposals = {}
+    for row in commands:
+        selected = proposals.get(row.target_id)
+        if selected is None or (row.status in ACTIVE_ALLOCATION_STATES and selected['status'] not in ACTIVE_ALLOCATION_STATES):
+            proposals[row.target_id] = {'id': row.id, 'status': row.status}
+    linked_ids = set(invoice_ids)
+    linked_ids.update(session.scalars(select(PaymentAllocation.billing_invoice_id).where(
+        *scope(PaymentAllocation), PaymentAllocation.payment_id.in_(payment_ids))))
+    linked_ids.update(invoice_id for _, invoice_id in session.execute(
+        credit_links.where(OverpaymentCredit.payment_id.in_(payment_ids))))
+    linked_ids.update(UUID(line['invoice_id']) for row in commands for line in row.data.get('allocations', []))
+    invoices = session.execute(invoice_query.where(BillingInvoice.id.in_(linked_ids))
+                               .order_by(BillingInvoice.invoice_number)).all()
+    refunds = receipt_refund_summary(session, context, payment_ids)
+    return {
+        'payments': [{**view(payment), 'proposal': proposals.get(payment.id),
+                      **({'refund': refunds[payment.id]} if payment.id in refunds else {})} for payment in payments],
+        'invoices': [{**view(invoice), 'unit_id': unit_id, 'download_available': downloadable,
+                      'electronic_invoice_available': electronic_available}
+                     for invoice, unit_id, downloadable, electronic_available in invoices],
+    }
 
 
 @router.get('/{resource}/{identifier}/history')
@@ -82,16 +498,21 @@ def review_action(identifier:UUID,body:PortalAction,request:Request,context:User
             row.status='WAITING_INFO' if body.action=='REQUEST_INFO' else 'REJECTED'
         else:raise AppError('ERR-STATE-TRANSITION','Thao tác bản tính không phù hợp trạng thái.',409)
         row.version+=1;event(session,row,context.account_id,body.action,body.reason)
+        notify_periodic_review(session, context, request, row, period, body.action)
         return row,'finance'
     return command(request,context,key,'billing-review.action',{'id':str(identifier),**body.model_dump(mode='json')},execute,roles=FINANCE)
 
 
-def proposal(session,context,body):
+def proposal(session,context,body, prior=None):
     context.assert_role(*FINANCE)
+    if (body.data.debt_reduction or body.data.receipt_refund) and min(len(body.reason.strip()), len(body.evidence_reference.strip())) < 3:
+        raise AppError('ERR-FINANCE-DATA', 'Nhập lý do và căn cứ điều chỉnh.', 422)
     period=financial_record(session,context,AccountingPeriod,body.period_id)
     row=FinanceCommand(**scope_values(context,building_id=period.building_id),kind=body.kind,period_id=period.id,
         target_id=body.target_id,amount_vnd=body.amount_vnd,reason=body.reason,evidence_reference=body.evidence_reference,
         data=body.data.model_dump(mode='json',exclude_none=True))
+    if prior is not None:
+        row.id = prior.id
     row.snapshot=command_snapshot(session,context,row,period)
     row.amount_vnd=decision_amount(row)
     if body.expected_hash and digest(row.snapshot)!=body.expected_hash:
@@ -126,13 +547,47 @@ def preview_command(body:CommandInput,request:Request,context:UserContext=Depend
             'allocations':row.data.get('allocations',[]),'requires_independent_approval':True}
 
 
+@router.post('/receipt-refunds/{identifier}/preview')
+def preview_receipt_refund_update(identifier: UUID, body: CommandInput, request: Request,
+                                  context: UserContext = Depends(get_current_user_context)):
+    context.assert_role(*FINANCE)
+    with request.app.state.database.get_session() as session:
+        prior = scoped(session, context, FinanceCommand, identifier, 'finance', roles=FINANCE, own=False)
+        if prior.kind != 'PAYMENT_REFUND' or prior.account_id != context.account_id:
+            raise scope_not_found()
+        if (body.kind != prior.kind or body.period_id != prior.period_id or body.target_id != prior.target_id
+                or bool(body.data.receipt_refund) != bool(prior.data.get('receipt_refund'))):
+            raise AppError('ERR-FINANCE-TARGET', 'Biên lai và kỳ ghi nhận phải khớp với đề nghị hiện có.', 422)
+        row = proposal(session, context, body, prior=prior)
+        return {'snapshot': row.snapshot, 'calculation_hash': digest(row.snapshot), 'amount_vnd': row.amount_vnd}
+
+
 @router.post('/commands',status_code=201)
 def create_command(body:CommandInput,request:Request,context:UserContext=Depends(get_current_user_context),key:str=Header(...,alias='Idempotency-Key')):
     def execute(session):
-        row=proposal(session,context,body);session.add(row);session.flush()
+        row=proposal(session,context,body)
+        if row.data.get('debt_reduction') and active_debt_reduction(session, context, row.target_id):
+            raise AppError('ERR-DEBT-REDUCTION-IN-PROGRESS', 'Hóa đơn đã có đề nghị giảm công nợ đang xử lý. Hãy mở hồ sơ hiện có.', 409)
+        if row.kind == 'PAYMENT_REFUND' and active_receipt_refund(session, context, row.target_id):
+            raise AppError('ERR-REFUND-IN-PROGRESS', 'Biên lai đã có đề nghị hoàn tiền đang xử lý. Hãy mở hồ sơ hiện có.', 409)
+        if row.kind == 'ALLOCATE' and body.submit_for_approval and session.scalar(select(FinanceCommand.id).where(
+            *context.scope_conditions(FinanceCommand), FinanceCommand.target_id == row.target_id,
+            FinanceCommand.kind == 'ALLOCATE', FinanceCommand.status.in_(ACTIVE_ALLOCATION_STATES),
+        ).limit(1)):
+            raise AppError('ERR-ALLOCATION-IN-PROGRESS', 'Biên lai đã có đề nghị phân bổ đang xử lý. Hãy mở hồ sơ hiện có.', 409)
+        session.add(row);session.flush()
         event(session,row,context.account_id,'CREATE',body.reason)
+        if body.submit_for_approval:
+            row.status='SUBMITTED';row.version+=1
+            event(session,row,context.account_id,'SUBMIT',body.reason)
+            notify_finance_command(session, context, request, row, session.get(AccountingPeriod, row.period_id), 'SUBMIT')
         return row,'finance'
-    return command(request,context,key,'finance-command.create',body.model_dump(mode='json'),execute,roles=FINANCE)
+    payload = body.model_dump(mode='json', exclude=set() if body.submit_for_approval else {'submit_for_approval'})
+    if not body.data.debt_reduction:
+        payload['data'].pop('debt_reduction', None)
+    if not body.data.receipt_refund:
+        payload['data'].pop('receipt_refund', None)
+    return command(request,context,key,'finance-command.create',payload,execute,roles=FINANCE)
 
 
 @router.post('/commands/{identifier}/actions')
@@ -146,12 +601,36 @@ def finance_action(identifier:UUID,body:PortalAction,request:Request,context:Use
         if not body.reason.strip():raise AppError('ERR-DECISION-REASON','Cần lý do quyết định.',422)
         if body.action in {'SUBMIT','REFRESH','SUPPLEMENT','CANCEL'} and row.account_id!=context.account_id:
             raise AppError('ERR-FORBIDDEN','Thao tác thuộc người lập hồ sơ.',403)
+        debt_reduction = row.kind == 'CREDIT' and row.data.get('debt_reduction')
+        receipt_refund = row.kind == 'PAYMENT_REFUND'
+        if ((debt_reduction and body.action == 'EXECUTE') or
+            (receipt_refund and row.data.get('receipt_refund') and body.action in ('EXECUTE', 'MARK_UNCERTAIN', 'CONFIRM_EXECUTION'))
+        ) and row.account_id != context.account_id:
+            raise AppError('ERR-FORBIDDEN', 'Người lập hồ sơ ghi nhận điều chỉnh đã được duyệt.', 403)
         if body.action in {'REFRESH','SUPPLEMENT'} and row.status in {'DRAFT','WAITING_INFO','REJECTED','APPROVED','SUBMITTED'}:
-            if body.data:
+            if (debt_reduction or receipt_refund) and body.data:
+                try:
+                    update = FinanceProposalUpdate.model_validate(body.data)
+                except ValidationError:
+                    raise AppError('ERR-FINANCE-DATA','Dữ liệu bổ sung không hợp lệ.',422) from None
+                if len(update.evidence_reference.strip()) < 3:
+                    raise AppError('ERR-FINANCE-DATA', 'Nhập căn cứ điều chỉnh.', 422)
+                row.amount_vnd = update.amount_vnd
+                row.evidence_reference = update.evidence_reference.strip()
+                row.reason = body.reason.strip()
+            elif body.data:
+                if {'debt_reduction', 'receipt_refund'}.intersection(body.data):
+                    raise AppError('ERR-FINANCE-DATA', 'Không đổi loại hồ sơ khi bổ sung.', 422)
                 from app.schemas.financial_control import CommandData
                 try:row.data=CommandData.model_validate({**row.data,**body.data}).model_dump(mode='json',exclude_none=True)
                 except ValidationError:raise AppError('ERR-FINANCE-DATA','Dữ liệu bổ sung không hợp lệ.',422) from None
             row.snapshot=command_snapshot(session,context,row,period);row.status='DRAFT';row.approved_by_id=None
+            if (debt_reduction or receipt_refund) and body.data and digest(row.snapshot) != update.expected_hash:
+                raise AppError('ERR-FINANCE-SOURCE-STALE', 'Nguồn đã đổi từ bản xem trước. Hãy xem lại trước khi xác nhận.', 409)
+            if debt_reduction and active_debt_reduction(session, context, row.target_id, exclude_id=row.id):
+                raise AppError('ERR-DEBT-REDUCTION-IN-PROGRESS', 'Hóa đơn đã có đề nghị giảm công nợ khác đang xử lý.', 409)
+            if receipt_refund and active_receipt_refund(session, context, row.target_id, exclude_id=row.id):
+                raise AppError('ERR-REFUND-IN-PROGRESS', 'Biên lai đã có đề nghị hoàn tiền khác đang xử lý.', 409)
             row.amount_vnd=decision_amount(row)
         elif body.action=='CANCEL' and row.status in {'DRAFT','WAITING_INFO','SUBMITTED','REJECTED'}:row.status='CANCELLED'
         elif body.action in {'REQUEST_INFO','REJECT'} and row.status=='SUBMITTED':
@@ -186,6 +665,7 @@ def finance_action(identifier:UUID,body:PortalAction,request:Request,context:Use
                 execute_command(session,context,row,period,reference.strip())
         else:raise AppError('ERR-STATE-TRANSITION','Thao tác hồ sơ tài chính không phù hợp.',409)
         row.version+=1;event(session,row,context.account_id,body.action,body.reason)
+        notify_finance_command(session, context, request, row, period, body.action)
         return row,'finance'
     return command(request,context,key,'finance-command.action',{'id':str(identifier),**body.model_dump(mode='json')},execute,roles=FINANCE)
 

@@ -64,11 +64,34 @@ SECRET_KEY=<mot-gia-tri-ngau-nhien-rieng-tu-32-byte-tro-len>
 APP_ENV=development
 CORS_ORIGINS=["http://localhost:3000"]
 ASSISTANT_ENABLED=false
+ASSISTANT_TRIAGE_ENABLED=false
 ~~~
 
 Giữ kết nối Gemini của GreenAssistant ở trạng thái tắt nếu chưa có phê duyệt quota, ngân sách và
 retention. Khi bật, chỉ đặt `GEMINI_API_KEY` trong `backend\.env`; không đặt
 khóa hoặc biến `VITE_*` ở frontend.
+
+Để thử **Gợi ý xử lý** với hồ sơ giả lập, chạy máy chủ llama.cpp trên cùng máy
+với backend, lắng nghe tại `127.0.0.1:9931` với tên mô hình `qwen3-4b`.
+Đặt `ASSISTANT_TRIAGE_ENABLED=true` trong `backend\.env` rồi khởi động lại
+backend. Đăng nhập bằng tài khoản chăm sóc
+khách hàng, mở yêu cầu **Mới** hoặc **Đã phân loại** và bấm **Gợi ý xử lý** trong
+mục **Tiếp nhận và phân loại**. Backend che số điện thoại và địa chỉ thư điện tử
+nhận diện được trước khi gửi tiêu đề và mô tả đến mô hình nội bộ. Khi mô hình
+không phản hồi, nhân viên vẫn có thể phân loại và lưu yêu cầu thủ công.
+
+Để bật **Hỏi nội quy**, đặt `ASSISTANT_KNOWLEDGE_ENABLED=true` trong
+`backend\.env` và khởi động lại backend. Trong **Cẩm nang & lịch**, tạo
+nội dung loại **Cẩm nang** và chọn **Dùng làm nguồn cho GreenAssistant**.
+Giữ nguyên tiêu đề và nội dung từng điều của tài liệu nội quy đã được phê duyệt,
+mỗi đoạn trên một dòng riêng, với tiêu đề dạng `Điều 5. …`, `Mục 2. …` hoặc
+tiêu đề Markdown. Dùng đoạn tối đa 750 ký tự để trợ lý có thể trích nguyên văn.
+Đặt ngày hiệu lực, trình duyệt độc lập và công bố. Dùng **Phiên bản & quyết định**
+để tạo bản thay thế và cho bản sửa đi qua cùng quy trình. Quy định bổ sung có
+thể được công bố dưới dạng cẩm nang riêng. GreenAssistant tự cập nhật theo các
+cẩm nang có hiệu lực trong phạm vi người hỏi ở mỗi lần hỏi. Câu trả lời hiển thị
+trong phiên hiện tại và không được lưu vào lịch sử trao đổi. Chế độ này dùng
+máy chủ llama.cpp nội bộ như **Gợi ý xử lý**.
 
 ### 4. Cài và chạy backend
 
@@ -96,6 +119,23 @@ npm run dev
 Mở `http://localhost:3000`. Khi backend chạy cùng máy, frontend mặc định proxy
 `/api/v1` tới `http://127.0.0.1:8000`, nên không cần file frontend `.env`.
 Chỉ tạo `greencity-app\.env` từ `.env.pilot.example` khi cần đổi địa chỉ API.
+
+### Thanh toán qua VietQR.vn
+
+Để hiển thị thông tin **Timo by BVBank** trên máy phát triển khi chưa có kênh trực tuyến, đặt `TIMO_PAYMENT_DEMO_ENABLED=true` trong cấu hình máy chủ phát triển. Cư dân mở **Thanh toán** và chọn **Thanh toán qua Timo** trên khoản còn phải trả. Mã QR chứa số tiền và mã tham chiếu. Bấm **Đã xem thông tin** để kết thúc. Công nợ giữ nguyên.
+
+Cư dân mở **Thanh toán**, chọn **Quét mã VietQR** trên hóa đơn và quét bằng ứng dụng ngân hàng. Mã điền số tiền còn phải trả và nội dung chuyển tiền. Sau khi ngân hàng báo có qua VietQR, GreenCity đối chiếu giao dịch, ghi nhận khoản thu và cập nhật hóa đơn. Cư dân có quyền xem hóa đơn có thể tải chứng từ khi khoản thu đã được đối soát và hóa đơn đã tất toán. Cư dân cũng có thể cung cấp mã hóa đơn cho kế toán để thanh toán tại quầy.
+
+Đăng ký [dịch vụ thông báo giao dịch VietQR.vn](https://api-v2.vietqr.vn/api-vietqr-callback) và liên kết tài khoản ngân hàng nhận tiền của đơn vị quản lý. Cấu hình các biến `VIETQR_*` theo `backend/.env.example` trong kho lưu trữ bí mật của máy chủ. Tên chủ tài khoản nhập không dấu theo yêu cầu của VietQR. `VIETQR_API_USERNAME` và `VIETQR_API_PASSWORD` do VietQR cấp. GreenCity tạo riêng thông tin đăng nhập cho hai địa chỉ nhận thông báo, còn `VIETQR_CALLBACK_SIGNING_KEY` chỉ lưu tại GreenCity. `VIETQR_SERVICE_ACCOUNT_ID` cần trỏ đến một tài khoản có quyền kế toán tại các tòa nhà được phục vụ.
+
+Đăng ký địa chỉ HTTPS của máy chủ GreenCity với VietQR, dùng đường dẫn `/api/v1/portal/payments/vietqr` làm đường dẫn gốc. Hai địa chỉ đầy đủ kết thúc bằng:
+
+- `/api/v1/portal/payments/vietqr/api/token_generate`
+- `/api/v1/portal/payments/vietqr/bank/api/transaction-sync`
+
+Dùng `VIETQR_ENVIRONMENT=sandbox` với cơ sở dữ liệu kiểm thử. Sau khi xác nhận luồng trên môi trường kiểm thử, hệ thống vận hành dùng `APP_ENV=production` và `VIETQR_ENVIRONMENT=production`. Cài thư viện theo `backend/requirements.lock.txt`, áp dụng bản nâng cấp cơ sở dữ liệu rồi bật `VIETQR_ENABLED=true`.
+
+Kế toán theo dõi giao dịch lệch số tiền hoặc kỳ kế toán ở mục **Phí và đối soát thanh toán**. Với các khoản VietQR báo có nhưng thiếu mã lệnh, sai tài khoản hoặc có thêm giao dịch khác vào cùng một mã đã được ghi nhận, kế toán đối chiếu trên cổng VietQR hoặc sao kê trước khi ghi nhận khoản thu. Khoản đến sau khi hóa đơn đã tất toán được ghi nhận vào số dư có của căn hộ.
 
 ### 6. Tạo dữ liệu demo (tùy chọn)
 
@@ -216,3 +256,20 @@ sạch, hãy bỏ cluster/database disposable của lần trước và chạy l�
 7 hoặc 9; mỗi lần runner tạo một cluster mới. Với database development tự quản
 lý, tạo database trống mới rồi chạy `scripts.migrate upgrade head` thay vì xóa
 bảng bằng SQL tay.
+
+### 11. Cung cấp hóa đơn điện tử cho cư dân
+
+1. Áp dụng bản nâng cấp cơ sở dữ liệu bằng `python -m scripts.migrate upgrade head` trong thư mục `backend`.
+2. Bộ phận kế toán chọn loại hóa đơn và thiết lập mẫu trong hệ thống phát hành. Dùng [thư mục mẫu hóa đơn](documents/mau_hoa_don_dien_tu/) làm tài liệu đối chiếu bố cục. Sau khi phát hành, lấy tệp XML gốc và tệp PDF bản thể hiện của cùng một hóa đơn từ hệ thống đó.
+3. Người vận hành kiểm tra trạng thái phát hành, người mua, căn hộ, nội dung hai tệp và mã số thuế người bán. Sau đó chạy lệnh sau tại thư mục `backend`, với môi trường đã cấu hình cho cơ sở dữ liệu đích.
+
+~~~powershell
+python -m scripts.issued_invoice ID_KHOAN_PHI MA_KHOAN_PHI register `
+  --recipient-person-id ID_NGUOI_NHAN --source TEN_HE_THONG_PHAT_HANH `
+  --seller-tax-id MA_SO_THUE_NGUOI_BAN --xml DUONG_DAN_XML --pdf DUONG_DAN_PDF `
+  --confirmed-issued-pair
+~~~
+
+GreenCity đối chiếu mã số thuế và tổng tiền bằng đồng Việt Nam trong XML, lưu nguyên hai tệp và cấp quyền tải cho người nhận đã gắn với khoản phí, cùng nhân viên tài chính có thẩm quyền. Định dạng XML được hỗ trợ có phần tử gốc `HDon` và dữ liệu hóa đơn trong `DLHDon`. Người vận hành xác minh chữ ký, điều kiện phát hành và sự tương ứng của hai tệp trên hệ thống phát hành.
+
+Cư dân tải PDF hoặc XML tại **Công nợ và hóa đơn**, kể cả khi khoản phí còn phải trả. Trường hợp chỉ có dữ liệu thu phí đã tất toán, GreenCity cung cấp bảng đối chiếu thanh toán nội bộ. Để dừng cung cấp một cặp tệp trên cổng cư dân và giữ hồ sơ lưu trữ, chạy `python -m scripts.issued_invoice ID_KHOAN_PHI MA_KHOAN_PHI withdraw`. Nghiệp vụ điều chỉnh hoặc thay thế hóa đơn thực hiện trong hệ thống phát hành.

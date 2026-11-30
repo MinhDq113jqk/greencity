@@ -26,6 +26,12 @@ from app.schemas.r5 import (
     OutboxEventView,
 )
 from app.services.r2 import audit
+from app.services.work_order_inbox import active_technical_notifications
+from app.services.billing_review_inbox import active_billing_review_notifications
+from app.services.finance_command_inbox import active_finance_command_notifications
+from app.services.staff_overview import (
+    OverviewPeriod, OverviewRole, StaffOverview, StaffQueue, build_staff_overview, build_staff_queue,
+)
 
 
 router = APIRouter(tags=["R5 control and audit"])
@@ -128,6 +134,30 @@ def _dashboard_debt(session, context: UserContext, as_of: datetime):
     ).group_by(BillingAccount.id).having(balance > 0).order_by(
         BillingAccount.account_number, BillingAccount.id,
     )).all()
+
+
+@router.get("/staff/overview", response_model=StaffOverview)
+def get_staff_overview(
+    request: Request,
+    role: OverviewRole,
+    period: OverviewPeriod = "7",
+    current_user: UserContext = Depends(get_current_user_context),
+):
+    with request.app.state.database.get_session() as session:
+        return build_staff_overview(session, current_user, role, datetime.now(UTC), int(period))
+
+
+@router.get("/staff/overview/queues/{key}", response_model=StaffQueue)
+def get_staff_overview_queue(
+    request: Request,
+    key: str,
+    role: OverviewRole,
+    page: int = Query(default=1, ge=1, le=10000),
+    page_size: int = Query(default=5, ge=1, le=20),
+    current_user: UserContext = Depends(get_current_user_context),
+):
+    with request.app.state.database.get_session() as session:
+        return build_staff_queue(session, current_user, role, key, page, page_size, datetime.now(UTC))
 
 
 @router.get("/dashboard", response_model=DashboardView)
@@ -260,7 +290,15 @@ def list_notifications(
         records = session.scalars(statement.order_by(
             NotificationReadModel.created_at.desc(), NotificationReadModel.id.desc(),
         )).all()
-        return NotificationListResponse(items=[NotificationView.model_validate(record) for record in records], as_of=as_of)
+        active = set()
+        if include_read:
+            active = (active_technical_notifications(session, current_user, records)
+                      | active_billing_review_notifications(session, current_user, records)
+                      | active_finance_command_notifications(session, current_user, records))
+        return NotificationListResponse(items=[
+            NotificationView.model_validate(record).model_copy(update={"requires_work": record.id in active})
+            for record in records
+        ], as_of=as_of)
 
 
 @router.post("/notifications/{notification_id}/read", response_model=NotificationView)

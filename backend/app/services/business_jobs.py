@@ -10,7 +10,7 @@ from app.models.resident_portal import (ResidentDocument,PortalContent,PortalPay
 from app.models.property import LeaseContract,UnitProfileEpisode
 from app.models.maintenance import Asset, MaintenancePlan
 from app.models.service import ServiceRequest
-from app.services.resident_portal import scope_values
+from app.services.resident_portal import pending_profile_dossier_conditions, scope_values
 from app.services.operational_control import event
 from app.services.sad_completion import fingerprint
 from app.services.r2 import utc_now
@@ -29,11 +29,9 @@ def candidates(session, context, schedule, cutoff):
             'moment':str(moment),'subtype':subtype,'effect_key':fingerprint((schedule.kind,str(row.id),str(moment),subtype))})
     if schedule.kind=='LIFECYCLE':
         from sqlalchemy import or_
-        from app.models.resident_portal import PortalDossierEvent
         specs=((LeaseContract,(LeaseContract.status=='ACTIVE',LeaseContract.valid_to<=day)),
             (UnitProfileEpisode,(UnitProfileEpisode.valid_from<=day,or_(UnitProfileEpisode.valid_to.is_(None),UnitProfileEpisode.valid_to>day))),
-            (PortalDossier,(PortalDossier.kind=='PROFILE_CHANGE',PortalDossier.status.in_(('APPROVED','COMPLETED')),PortalDossier.valid_from<=day,
-                ~select(PortalDossierEvent.id).where(PortalDossierEvent.dossier_id==PortalDossier.id,PortalDossierEvent.action=='APPLY').exists())),
+            (PortalDossier,pending_profile_dossier_conditions(day)),
             (OperationsRecord,(OperationsRecord.kind=='ASSET_CHANGE',OperationsRecord.status=='COMPLETED')),
             (PortalContent,(PortalContent.status=='PUBLISHED',PortalContent.publish_at<=cutoff,PortalContent.notified_at.is_(None))),
             (PortalPaymentIntent,(PortalPaymentIntent.status=='PENDING',PortalPaymentIntent.expires_at<=cutoff)),

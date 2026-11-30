@@ -466,8 +466,8 @@ def match_unmatched_payment_command(
     return payment
 
 
-def allocate_payment(session: Session, payment: Payment, actor_id: UUID, *, preferred_invoice_id: UUID | None = None) -> tuple[list[PaymentAllocation], OverpaymentCredit | None]:
-    """ALG-05: consume the payment against the oldest open debts of one account."""
+def allocate_payment(session: Session, payment: Payment, actor_id: UUID, *, invoice_id: UUID | None = None) -> tuple[list[PaymentAllocation], OverpaymentCredit | None]:
+    """Apply an invoice-specific payment or allocate a general receipt oldest first."""
     if payment.billing_account_id is None or payment.status == "UNMATCHED":
         raise AppError("ERR-PAYMENT-UNMATCHED", "Payment thiếu mã chưa thể phân bổ.", 409)
     if payment.status == "REVERSED":
@@ -487,14 +487,14 @@ def allocate_payment(session: Session, payment: Payment, actor_id: UUID, *, pref
     if remaining_vnd < 0:
         raise AppError("ERR-PAYMENT-INTEGRITY", "Payment có tổng phân bổ vượt số tiền nhận.", 409)
     payment.status = "ALLOCATING"
-    from sqlalchemy import case
-    preferred_order = [case((BillingInvoice.id == preferred_invoice_id, 0), else_=1)] if preferred_invoice_id else []
-    invoices = session.scalars(select(BillingInvoice).where(
+    query = select(BillingInvoice).where(
         BillingInvoice.billing_account_id == payment.billing_account_id,
         BillingInvoice.status.in_(("ISSUED", "PARTIALLY_PAID")),
         BillingInvoice.outstanding_vnd > 0,
-    ).order_by(
-        *preferred_order,
+    )
+    if invoice_id is not None:
+        query = query.where(BillingInvoice.id == invoice_id)
+    invoices = session.scalars(query.order_by(
         BillingInvoice.due_on.asc().nulls_last(),
         BillingInvoice.issued_on.asc().nulls_last(),
         BillingInvoice.invoice_number.asc(),

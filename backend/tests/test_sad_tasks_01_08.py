@@ -155,6 +155,50 @@ def test_t08_training_ack_is_personal_and_versioned(controlled_case):
     assert ack['data']['acknowledgements'][staff['id']]['sop_id'] == sop['id']
     done = act(c, f"/operations/records/{training['id']}/actions", ack, 'COMPLETE')
     assert done['status'] == 'COMPLETED'
+    calendar = '/api/v1/portal/operations/my-schedule'
+    params = {'day': '2026-08-31'}
+    own = c['client'].get(calendar, params=params, headers=c['auth']['worker'])
+    assert own.status_code == 200
+    assert any(item['id'] == training['id'] and item['kind'] == 'TRAINING' for item in own.json()['items'])
+    other = c['client'].get(calendar, params=params, headers=c['auth']['checker'])
+    assert other.status_code == 200
+    assert all(item['id'] != training['id'] for item in other.json()['items'])
+
+
+def test_staff_calendar_is_private_and_supports_overnight_edits(controlled_case):
+    c = controlled_case
+    path = '/operations/my-schedule'
+    calendar = '/api/v1/portal' + path
+    body = {'title': 'Đối chiếu lịch bảo trì', 'starts_at': '2026-11-29T23:30:00+07:00',
+            'ends_at': '2026-11-30T00:30:00+07:00'}
+    assert post(c, path + '/entries', body, 'resident').status_code == 403
+    assert post(c, path + '/entries', {**body, 'ends_at': body['starts_at']}, 'accountant').status_code == 422
+    key = 'calendar-create-' + uuid4().hex
+    result = post(c, path + '/entries', body, 'accountant', key=key)
+    assert result.status_code == 201, result.text
+    row = result.json()
+    assert post(c, path + '/entries', body, 'accountant', key=key).json()['id'] == row['id']
+
+    def entries(day, actor):
+        response = c['client'].get(calendar, params={'day': day}, headers=c['auth'][actor])
+        assert response.status_code == 200, response.text
+        assert response.headers['cache-control'] == 'private, no-store'
+        return [item for item in response.json()['items'] if item['id'] == row['id']]
+
+    assert len(entries('2026-11-23', 'accountant')) == 1
+    assert len(entries('2026-11-30', 'accountant')) == 1
+    assert not entries('2026-11-23', 'checker')
+    assert c['client'].get(calendar, params={'day': '2026-11-23'}, headers=c['auth']['resident']).status_code == 403
+
+    entry = f"{path}/entries/{row['id']}"
+    changes = {**body, 'title': 'Kiểm tra lịch bảo trì', 'expected_version': row['version']}
+    assert post(c, entry + '/edit', changes, 'checker').status_code == 404
+    edited = post(c, entry + '/edit', changes, 'accountant')
+    assert edited.status_code == 200, edited.text
+    assert entries('2026-11-30', 'accountant')[0]['title'] == changes['title']
+    assert post(c, entry + '/cancel', {'expected_version': row['version']}, 'accountant').status_code == 409
+    assert post(c, entry + '/cancel', {'expected_version': edited.json()['version']}, 'accountant').status_code == 200
+    assert not entries('2026-11-30', 'accountant')
 
 
 def work_order(c, status='DRAFT'):
@@ -278,16 +322,76 @@ def staff_profile(c, role='technician'):
 def test_t08_direct_assignment_waits_for_personal_acceptance_and_absence_blocks_start(controlled_case):
     c = controlled_case; worker, staff, roster = staff_profile(c); wo = work_order(c)
     path = f"/api/v1/work-orders/{wo.id}"
+    eligibility_path = path + '/assignees?include_eligibility=true'
+    resident_path = f"/api/v1/resident/service-requests/{wo.service_request_id}"
+    with c['database'].get_session() as session:
+        request = session.get(ServiceRequest, wo.service_request_id)
+        submitter = session.scalar(select(Account.id).where(Account.tenant_id == c['tenant'].id,
+                                                          Account.person_id == c['owner'].id))
+        request.created_by_id, request.unit_id, request.status = submitter, c['unit'].id, "IN_PROGRESS"
+        other_building = Building(site_id=c['site'].id, code='ELIG-' + uuid4().hex[:8], name='Synthetic other building')
+        no_profile = Account(tenant_id=c['tenant'].id, username='no_profile_' + uuid4().hex,
+                             full_name='Synthetic without profile', hashed_password='token-only-test-account')
+        out_of_scope = Account(tenant_id=c['tenant'].id, username='other_building_' + uuid4().hex,
+                               full_name='Synthetic other building technician', hashed_password='token-only-test-account')
+        session.add_all([other_building, no_profile, out_of_scope])
+        session.flush()
+        session.add_all([
+            AccountRole(account_id=no_profile.id, site_id=c['site'].id, building_id=c['building'].id, role='technician'),
+            AccountRole(account_id=out_of_scope.id, site_id=c['site'].id, building_id=other_building.id, role='technician'),
+        ])
+        session.commit()
+
+    def eligibility():
+        result = c['client'].get(eligibility_path, headers=c['auth']['cskh'])
+        assert result.status_code == 200, result.text
+        assert result.headers['cache-control'] == 'private, no-store'
+        return {row['id']: row for row in result.json()}
+
+    def resident_stage():
+        detail = c['client'].get(resident_path, headers=c['auth']['resident'])
+        assert detail.status_code == 200, detail.text
+        assert 'assigned_to_id' not in detail.json() and 'result_summary' not in detail.json()
+        return detail.json()['technical_stage']
+
+    assert resident_stage() == 'PREPARING'
+    assert c['client'].get(eligibility_path, headers=c['auth']['worker']).status_code == 403
+    choices = eligibility()
+    assert str(out_of_scope.id) not in choices
+    assert choices[str(no_profile.id)]['eligible'] is False
+    assert 'hồ sơ nhân sự' in choices[str(no_profile.id)]['reason']
+    assert choices[str(worker.id)]['eligible'] is True
+    assert datetime.fromisoformat(choices[str(worker.id)]['shift_ends_at']) == datetime.fromisoformat(roster['data']['ends_at'])
+    with c['database'].get_session() as session:
+        profile = session.get(OperationsRecord, UUID(staff['id']))
+        original = profile.data
+        profile.data = {**original, 'skills': ['unrelated-skill']}
+        session.commit()
+    failed = eligibility()[str(worker.id)]
+    assert failed['eligible'] is False and 'thiếu năng lực' in failed['reason']
+    denied = c['client'].post(path + '/assign', json={'assignee_id': str(worker.id), 'expected_version': wo.version},
+                              headers=c['auth']['cskh'])
+    assert denied.status_code == 409 and denied.json()['error']['message'] == failed['reason']
+    with c['database'].get_session() as session:
+        profile = session.get(OperationsRecord, UUID(staff['id']))
+        profile.data = original
+        session.commit()
     response = c['client'].post(path + '/assign', json={'assignee_id': str(worker.id), 'expected_version': wo.version}, headers=c['auth']['cskh'])
     assert response.status_code == 200, response.text
     assert response.json()['assigned_to_id'] is None
+    assert response.json()['assignment_pending'] is True
+    assert resident_stage() == 'WAITING_ACK'
     own = c['client'].get('/api/v1/portal/operations/my-work', headers=c['auth']['worker']); assert own.status_code == 200
     assignment = next(row for row in own.json()['items'] if row['kind'] == 'WORK_ASSIGNMENT')
     assert action(c, f"/operations/my-work/{assignment['id']}/acknowledge", assignment, 'ACCEPT_WORK', 'checker', {'result': 'Synthetic accept', 'evidence_reference': 'SYN'}).status_code == 404
     act(c, f"/operations/my-work/{assignment['id']}/acknowledge", assignment, 'ACCEPT_WORK', 'worker', {'result': 'Synthetic accept', 'evidence_reference': 'SYN'})
+    assert c['client'].get(path, headers=c['auth']['cskh']).json()['assignment_pending'] is False
+    assert resident_stage() == 'ASSIGNED'
     with c['database'].get_session() as s:
         target = s.get(WorkOrder, wo.id); assert target.status == 'ASSIGNED' and target.assigned_to_id == worker.id; version = target.version
     act(c, f"/operations/records/{roster['id']}/actions", roster, 'ABSENCE')
+    unavailable = eligibility()[str(worker.id)]
+    assert unavailable['eligible'] is False and 'ca đã duyệt' in unavailable['reason']
     blocked = c['client'].post(path + '/start', json={'expected_version': version}, headers=c['auth']['worker'])
     assert blocked.status_code == 409, blocked.text
 

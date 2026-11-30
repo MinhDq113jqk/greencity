@@ -1,12 +1,25 @@
 import { message as copyText, phrase } from "../preferences/messages.js";
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import { Field, State } from './PortalPanels';
 
-export function FeeVersionDrafts({ client, policies, onDone }) {
+export function FeeVersionDrafts({ client, policies, onDone, selection }) {
   const [policyId, setPolicyId] = useState('');
   const [draftId, setDraftId] = useState('');
   const [form, setForm] = useState({ effective_from: '', basis: 'UNIT_AREA_M2', area_field: 'area_m2', unit_rate_vnd: '', rounding_unit_vnd: 1, commodity: 'WATER', uom: 'm3' });
   const [state, setState] = useState({}); const [intent, setIntent] = useState(null);
+  useEffect(() => {
+    if (!selection) return;
+    const version = selection.draft || selection.latest;
+    setPolicyId(selection.policyId);
+    setDraftId(selection.draft?.id || '');
+    setIntent(null);
+    setState({});
+    if (version) setForm({
+      effective_from: selection.draft?.effective_from || '', basis: version.basis, area_field: version.area_field || 'area_m2',
+      unit_rate_vnd: version.unit_rate_vnd, rounding_unit_vnd: version.rounding_unit_vnd,
+      commodity: version.tariff?.commodity || 'WATER', uom: version.tariff?.uom || 'm3',
+    });
+  }, [selection]);
   const set = key => e => { setIntent(null); setForm(v => ({ ...v, [key]: e.target.value })); };
   return <section className="surface portal-form"><h2>{copyText("Phiên bản biểu phí tiếp theo")}</h2><p>{copyText("Sau khi lưu, xem tác động và trình công bố biểu phí bên dưới.")}</p><State state={state} /><form onSubmit={async e => {
     e.preventDefault(); setState({ loading: true });

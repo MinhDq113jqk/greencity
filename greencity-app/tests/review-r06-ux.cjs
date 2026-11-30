@@ -735,14 +735,15 @@ const check = (task, name, pass = true) => {
     check('FE-45.02', 'Cư dân thấy hóa đơn còn nợ và nút tạo lệnh VNPay',
       await page.getByText('2.500.000 ₫').first().isVisible());
 
-    const createIntentBtn = page.getByRole('button', { name: 'Tạo lệnh thanh toán VNPay', exact: true });
-    if (await createIntentBtn.isVisible()) {
-      await createIntentBtn.click();
-      await page.waitForLoadState('networkidle');
-      check('FE-45.03', 'Tạo lệnh VNPay hiển thị liên kết tiếp tục thanh toán an toàn',
-        await page.getByText('Tiếp tục thanh toán tại VNPay').isVisible());
-    }
+    const createIntentBtn = page.getByRole('button', { name: 'Thanh toán qua VNPay', exact: true });
     await shot('resident-payment-portal.png');
+    if (await createIntentBtn.isVisible()) {
+      const sandboxPaymentUrl = 'https://sandbox.vnpayment.vn/pay-intent-01';
+      await page.route(sandboxPaymentUrl, route => route.fulfill({ status: 204 }));
+      const redirect = page.waitForRequest(sandboxPaymentUrl);
+      await createIntentBtn.click();
+      check('FE-45.03', 'Thanh toán VNPay chuyển trực tiếp sang địa chỉ của cổng thanh toán', (await redirect).isNavigationRequest());
+    }
 
     // ==========================================
     // FE-44: Responsive Viewports & Accessibility

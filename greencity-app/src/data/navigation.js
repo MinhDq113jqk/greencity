@@ -2,6 +2,7 @@ export const navItems = [
   { id: 'settings', label: 'Tài khoản', icon: 'ShieldCheck' },
   { id: 'workforce', label: 'Đào tạo & Nhận việc', icon: 'CheckSquare' },
   { id: 'overview', label: 'Tổng quan', icon: 'LayoutDashboard' },
+  { id: 'schedule', label: 'Lịch cá nhân', icon: 'CalendarDays' },
   { id: 'tasks', label: 'Công việc & Yêu cầu', icon: 'CheckSquare' },
   { id: 'maintenance', label: 'Kỹ thuật & Bảo trì', icon: 'Wrench' },
   { id: 'cleaning', label: 'Vệ sinh môi trường', icon: 'Sparkles' },

@@ -213,7 +213,7 @@ def test_resident_inbox_paginates_unread_and_audits_first_read(resident_notifica
         "id": str(unread.id), "template_code": "R6_UNREAD",
         "template_snapshot": {"title": "Message UNREAD", "body": "Synthetic resident notification."},
         "delivery_status": "PUBLISHED", "delivered_at": "2026-01-20T00:00:00Z",
-        "read_at": None, "correlation_id": str(case["correlations"]["unread"]),
+        "read_at": None, "acknowledged_at": None, "correlation_id": str(case["correlations"]["unread"]),
         "created_at": inbox.json()["items"][0]["created_at"],
     }]
     assert "recipient_account_id" not in inbox.text and "domain_event_id" not in inbox.text

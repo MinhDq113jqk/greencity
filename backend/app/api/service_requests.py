@@ -1,5 +1,5 @@
 from app.services.sad_completion import capture_sla, sla_deadline
-from app.services.sad_work import next_code
+from app.services.sad_work import next_code, prepare_direct_assignment, work_order_assignment_pending
 import hashlib
 from datetime import timedelta
 from pathlib import Path
@@ -14,6 +14,7 @@ from app.core.policy import UserContext, get_current_user_context, scope_not_fou
 from app.core.security import create_token, decode_token
 from app.models.account import Account, AccountRole
 from app.models.building import Building
+from app.models.operational_control import OperationsRecord
 from app.models.platform import Attachment, AuditEvent
 from app.models.service import (
     CaseRecord,
@@ -36,6 +37,7 @@ from app.schemas.r2 import (
     CostLineView,
     PendingChargeView,
     ReasonCommand,
+    ServiceRequestClose,
     ServiceRequestCreate,
     ServiceRequestFormBuilding,
     ServiceRequestFormCategory,
@@ -65,6 +67,7 @@ from app.services.r2 import (
     complete_maintenance,
     emit,
     idempotency_replay,
+    lock_work_order_and_request,
     recalculate_request_state,
     remember_idempotency,
     require_version,
@@ -75,6 +78,11 @@ from app.services.r2 import (
     validate_image_evidence,
 )
 from app.services.private_storage import verified_private_path, write_private_bytes
+from app.services.resident_request_followup import (
+    REDISPATCH_NOTICE, RECHECK_EVENT, RESULT_NOTICE, ensure_no_pending_recheck, notify_request_followup, open_request_complaints,
+    resident_recheck_view, result_photo, work_order_recheck_source,
+)
+from app.services.work_order_inbox import OFFER, REWORK, notify_reviewers, notify_technical_work
 
 router = APIRouter(tags=["R2 service and work orders"])
 
@@ -83,7 +91,7 @@ REQUEST_BUILDING_ROLES = frozenset({"cskh", "technical_lead"})
 REQUEST_LIST_ROLES = REQUEST_SITE_WIDE_ROLES | REQUEST_BUILDING_ROLES | {"technician"}
 
 
-def _request_view(record: ServiceRequest) -> ServiceRequestView:
+def _request_view(record: ServiceRequest, category: ServiceCategory | None = None) -> ServiceRequestView:
     return ServiceRequestView(
         id=record.id,
         code=record.code,
@@ -92,6 +100,8 @@ def _request_view(record: ServiceRequest) -> ServiceRequestView:
         building_id=record.building_id,
         unit_id=record.unit_id,
         category_id=record.category_id,
+        category_code=category.code if category else None,
+        category_name=category.name if category else None,
         linked_request_id=record.linked_request_id,
         link_type=record.link_type,
         link_reason=record.link_reason,
@@ -134,6 +144,7 @@ def _request_list_visibility(context: UserContext):
 
 
 def _work_order_view(session, record: WorkOrder) -> WorkOrderView:
+    recheck_source = work_order_recheck_source(session, record) if record.service_request_id else {}
     checklist = session.scalars(select(WorkOrderChecklistItem).where(
         WorkOrderChecklistItem.work_order_id == record.id,
     ).order_by(WorkOrderChecklistItem.position)).all()
@@ -142,6 +153,15 @@ def _work_order_view(session, record: WorkOrder) -> WorkOrderView:
         Attachment.is_quarantined.is_(False),
         Attachment.mime_type.in_(("image/png", "image/jpeg")),
     )) or 0
+    assignment_pending = record.status in ("DRAFT", "ASSIGNED") and bool(session.scalar(
+        select(work_order_assignment_pending()).select_from(WorkOrder).where(WorkOrder.id == record.id),
+    ))
+    rework = session.execute(select(AuditEvent.event_type, AuditEvent.reason).where(
+        AuditEvent.resource_type == "WorkOrder", AuditEvent.resource_id == record.id,
+        AuditEvent.tenant_id == record.tenant_id, AuditEvent.site_id == record.site_id,
+        AuditEvent.event_type.in_(("WorkOrderReworkRequested", "WorkOrderReopened")),
+    ).order_by(AuditEvent.after_data["version"].as_integer().desc().nulls_last(),
+               AuditEvent.created_at.desc(), AuditEvent.id.desc()).limit(1)).first() if record.status == "IN_PROGRESS" else None
     return WorkOrderView(
         id=record.id,
         code=record.code,
@@ -156,15 +176,20 @@ def _work_order_view(session, record: WorkOrder) -> WorkOrderView:
         description=record.description,
         status=record.status,
         assigned_to_id=record.assigned_to_id,
+        assignment_pending=assignment_pending,
         acceptance_mode=record.acceptance_mode,
         acceptance_reason=record.acceptance_reason,
         acceptance_evidence_id=record.acceptance_evidence_id,
         result_summary=record.result_summary,
+        rework_reason=rework.reason if rework and rework.event_type == "WorkOrderReworkRequested" else None,
         completed_at=record.completed_at,
         closed_at=record.closed_at,
         version=record.version,
         checklist=[ChecklistItemView.model_validate(item) for item in checklist],
         evidence_count=evidence_count,
+        resident_recheck_photo_id=recheck_source.get('resident_recheck_photo_id'),
+        resident_recheck_id=recheck_source.get('resident_recheck_id'),
+        cancelled_reason=record.cancelled_reason,
     )
 
 
@@ -447,7 +472,53 @@ def get_service_request(request: Request, request_id: UUID,
     with request.app.state.database.get_session() as session:
         record = scoped_service_request(session, current_user, request_id)
         _assert_request_view(session, current_user, record)
-        return _request_view(record)
+        category = session.scalar(select(ServiceCategory).where(
+            ServiceCategory.id == record.category_id, *current_user.scope_conditions(ServiceCategory),
+        ))
+        result = _request_view(record, category)
+        if current_user.matching_grants(frozenset({"cskh"}), record.building_id):
+            result.resident_recheck = resident_recheck_view(session, current_user, record)
+            result.complaint_open = bool(session.scalar(select(open_request_complaints(record).exists())))
+            if result.resident_recheck:
+                result.request_location = _request_location(session, record)
+        return result
+
+
+def _request_location(session, row):
+    building = session.get(Building, row.building_id)
+    unit = session.get(Unit, row.unit_id) if row.unit_id else None
+    if unit and unit.building_id == row.building_id:
+        return f"{building.name} · Căn {unit.unit_number}"
+    return building.name
+
+
+@router.get("/service-requests/{request_id}/recheck-photo/{attachment_id}", response_class=FileResponse)
+def get_recheck_photo(request: Request, request_id: UUID, attachment_id: UUID,
+                      current_user: UserContext = Depends(get_current_user_context)):
+    current_user.assert_role("cskh")
+    with request.app.state.database.get_session() as session:
+        row = scoped_service_request(session, current_user, request_id)
+        current_user.assert_building_role(row.building_id, "cskh")
+        recheck = resident_recheck_view(session, current_user, row)
+        if recheck is None or recheck.photo_id != attachment_id:
+            raise scope_not_found()
+        return _recheck_photo_response(session, current_user, request, row.id, row.building_id, attachment_id)
+
+
+def _recheck_photo_response(session, context, request, request_id, building_id, attachment_id):
+    photo = session.scalar(select(Attachment).where(
+        Attachment.id == attachment_id, *context.scope_conditions(Attachment),
+        Attachment.building_id == building_id, Attachment.service_request_id == request_id,
+        Attachment.mime_type.in_(("image/png", "image/jpeg")), Attachment.is_quarantined.is_(False),
+    ))
+    if photo is None:
+        raise scope_not_found()
+    target = verified_private_path(request.app.state.settings.private_storage_path, photo.storage_key,
+                                   photo.sha256, photo.size_bytes)
+    if target is None:
+        raise scope_not_found()
+    return FileResponse(target, media_type=photo.mime_type, filename=photo.original_name,
+                        headers={"Cache-Control": "private, no-store", "X-Content-Type-Options": "nosniff"})
 
 
 @router.get("/service-requests/{request_id}/work-orders", response_model=list[WorkOrderView])
@@ -473,7 +544,8 @@ def list_request_work_orders(
         return [_work_order_view(session, record) for record in records]
 
 
-@router.get("/service-requests/{request_id}/assignees", response_model=list[WorkOrderAssigneeView])
+@router.get("/service-requests/{request_id}/assignees", response_model=list[WorkOrderAssigneeView],
+            response_model_exclude_unset=True)
 def list_service_request_assignees(
     request: Request,
     request_id: UUID,
@@ -545,17 +617,32 @@ def create_work_order(
     idempotency_key: str = Header(..., alias="Idempotency-Key"),
 ):
     current_user.assert_role("cskh", "technical_lead")
-    payload = body.model_dump(mode="json") | {"service_request_id": str(request_id)}
+    payload = body.model_dump(mode="json", exclude_none=True) | {"service_request_id": str(request_id)}
     with request.app.state.database.get_session() as session:
+        service_request = scoped_service_request(session, current_user, request_id, lock=True)
+        current_user.assert_building_role(service_request.building_id, "cskh", "technical_lead")
+        if body.recheck_id:
+            current_user.assert_building_role(service_request.building_id, "cskh")
         replay = idempotency_replay(session, current_user, operation="work-order.create",
                                     key=idempotency_key, payload=payload)
         if replay:
             record = scoped_work_order(session, current_user, replay.resource_id)
             _assert_work_order_view(current_user, record)
             return _work_order_view(session, record)
-        service_request = scoped_service_request(session, current_user, request_id, lock=True)
-        current_user.assert_building_role(service_request.building_id, "cskh", "technical_lead")
-        if service_request.status in {"RESOLVED", "CLOSED", "CANCELLED"}:
+        recheck = None
+        description = body.description
+        if body.recheck_id:
+            recheck = resident_recheck_view(session, current_user, service_request)
+            if not recheck or recheck.id != body.recheck_id:
+                raise AppError("ERR-STATE-TRANSITION", "Lượt xem lại này chưa sẵn sàng chuyển kỹ thuật.", 409)
+            if recheck.work_order_id and recheck.state != "REDISPATCH":
+                raise AppError("ERR-RECHECK-ALREADY-DISPATCHED", "Lượt xem lại đã có phiếu kiểm tra. Tải lại hồ sơ để xem phiếu.", 409)
+            if (recheck.state not in {"ACCEPTED", "REDISPATCH"}
+                or (service_request.status != "IN_PROGRESS" and recheck.state != "REDISPATCH")
+                or recheck.work_order_id != body.replaces_work_order_id):
+                raise AppError("ERR-STATE-TRANSITION", "Phiếu hoặc lượt xem lại đã thay đổi. Tải lại hồ sơ để tiếp tục.", 409)
+            description = f"{_request_location(session, service_request)}\n\n{body.description}"
+        elif service_request.status in {"RESOLVED", "CLOSED", "CANCELLED"}:
             raise AppError("ERR-STATE-TRANSITION", "Yêu cầu phải được mở lại trước khi tạo công việc.", 409)
         record = WorkOrder(
             tenant_id=service_request.tenant_id,
@@ -564,7 +651,7 @@ def create_work_order(
             service_request_id=service_request.id,
             code=next_code(session, service_request.site_id, 'WO-' + utc_now().strftime('%Y%m')),
             title=body.title.strip(),
-            description=body.description.strip(),
+            description=description,
             status="DRAFT",
             created_by_id=current_user.account_id,
             updated_by_id=current_user.account_id,
@@ -578,11 +665,26 @@ def create_work_order(
             is_required=item.required,
         ) for position, item in enumerate(body.checklist, 1))
         service_request.status = "IN_PROGRESS"
+        if recheck:
+            service_request.resolved_at = None
+            service_request.closed_at = None
         service_request.updated_by_id = current_user.account_id
         service_request.version += 1
-        audit(session, current_user, request, event_type="WorkOrderCreated", action="create",
+        source = {}
+        if recheck:
+            source = {"resident_recheck_id": str(recheck.id),
+                      "resident_recheck_photo_id": str(recheck.photo_id) if recheck.photo_id else None}
+            if body.replaces_work_order_id:
+                source["replaces_work_order_id"] = str(body.replaces_work_order_id)
+            audit(session, current_user, request, event_type=RECHECK_EVENT, action="dispatch_recheck",
+                  resource_type="ServiceRequest", resource_id=service_request.id, building_id=record.building_id,
+                  after={"status": service_request.status, "version": service_request.version, "state": "ACCEPTED",
+                         "message_id": str(recheck.id), "photo_id": source["resident_recheck_photo_id"],
+                         "work_order_id": str(record.id), "replaces_work_order_id": source.get("replaces_work_order_id")},
+                  reason=recheck.review_note)
+        audit(session, current_user, request, event_type="WorkOrderCreated", action="dispatch_recheck" if recheck else "create",
               resource_type="WorkOrder", resource_id=record.id, building_id=record.building_id,
-              after={"status": record.status, "service_request_id": str(service_request.id)})
+              after={"status": record.status, "service_request_id": str(service_request.id), **source})
         remember_idempotency(session, current_user, operation="work-order.create",
                              key=idempotency_key, payload=payload,
                              resource_type="WorkOrder", resource_id=record.id, response_status=201)
@@ -599,16 +701,64 @@ def get_work_order(request: Request, work_order_id: UUID,
         return _work_order_view(session, record)
 
 
-@router.get("/work-orders/{work_order_id}/assignees", response_model=list[WorkOrderAssigneeView])
+@router.get("/work-orders/{work_order_id}/resident-recheck-photo", response_class=FileResponse)
+def get_work_order_recheck_photo(request: Request, work_order_id: UUID,
+                                 current_user: UserContext = Depends(get_current_user_context)):
+    current_user.assert_role("cskh", "technical_lead", "technician")
+    with request.app.state.database.get_session() as session:
+        order = scoped_work_order(session, current_user, work_order_id)
+        if not current_user.matching_grants(frozenset({"cskh", "technical_lead"}), order.building_id):
+            _assert_technician(order, current_user)
+        photo_id = work_order_recheck_source(session, order).get("resident_recheck_photo_id")
+        if not photo_id or not order.service_request_id:
+            raise scope_not_found()
+        return _recheck_photo_response(session, current_user, request, order.service_request_id,
+                                       order.building_id, UUID(photo_id))
+
+
+@router.get("/work-orders/{work_order_id}/offers/{assignment_id}")
+def get_technical_offer(request: Request, work_order_id: UUID, assignment_id: UUID,
+                        current_user: UserContext = Depends(get_current_user_context)):
+    from app.services.sad_work import assignment_candidate, record_ref
+
+    current_user.assert_role("technician")
+    with request.app.state.database.get_session() as session:
+        order = scoped_work_order(session, current_user, work_order_id)
+        current_user.assert_building_role(order.building_id, "technician")
+        row = session.scalar(select(OperationsRecord).where(
+            *current_user.scope_conditions(OperationsRecord), OperationsRecord.id == assignment_id,
+            OperationsRecord.building_id == order.building_id, OperationsRecord.kind == "WORK_ASSIGNMENT",
+            OperationsRecord.data["target_type"].as_string() == "WORK_ORDER",
+            OperationsRecord.data["target_id"].as_string() == str(order.id),
+            OperationsRecord.status == "APPROVED",
+        ))
+        if row is None:
+            raise scope_not_found()
+        roster = record_ref(session, current_user, row, row.data["roster_id"], "ROSTER",
+                            ("APPROVED", "IN_PROGRESS"), lock=False)
+        staff = record_ref(session, current_user, row, roster.data["staff_id"], "STAFF", lock=False)
+        if staff.data["account_id"] != str(current_user.account_id):
+            raise scope_not_found()
+        assignment_candidate(session, current_user, row, lock=False)
+        return {"id": row.id, "version": row.version, "code": order.code,
+                "title": order.title, "description": order.description,
+                "shift_ends_at": roster.data["ends_at"]}
+
+
+@router.get("/work-orders/{work_order_id}/assignees", response_model=list[WorkOrderAssigneeView],
+            response_model_exclude_unset=True)
 def list_work_order_assignees(
     request: Request,
+    response: Response,
     work_order_id: UUID,
+    include_eligibility: bool = False,
     current_user: UserContext = Depends(get_current_user_context),
 ):
+    response.headers["Cache-Control"] = "private, no-store"
     with request.app.state.database.get_session() as session:
         record = scoped_work_order(session, current_user, work_order_id)
         current_user.assert_building_role(record.building_id, "technical_lead")
-        people = session.execute(
+        statement = (
             select(Account.id, Account.full_name)
             .join(AccountRole, AccountRole.account_id == Account.id)
             .where(
@@ -617,9 +767,30 @@ def list_work_order_assignees(
                 AccountRole.site_id == current_user.assert_active_site(),
                 AccountRole.effective_at(), AccountRole.role == "technician",
             )
+            .distinct()
             .order_by(Account.full_name, Account.id)
-        ).all()
-        return [WorkOrderAssigneeView(id=person.id, full_name=person.full_name, role="technician") for person in people]
+        )
+        if include_eligibility:
+            if record.status not in {"DRAFT", "ASSIGNED"}:
+                raise AppError("ERR-STATE-TRANSITION", "Công việc không thể phân công ở trạng thái hiện tại.", 409)
+            statement = statement.where(AccountRole.building_id == record.building_id)
+        checked_at = utc_now()
+        people = session.execute(statement).all()
+        candidates = []
+        for person in people:
+            identity = {"id": person.id, "full_name": person.full_name, "role": "technician"}
+            if not include_eligibility:
+                candidates.append(WorkOrderAssigneeView(**identity))
+                continue
+            try:
+                _, roster = prepare_direct_assignment(session, current_user, record, person.id, "WORK_ORDER",
+                                                      as_of=checked_at)
+            except AppError as error:
+                reason = error.message if error.status_code == 409 else "Hồ sơ hoặc quyền tại tòa nhà đã thay đổi."
+                candidates.append(WorkOrderAssigneeView(**identity, eligible=False, reason=reason))
+            else:
+                candidates.append(WorkOrderAssigneeView(**identity, eligible=True, shift_ends_at=roster.data["ends_at"]))
+        return candidates
 
 
 @router.get("/work-orders/{work_order_id}/evidence", response_model=list[AttachmentView])
@@ -688,6 +859,7 @@ def assign_work_order(request: Request, work_order_id: UUID, body: WorkOrderAssi
         emit(session, current_user, request, event_type="WorkOrderAssigned",
              resource_type="WorkOrder", resource_id=record.id,
              payload={"pending_assignee_id": str(assignee.id), "acceptance_status": "PENDING"})
+        notify_technical_work(session, current_user, request, record, OFFER, assignee.id, assignment=assignment)
         session.commit()
         return _work_order_view(session, record)
 
@@ -1112,7 +1284,8 @@ def submit_work_order(request: Request, work_order_id: UUID, body: WorkOrderSubm
         record.version += 1
         audit(session, current_user, request, event_type="WorkOrderSubmitted", action="submit",
               resource_type="WorkOrder", resource_id=record.id, building_id=record.building_id,
-              before={"status": "IN_PROGRESS"}, after={"status": record.status})
+              before={"status": "IN_PROGRESS"}, after={"status": record.status, "version": record.version})
+        notify_reviewers(session, current_user, request, record)
         session.commit()
         return _work_order_view(session, record)
 
@@ -1121,7 +1294,7 @@ def submit_work_order(request: Request, work_order_id: UUID, body: WorkOrderSubm
 def accept_work_order(request: Request, work_order_id: UUID, body: WorkOrderAccept,
                       current_user: UserContext = Depends(get_current_user_context)):
     with request.app.state.database.get_session() as session:
-        record = scoped_work_order(session, current_user, work_order_id, lock=True)
+        record, parent = lock_work_order_and_request(session, current_user, work_order_id)
         require_version(record.version, body.expected_version)
         if record.status != "WAITING_ACCEPTANCE":
             raise AppError("ERR-STATE-TRANSITION", "Công việc chưa chờ nghiệm thu.", 409)
@@ -1142,9 +1315,8 @@ def accept_work_order(request: Request, work_order_id: UUID, body: WorkOrderAcce
         record.completed_at = utc_now()
         record.updated_by_id = current_user.account_id
         record.version += 1
-        if record.service_request_id:
-            service_request = scoped_service_request(session, current_user, record.service_request_id, lock=True)
-            recalculate_request_state(session, service_request, current_user.account_id)
+        if parent is not None:
+            recalculate_request_state(session, parent, current_user)
         else:
             from app.models.maintenance import MaintenanceOccurrence
             occurrence = session.scalar(select(MaintenanceOccurrence).where(
@@ -1168,12 +1340,41 @@ def accept_work_order(request: Request, work_order_id: UUID, body: WorkOrderAcce
         return _work_order_view(session, record)
 
 
+@router.post("/work-orders/{work_order_id}/request-rework", response_model=WorkOrderView)
+def request_work_order_rework(request: Request, work_order_id: UUID, body: ReasonCommand,
+                              current_user: UserContext = Depends(get_current_user_context)):
+    reason = body.reason.strip()
+    if len(reason) < 3:
+        raise AppError("ERR-VALIDATION", "Ghi rõ nội dung cần làm lại.", 422)
+    with request.app.state.database.get_session() as session:
+        record = scoped_work_order(session, current_user, work_order_id, lock=True)
+        current_user.assert_building_role(record.building_id, "technical_lead")
+        require_version(record.version, body.expected_version)
+        if record.status != "WAITING_ACCEPTANCE":
+            raise AppError("ERR-STATE-TRANSITION", "Công việc chưa chờ nghiệm thu.", 409)
+        if record.assigned_to_id == current_user.account_id:
+            raise AppError("ERR-SOD-SELF-APPROVE", "Người thực hiện không thể tự yêu cầu làm lại.", 403)
+        record.status = "IN_PROGRESS"
+        record.updated_by_id = current_user.account_id
+        record.version += 1
+        audit(session, current_user, request, event_type="WorkOrderReworkRequested", action="request-rework",
+              resource_type="WorkOrder", resource_id=record.id, building_id=record.building_id,
+              before={"status": "WAITING_ACCEPTANCE"}, after={"status": record.status, "version": record.version},
+              reason=reason)
+        recipient = session.scalar(select(Account.id).where(
+            Account.id == record.assigned_to_id, Account.tenant_id == record.tenant_id, Account.is_active.is_(True)))
+        if recipient is not None:
+            notify_technical_work(session, current_user, request, record, REWORK, recipient, reason=reason)
+        session.commit()
+        return _work_order_view(session, record)
+
+
 @router.post("/work-orders/{work_order_id}/cancel", response_model=WorkOrderView)
 def cancel_work_order(request: Request, work_order_id: UUID, body: ReasonCommand,
                       current_user: UserContext = Depends(get_current_user_context)):
     current_user.assert_role("technical_lead")
     with request.app.state.database.get_session() as session:
-        record = scoped_work_order(session, current_user, work_order_id, lock=True)
+        record, parent = lock_work_order_and_request(session, current_user, work_order_id)
         current_user.assert_building_role(record.building_id, "technical_lead")
         require_version(record.version, body.expected_version)
         if record.status in {"CLOSED", "CANCELLED"}:
@@ -1197,14 +1398,16 @@ def cancel_work_order(request: Request, work_order_id: UUID, body: ReasonCommand
         record.cancelled_reason = body.reason.strip()
         record.updated_by_id = current_user.account_id
         record.version += 1
-        if record.service_request_id:
-            recalculate_request_state(session,
-                                      scoped_service_request(session, current_user, record.service_request_id, lock=True),
-                                      current_user.account_id)
+        if parent is not None:
+            recalculate_request_state(session, parent, current_user)
         audit(session, current_user, request, event_type="WorkOrderCancelled", action="cancel",
               resource_type="WorkOrder", resource_id=record.id, building_id=record.building_id,
               before={"status": before}, after={"status": record.status},
               reason=record.cancelled_reason)
+        if parent is not None:
+            recheck = resident_recheck_view(session, current_user, parent)
+            if recheck and recheck.state == "REDISPATCH" and recheck.work_order_id == record.id:
+                notify_request_followup(session, current_user, request, parent, REDISPATCH_NOTICE)
         session.commit()
         return _work_order_view(session, record)
 
@@ -1214,13 +1417,17 @@ def reopen_work_order(request: Request, work_order_id: UUID, body: ReasonCommand
                       current_user: UserContext = Depends(get_current_user_context)):
     current_user.assert_role("technical_lead")
     with request.app.state.database.get_session() as session:
-        record = scoped_work_order(session, current_user, work_order_id, lock=True)
+        record, parent = lock_work_order_and_request(session, current_user, work_order_id)
         current_user.assert_building_role(record.building_id, "technical_lead")
         require_version(record.version, body.expected_version)
         if record.status not in {"COMPLETED", "CLOSED", "CANCELLED"}:
             raise AppError("ERR-STATE-TRANSITION", "Chỉ công việc đã kết thúc mới được mở lại.", 409)
         if record.maintenance_occurrence_id:
             raise AppError("ERR-MNT-REOPEN", "Bảo trì đã nghiệm thu cần tạo occurrence điều chỉnh mới.", 409)
+        if parent is not None:
+            ensure_no_pending_recheck(session, current_user, parent)
+            if record.status == "CANCELLED" and work_order_recheck_source(session, record):
+                raise AppError("ERR-RECHECK-REDISPATCH", "Chuyển phiếu thay thế từ hồ sơ gốc để giữ lịch sử kiểm tra lại.", 409)
         before = record.status
         reverse_posted_charges(session, current_user, request, record, body.reason.strip())
         record.status = "IN_PROGRESS"
@@ -1233,13 +1440,12 @@ def reopen_work_order(request: Request, work_order_id: UUID, body: ReasonCommand
         record.cancelled_reason = None
         record.updated_by_id = current_user.account_id
         record.version += 1
-        if record.service_request_id:
-            recalculate_request_state(session,
-                                      scoped_service_request(session, current_user, record.service_request_id, lock=True),
-                                      current_user.account_id)
+        if parent is not None:
+            recalculate_request_state(session, parent, current_user)
         audit(session, current_user, request, event_type="WorkOrderReopened", action="reopen",
               resource_type="WorkOrder", resource_id=record.id, building_id=record.building_id,
-              before={"status": before}, after={"status": record.status}, reason=body.reason.strip())
+              before={"status": before}, after={"status": record.status, "version": record.version},
+              reason=body.reason.strip())
         session.commit()
         return _work_order_view(session, record)
 
@@ -1248,7 +1454,7 @@ def reopen_work_order(request: Request, work_order_id: UUID, body: ReasonCommand
 def close_work_order(request: Request, work_order_id: UUID, body: WorkOrderClose,
                      current_user: UserContext = Depends(get_current_user_context)):
     with request.app.state.database.get_session() as session:
-        record = scoped_work_order(session, current_user, work_order_id, lock=True)
+        record, parent = lock_work_order_and_request(session, current_user, work_order_id)
         current_user.assert_building_role(record.building_id, "technical_lead", "cskh")
         require_version(record.version, body.expected_version)
         if record.status != "COMPLETED":
@@ -1257,11 +1463,10 @@ def close_work_order(request: Request, work_order_id: UUID, body: WorkOrderClose
         record.closed_at = utc_now()
         record.updated_by_id = current_user.account_id
         record.version += 1
-        if record.service_request_id:
-            service_request = scoped_service_request(session, current_user, record.service_request_id, lock=True)
-            recalculate_request_state(session, service_request, current_user.account_id)
+        if parent is not None:
+            recalculate_request_state(session, parent, current_user)
             if body.csat_score is not None:
-                service_request.csat_score = body.csat_score
+                parent.csat_score = body.csat_score
         audit(session, current_user, request, event_type="WorkOrderClosed", action="close",
               resource_type="WorkOrder", resource_id=record.id, building_id=record.building_id,
               before={"status": "COMPLETED"}, after={"status": record.status})
@@ -1270,7 +1475,7 @@ def close_work_order(request: Request, work_order_id: UUID, body: WorkOrderClose
 
 
 @router.post("/service-requests/{request_id}/close", response_model=ServiceRequestView)
-def close_service_request(request: Request, request_id: UUID, body: WorkOrderClose,
+def close_service_request(request: Request, request_id: UUID, body: ServiceRequestClose,
                           current_user: UserContext = Depends(get_current_user_context)):
     current_user.assert_role("cskh")
     with request.app.state.database.get_session() as session:
@@ -1279,6 +1484,15 @@ def close_service_request(request: Request, request_id: UUID, body: WorkOrderClo
         require_version(record.version, body.expected_version)
         if record.status != "RESOLVED":
             raise AppError("ERR-STATE-TRANSITION", "Chỉ yêu cầu đã giải quyết mới được đóng.", 409)
+        ensure_no_pending_recheck(session, current_user, record)
+        summary = (body.resident_result or "").strip()
+        recheck = resident_recheck_view(session, current_user, record)
+        if recheck and recheck.state == "REDISPATCH":
+            raise AppError("ERR-RECHECK-REDISPATCH", "Chuyển phiếu thay thế trước khi công bố kết quả.", 409)
+        if recheck and recheck.state == "ACCEPTED" and (not recheck.work_order_id or len(summary) < 3):
+            raise AppError("ERR-RECHECK-RESULT", "Cần nghiệm thu phiếu kiểm tra lại và nhập kết quả gửi cư dân.", 422)
+        if body.resident_photo_id is not None and (record.unit_id is None or not result_photo(session, current_user, record, body.resident_photo_id)):
+            raise AppError('ERR-RESULT-PHOTO', 'Chọn ảnh hợp lệ từ công việc đã nghiệm thu của yêu cầu này.', 422)
         record.status = "CLOSED"
         record.closed_at = utc_now()
         record.csat_score = body.csat_score
@@ -1287,7 +1501,10 @@ def close_service_request(request: Request, request_id: UUID, body: WorkOrderClo
         audit(session, current_user, request, event_type="ServiceRequestClosed", action="close",
               resource_type="ServiceRequest", resource_id=record.id, building_id=record.building_id,
               before={"status": "RESOLVED"}, after={"status": record.status,
-                                                      "csat_score": record.csat_score})
+                  "csat_score": record.csat_score, "closed_at": record.closed_at.isoformat(),
+                  "resident_result": summary or None,
+                  "resident_photo_id": str(body.resident_photo_id) if body.resident_photo_id else None})
+        notify_request_followup(session, current_user, request, record, RESULT_NOTICE)
         session.commit()
         return _request_view(record)
 

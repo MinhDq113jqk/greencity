@@ -2,15 +2,18 @@ import { codeLabel, message as copyText, phrase } from "../preferences/messages.
 import React, { useEffect, useRef, useState } from 'react';
 import { Badge, Field, Page, Records, State, money, usePortalCommand, usePortalData } from './PortalPanels';
 import { FeeCalculationDetails } from './FeeCalculationDetails';
+import { PeriodicBillingReview } from './PeriodicBillingReview';
 
 export const FINANCE_KINDS = { DEPOSIT_DEDUCT: 'Khấu trừ cọc', DEPOSIT_RELEASE: 'Giải tỏa cọc', DEPOSIT_REFUND: 'Hoàn cọc', INVOICE_VOID: 'Hủy hóa đơn', CREDIT: 'Điều chỉnh ghi có', WRITE_OFF: 'Miễn nợ', PAYMENT_REVERSE: 'Đảo thu tiền', PAYMENT_REFUND: 'Hoàn tiền thừa', ALLOCATE: 'Phân bổ thu tiền', CREDIT_USE: 'Dùng tiền thừa', PERIOD_LOCK: 'Khóa kỳ', PERIOD_REOPEN: 'Mở kỳ có phạm vi', ACCOUNT_OPEN: 'Mở tài khoản phí', ACCOUNT_SUSPEND: 'Tạm khóa tài khoản phí', ACCOUNT_RESUME: 'Tiếp tục tài khoản phí', ACCOUNT_CLOSE: 'Đóng tài khoản phí' };
 
-export function FinancialControlPanel({ client, account, onChange, revision = 0, heading }) {
+export function FinancialControlPanel({ client, account, onChange, revision = 0, heading, allocationDraft, trackedProposal, onClearTrackedProposal, onOpenReview, onOpenDebtReduction, onOpenRefund, initialTab = 'reviews', initialRecordId }) {
   const options = usePortalData(client, '/finance/options');
-  const [tab, setTab] = useState('reviews');
+  const [tab, setTab] = useState(initialTab);
+  const [recordId, setRecordId] = useState(initialRecordId);
   const ready = !!options.data;
-  const reviews = usePortalData(client, '/finance/reviews', {}, ready && tab === 'reviews');
-  const commands = usePortalData(client, '/finance/commands', {}, ready && tab === 'commands');
+  const reviews = usePortalData(client, '/finance/reviews', { identifier: initialTab === 'reviews' ? recordId : undefined }, ready && tab === 'reviews');
+  const commands = usePortalData(client, '/finance/commands', { identifier: trackedProposal?.id || (initialTab === 'commands' ? recordId : undefined) }, ready && tab === 'commands');
+  useEffect(() => { if (allocationDraft || trackedProposal) setTab('commands'); }, [allocationDraft, trackedProposal]);
   const lastRevision = useRef(revision);
   useEffect(() => {
     if (lastRevision.current === revision) return;
@@ -19,10 +22,58 @@ export function FinancialControlPanel({ client, account, onChange, revision = 0,
   }, [revision]);
   const refresh = () => { options.refresh(); reviews.refresh(); commands.refresh(); onChange?.(); };
   return <Page heading={heading} title={copyText("Kiểm soát tài chính")} description={copyText("Kiểm tra căn cứ, trình người khác duyệt và ghi nhận thực hiện.")} onRefresh={refresh}><State state={options} /><nav className="portal-tabs finance-tabs" aria-label={copyText("Kiểm soát tài chính")}>{[['reviews', 'Bản tính phí'], ['commands', 'Hồ sơ tài chính'], ['ar', 'Công nợ'], ['control', 'Duyệt & ủy nhiệm']].map(([k, label]) => <button type="button" className={tab === k ? "button-primary" : "button-secondary"} key={k} aria-pressed={tab === k} disabled={!ready} onClick={() => setTab(k)}>{copyText(label)}</button>)}</nav>
-    {ready && tab === 'reviews' && <><State state={reviews} /><p>{copyText("Lập bản tính định kỳ ở phần Tính nháp định kỳ. Phí dịch vụ được lập từ mục Nguồn phí và thanh toán. Bản nháp chưa ghi nợ.")}</p><Records items={reviews.data?.items}>{r => <DecisionCard key={r.id} client={client} row={r} resource="reviews" onDone={refresh}><h3>{r.billing_run_id ? copyText("Phí định kỳ") : copyText("Phí dịch vụ")} · {r.period_id}</h3>{r.snapshot.invoices?.map(i => <div key={i.billing_account_id}><strong>{money(i.total_vnd)}</strong><p>{phrase("Căn: {0} · Căn cứ trách nhiệm: {1}", i.unit_id, i.responsibility?.basis)}</p>{i.items?.map((item, n) => <div key={n}><p>{copyText(item.description)}: {money(item.amount_vnd)}</p><FeeCalculationDetails calculation={item.calculation_snapshot} /></div>)}</div>)}{r.snapshot.calculation && <FeeCalculationDetails calculation={r.snapshot.calculation} />}{r.issued_invoice_ids?.length > 0 && <p>{copyText("Hóa đơn: ")}{r.issued_invoice_ids.join(', ')}</p>}</DecisionCard>}</Records></>}
-    {ready && tab === 'commands' && <><FinanceProposal client={client} options={options.data || {}} onDone={refresh} /><State state={commands} /><Records items={commands.data?.items}>{r => <DecisionCard key={r.id} client={client} row={r} resource="commands" onDone={refresh}><h3>{copyText(FINANCE_KINDS[r.kind]) || codeLabel(r.kind)}</h3><p>{r.reason} · {money(r.amount_vnd)}</p><p>{phrase("Căn cứ: {0} · Đích: {1}", r.evidence_reference, r.target_id)}</p>{r.data.allocations?.map(a => <p key={a.invoice_id}>{phrase("Hóa đơn {0}: ", a.invoice_id)}{money(a.amount_vnd)}</p>)}{r.kind === 'PERIOD_REOPEN' && <PeriodDelta client={client} periodId={r.period_id} />}{r.data.execution_reference && <p>{phrase("Chứng từ thực hiện: {0}", r.data.execution_reference)}</p>}</DecisionCard>}</Records></>}
+    {ready && tab === 'reviews' && <><State state={reviews} /><p>{copyText("Lập bản tính định kỳ ở phần Tính nháp định kỳ. Phí dịch vụ được lập từ mục Nguồn phí và thanh toán. Bản nháp chưa ghi nợ.")}</p><Records items={reviews.data?.items}>{row => {
+      const periodKey = options.data?.periods?.find(period => period.id === row.period_id)?.period_key;
+      return row.billing_run_id && onOpenReview ? <div>
+        <Badge status={row.status} />
+        <h3>{periodKey ? phrase('Bản tính phí kỳ {0}', periodKey) : copyText('Bản tính phí định kỳ')}</h3>
+        <p>{money(row.snapshot.invoices.reduce((total, invoice) => total + invoice.total_vnd, 0))}</p>
+        <button type="button" className="button-secondary" onClick={() => onOpenReview(row.id)}>{copyText('Mở bản tính')}</button>
+      </div> : <BillingReviewCard key={row.id} client={client} row={row} onUpdated={refresh} />;
+    }}</Records></>}
+    {ready && recordId && tab === initialTab && <button type="button" className="button-secondary" onClick={() => setRecordId(undefined)}>{copyText('Xem tất cả hồ sơ của nhóm')}</button>}
+    {ready && tab === 'commands' && <>{trackedProposal ? <button type="button" className="button-secondary" onClick={onClearTrackedProposal}>{copyText("Xem tất cả hồ sơ tài chính")}</button>
+      : <FinanceProposal key={allocationDraft?.payment.id || "default"} client={client} options={options.data || {}} onDone={refresh} allocationDraft={allocationDraft} />}<State state={commands} /><Records items={commands.data?.items}>{r => {
+        const isRefund = r.kind === 'PAYMENT_REFUND';
+        const open = isRefund ? onOpenRefund : r.kind === 'CREDIT' && r.data.debt_reduction ? onOpenDebtReduction : null;
+        return open ? <div><Badge status={r.status} /><h3>{copyText(isRefund ? 'Đề nghị hoàn tiền' : 'Đề nghị giảm công nợ')}</h3>
+          <p>{r.reason} · {money(r.amount_vnd)}</p><button type="button" className="button-secondary"
+            onClick={() => open(r.id)}>{copyText('Mở đề nghị')}</button></div>
+          : <DecisionCard key={r.id} client={client} row={r} resource="commands" onDone={refresh}><h3>{copyText(FINANCE_KINDS[r.kind]) || codeLabel(r.kind)}</h3><p>{r.reason} · {money(r.amount_vnd)}</p><p>{phrase("Căn cứ: {0} · Đích: {1}", r.evidence_reference, r.target_id)}</p>{r.data.allocations?.map(a => <p key={a.invoice_id}>{phrase("Hóa đơn {0}: ", a.invoice_id)}{money(a.amount_vnd)}</p>)}{r.kind === 'PERIOD_REOPEN' && <PeriodDelta client={client} periodId={r.period_id} />}{r.data.execution_reference && <p>{phrase("Chứng từ thực hiện: {0}", r.data.execution_reference)}</p>}</DecisionCard>;
+      }}</Records></>}
     {ready && tab === 'ar' && <ReceivablePanel client={client} manager />}{ready && tab === 'control' && <ApprovalControl client={client} account={account} options={options.data} />}
   </Page>;
+}
+
+export function BillingReviewDetail({ client, id, onShowAll, onUpdated }) {
+  const review = usePortalData(client, '/finance/reviews', { identifier: id });
+  const row = review.data?.items.find(item => item.id === id);
+  const refresh = () => { review.refresh(); onUpdated?.(); };
+  return <section className="periodic-review-page" aria-label={copyText('Chi tiết bản tính phí')}>
+    <button type="button" className="button-secondary" onClick={onShowAll}>{copyText('Xem tất cả hồ sơ của nhóm')}</button>
+    <State state={review} />
+    {review.data && !row && <p role="status">{copyText('Không tìm thấy bản tính phí trong phạm vi được cấp quyền.')}</p>}
+    {row && (row.review_context
+      ? <PeriodicBillingReview key={row.id} client={client} row={row} onUpdated={refresh} onReload={review.refresh}
+        history={<DecisionHistory client={client} resource="reviews" identifier={row.id} />} />
+      : <BillingReviewCard key={row.id} client={client} row={row} onUpdated={refresh} />)}
+  </section>;
+}
+
+function BillingReviewCard({ client, row, onUpdated }) {
+  return <DecisionCard client={client} row={row} resource="reviews" onDone={onUpdated}>
+    <h3>{copyText(row.billing_run_id ? 'Phí định kỳ' : 'Phí dịch vụ')} · {row.period_id}</h3>
+    {row.snapshot.invoices?.map(invoice => <div key={invoice.billing_account_id}>
+      <strong>{money(invoice.total_vnd)}</strong>
+      <p>{phrase('Căn: {0} · Căn cứ trách nhiệm: {1}', invoice.unit_id, invoice.responsibility?.basis)}</p>
+      {invoice.items?.map((item, index) => <div key={index}>
+        <p>{copyText(item.description)}: {money(item.amount_vnd)}</p>
+        <FeeCalculationDetails calculation={item.calculation_snapshot} />
+      </div>)}
+    </div>)}
+    {row.snapshot.calculation && <FeeCalculationDetails calculation={row.snapshot.calculation} />}
+    {row.issued_invoice_ids?.length > 0 && <p>{copyText('Hóa đơn: ')}{row.issued_invoice_ids.join(', ')}</p>}
+  </DecisionCard>;
 }
 
 function DecisionCard({ client, row, resource, onDone, children }) {
@@ -43,10 +94,12 @@ function PeriodDelta({ client, periodId }) {
   return <details><summary>{copyText("Phạm vi mở kỳ & phát sinh")}</summary><State state={state} />{state.data?.items?.map(g => <div key={g.command_id}><p>{phrase("Hạn: {0} · Nghiệp vụ: ", g.expires_at)}{g.allowed_kinds.join(', ')}{copyText(" · Chênh lệch: ")}{money(g.delta_balance_vnd)}</p>{g.delta_entries.map(e => <p key={e.id}>{e.entry_type}{copyText(": Nợ ")}{money(e.debit_vnd)}{copyText(" / Có ")}{money(e.credit_vnd)}</p>)}</div>)}</details>;
 }
 
-function FinanceProposal({ client, options, onDone }) {
+function FinanceProposal({ client, options, onDone, allocationDraft }) {
   const units = usePortalData(client, '/options');
-  const [form, setForm] = useState({ kind: 'ALLOCATE', period_id: '', target_id: '', amount_vnd: '', reason: '', evidence_reference: '', effective_on: '', account_number: '', expires_at: '', target_ids: '' });
-  const [allocation, setAllocation] = useState({}); const [allowed, setAllowed] = useState([]); const [preview, setPreview] = useState(null); const [error, setError] = useState(null); const [previewBusy, setPreviewBusy] = useState(false);
+  const [form, setForm] = useState(() => ({ kind: 'ALLOCATE', period_id: allocationDraft?.payment.accounting_period_id || '',
+    target_id: allocationDraft?.payment.id || '', amount_vnd: '', reason: allocationDraft ? copyText('Phân bổ theo biên lai đã ghi nhận.') : '',
+    evidence_reference: allocationDraft?.payment.receipt_number || '', effective_on: '', account_number: '', expires_at: '', target_ids: '' }));
+  const [allocation, setAllocation] = useState(() => allocationDraft?.amounts || {}); const [allowed, setAllowed] = useState([]); const [preview, setPreview] = useState(null); const [error, setError] = useState(null); const [previewBusy, setPreviewBusy] = useState(false);
   const previewRequest = useRef(null); const previewKeys = useRef(new Map());
   const previewContext = JSON.stringify([form, allocation, allowed, options]);
   const currentPreview = preview?.context === previewContext ? preview : null;
@@ -56,11 +109,22 @@ function FinanceProposal({ client, options, onDone }) {
   const set = key => e => { invalidatePreview(); const value = e.target.value; setForm(v => ({ ...v, [key]: value, ...(['kind', 'period_id'].includes(key) ? { target_id: '' } : {}) })); if (['kind', 'period_id', 'target_id'].includes(key)) setAllocation({}); };
   const period = options.periods?.find(p => p.id === form.period_id);
   const kinds = form.kind.startsWith('DEPOSIT_') ? 'deposits' : ['CREDIT', 'WRITE_OFF', 'INVOICE_VOID'].includes(form.kind) ? 'invoices' : form.kind === 'CREDIT_USE' ? 'credits' : form.kind.startsWith('PERIOD_') ? 'periods' : form.kind === 'ACCOUNT_OPEN' ? 'units' : form.kind.startsWith('ACCOUNT_') ? 'accounts' : 'payments';
-  const targets = (kinds === 'units' ? units.data?.units : options[kinds])?.filter(r => !period || r.building_id === period.building_id) || [];
+  const availableTargets = (kinds === 'units' ? units.data?.units : options[kinds]) || [];
+  const counterPayment = allocationDraft?.payment;
+  const targetOptions = kinds === 'payments' && counterPayment && !availableTargets.some(row => row.id === counterPayment.id)
+    ? [...availableTargets, counterPayment] : availableTargets;
+  const targets = targetOptions.filter(r => !period || r.building_id === period.building_id);
   const target = targets.find(r => r.id === form.target_id);
   const accountId = target?.billing_account_id || target?.id;
-  const invoices = options.invoices?.filter(i => i.billing_account_id === accountId && i.outstanding_vnd > 0 && ['ISSUED', 'PARTIALLY_PAID'].includes(i.status)) || [];
-  const payload = () => ({ kind: form.kind, period_id: form.period_id, target_id: form.target_id, amount_vnd: Number(form.amount_vnd || 0), reason: form.reason, evidence_reference: form.evidence_reference, data: { allocations: ['ALLOCATE', 'CREDIT_USE'].includes(form.kind) ? invoices.filter(i => Number(allocation[i.id]) > 0).map(i => ({ invoice_id: i.id, amount_vnd: Number(allocation[i.id]) })) : [], ...(form.kind.startsWith('ACCOUNT_') ? { effective_on: form.effective_on, ...(form.kind === 'ACCOUNT_OPEN' ? { account_number: form.account_number } : {}) } : {}), ...(form.kind === 'PERIOD_REOPEN' ? { expires_at: new Date(form.expires_at).toISOString(), allowed_kinds: allowed, target_ids: form.target_ids.split(/[\s,]+/).filter(Boolean) } : {}) } });
+  const availableInvoices = options.invoices || [];
+  const invoices = [...availableInvoices, ...(allocationDraft?.invoices || []).filter(invoice =>
+    !availableInvoices.some(row => row.id === invoice.id))].filter(i => i.billing_account_id === accountId
+      && i.outstanding_vnd > 0 && ['ISSUED', 'PARTIALLY_PAID'].includes(i.status));
+  const allocationKind = ['ALLOCATE', 'CREDIT_USE'].includes(form.kind);
+  const allocationLines = allocationKind ? invoices.filter(i => Number(allocation[i.id]) > 0)
+    .map(i => ({ invoice_id: i.id, amount_vnd: Number(allocation[i.id]) })) : [];
+  const allocationTotal = allocationLines.reduce((sum, line) => sum + line.amount_vnd, 0);
+  const payload = () => ({ kind: form.kind, period_id: form.period_id, target_id: form.target_id, amount_vnd: allocationKind ? allocationTotal : Number(form.amount_vnd || 0), reason: form.reason, evidence_reference: form.evidence_reference, data: { allocations: allocationLines, ...(form.kind.startsWith('ACCOUNT_') ? { effective_on: form.effective_on, ...(form.kind === 'ACCOUNT_OPEN' ? { account_number: form.account_number } : {}) } : {}), ...(form.kind === 'PERIOD_REOPEN' ? { expires_at: new Date(form.expires_at).toISOString(), allowed_kinds: allowed, target_ids: form.target_ids.split(/[\s,]+/).filter(Boolean) } : {}) } });
   const previewNow = async e => {
     e.preventDefault(); if (previewRequest.current) return;
     const controller = new AbortController(); previewRequest.current = controller;
@@ -75,7 +139,7 @@ function FinanceProposal({ client, options, onDone }) {
     } catch (failure) { if (!controller.signal.aborted && failure.name !== 'AbortError') setError(failure); }
     finally { if (previewRequest.current === controller) { previewRequest.current = null; if (!controller.signal.aborted) setPreviewBusy(false); } }
   };
-  return <form className="surface portal-form" onSubmit={previewNow}><h2>{copyText("Lập đề nghị tài chính")}</h2><State state={units} /><State state={command} /><State state={{ error }} /><div className="portal-grid"><Field label={copyText("Nghiệp vụ")}><select value={form.kind} onChange={set('kind')}>{Object.entries(FINANCE_KINDS).map(([k, label]) => <option key={k} value={k}>{copyText(label)}</option>)}</select></Field><Field label={copyText("Kỳ kế toán")}><select required value={form.period_id} onChange={set('period_id')}><option value="">{copyText("Chọn kỳ")}</option>{options.periods?.map(p => <option key={p.id} value={p.id}>{p.period_key} · {p.building_id} · {codeLabel(p.status)}</option>)}</select></Field><Field label={copyText("Đối tượng nguồn")}><select required value={form.target_id} onChange={set('target_id')}><option value="">{copyText("Chọn đối tượng")}</option>{targets.map(r => <option value={r.id} key={r.id}>{r.invoice_number || r.account_number || r.receipt_number || r.period_key || r.unit_number || r.source_kind || r.id} · {codeLabel(r.status) || ''}</option>)}</select></Field><Field label={copyText("Số tiền (VND)")} type="number" min="0" step="1" value={form.amount_vnd} onChange={set('amount_vnd')} /><Field label={copyText("Lý do")} minLength={3} required value={form.reason} onChange={set('reason')} /><Field label={copyText("Căn cứ / mã tài liệu")} required minLength={3} value={form.evidence_reference} onChange={set('evidence_reference')} />{form.kind.startsWith('ACCOUNT_') && <Field label={copyText("Ngày hiệu lực")} type="date" required value={form.effective_on} onChange={set('effective_on')} />}{form.kind === 'ACCOUNT_OPEN' && <Field label={copyText("Số tài khoản phí")} required value={form.account_number} onChange={set('account_number')} />}{form.kind === 'PERIOD_REOPEN' && <><Field label={copyText("Hạn mở kỳ")} type="datetime-local" required value={form.expires_at} onChange={set('expires_at')} /><Field label={copyText("Mã chứng từ được điều chỉnh (cách nhau bằng dấu phẩy)")} required value={form.target_ids} onChange={set('target_ids')} /><fieldset><legend>{copyText("Nghiệp vụ cho phép trong kỳ")}</legend>{['CREDIT', 'WRITE_OFF', 'PAYMENT_REVERSE', 'PAYMENT_REFUND', 'INVOICE_VOID'].map(k => <label key={k}><input type="checkbox" checked={allowed.includes(k)} onChange={e => { setAllowed(v => e.target.checked ? [...v, k] : v.filter(x => x !== k)); invalidatePreview(); }} />{FINANCE_KINDS[k]}</label>)}</fieldset></>}</div>
+  return <form className="surface portal-form" onSubmit={previewNow}><h2>{copyText("Lập đề nghị tài chính")}</h2><State state={units} /><State state={command} /><State state={{ error }} /><div className="portal-grid"><Field label={copyText("Nghiệp vụ")}><select value={form.kind} onChange={set('kind')}>{Object.entries(FINANCE_KINDS).map(([k, label]) => <option key={k} value={k}>{copyText(label)}</option>)}</select></Field><Field label={copyText("Kỳ kế toán")}><select required value={form.period_id} onChange={set('period_id')}><option value="">{copyText("Chọn kỳ")}</option>{options.periods?.map(p => <option key={p.id} value={p.id}>{p.period_key} · {p.building_id} · {codeLabel(p.status)}</option>)}</select></Field><Field label={copyText("Đối tượng nguồn")}><select required value={form.target_id} onChange={set('target_id')}><option value="">{copyText("Chọn đối tượng")}</option>{targets.map(r => <option value={r.id} key={r.id}>{r.invoice_number || r.account_number || r.receipt_number || r.period_key || r.unit_number || r.source_kind || r.id} · {codeLabel(r.status) || ''}</option>)}</select></Field><Field label={copyText("Số tiền (VND)")} type="number" min="0" step="1" value={allocationDraft && allocationKind ? allocationTotal : form.amount_vnd} readOnly={!!allocationDraft && allocationKind} onChange={set('amount_vnd')} /><Field label={copyText("Lý do")} minLength={3} required value={form.reason} onChange={set('reason')} /><Field label={copyText("Căn cứ / mã tài liệu")} required minLength={3} value={form.evidence_reference} onChange={set('evidence_reference')} />{form.kind.startsWith('ACCOUNT_') && <Field label={copyText("Ngày hiệu lực")} type="date" required value={form.effective_on} onChange={set('effective_on')} />}{form.kind === 'ACCOUNT_OPEN' && <Field label={copyText("Số tài khoản phí")} required value={form.account_number} onChange={set('account_number')} />}{form.kind === 'PERIOD_REOPEN' && <><Field label={copyText("Hạn mở kỳ")} type="datetime-local" required value={form.expires_at} onChange={set('expires_at')} /><Field label={copyText("Mã chứng từ được điều chỉnh (cách nhau bằng dấu phẩy)")} required value={form.target_ids} onChange={set('target_ids')} /><fieldset><legend>{copyText("Nghiệp vụ cho phép trong kỳ")}</legend>{['CREDIT', 'WRITE_OFF', 'PAYMENT_REVERSE', 'PAYMENT_REFUND', 'INVOICE_VOID'].map(k => <label key={k}><input type="checkbox" checked={allowed.includes(k)} onChange={e => { setAllowed(v => e.target.checked ? [...v, k] : v.filter(x => x !== k)); invalidatePreview(); }} />{FINANCE_KINDS[k]}</label>)}</fieldset></>}</div>
     {['ALLOCATE', 'CREDIT_USE'].includes(form.kind) && <fieldset><legend>{copyText("Chọn hóa đơn & số tiền phân bổ")}</legend>{invoices.map(i => <Field key={i.id} label={phrase("{0} · Nợ {1}", i.invoice_number, money(i.outstanding_vnd))} type="number" min="0" max={i.outstanding_vnd} step="1" value={allocation[i.id] || ''} onChange={e => { setAllocation(v => ({ ...v, [i.id]: e.target.value })); invalidatePreview(); }} />)}{!invoices.length && <p>{copyText("Chọn thu tiền / số dư có để xem hóa đơn cùng tài khoản.")}</p>}</fieldset>}
     <button type="submit" className={currentPreview ? "button-secondary" : "button-primary"} disabled={command.busy || previewBusy} aria-busy={previewBusy}>{previewBusy ? copyText("Đang tính…") : copyText("Xem trước đề nghị")}</button>{currentPreview && <section role="status"><h3>{copyText("Xác nhận bản xem trước")}</h3><p>{FINANCE_KINDS[form.kind]} · {money(currentPreview.amount_vnd)}{phrase(" · Đối tượng {0}", form.target_id)}</p>{currentPreview.allocations?.map(a => <p key={a.invoice_id}>{a.invoice_id}: {money(a.amount_vnd)}</p>)}<p>{copyText("Hồ sơ sẽ được trình người khác duyệt trước khi thực hiện.")}</p><button type="button" className="button-primary" disabled={command.busy} onClick={() => command.run('/finance/commands', { ...currentPreview.payload, expected_hash: currentPreview.calculation_hash })}>{copyText("Lưu đề nghị từ bản xem trước")}</button></section>}</form>;
 }

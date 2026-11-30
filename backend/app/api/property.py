@@ -161,6 +161,11 @@ def unit_history(unit_id: UUID, request: Request, person_id: UUID | None = None,
         result={'unit':view(unit)}
         family = person_family(session, context.tenant_id, history_person_id) if history_person_id is not None else None
         for name,model in [('profiles',UnitProfileEpisode),('leases',LeaseContract),('liabilities',LiabilityEpisode),('relationships',UnitPersonRelationship)]:
+            if resident_request and unit.id in context.resident_limited_unit_ids:
+                permission = {LeaseContract: "documents", LiabilityEpisode: "finance"}.get(model)
+                if permission and unit.id not in context.resident_units_for(permission):
+                    result[name] = []
+                    continue
             query = select(model).where(model.unit_id == unit.id, model.tenant_id == context.tenant_id)
             if family is not None and model is LeaseContract:
                 query = query.where(or_(model.lessor_person_id.in_(family), model.lessee_person_id.in_(family)))
@@ -187,6 +192,10 @@ def unit_history(unit_id: UUID, request: Request, person_id: UUID | None = None,
 def leases(request:Request,unit_id:UUID|None=None,context:UserContext=Depends(get_current_user_context)):
     with request.app.state.database.get_session() as session:
         conditions=list(visible_conditions(context,LeaseContract,roles=ROLES,own=False))
+        if resident(context):
+            limited = set(context.resident_limited_unit_ids) - set(context.resident_units_for("documents"))
+            if limited:
+                conditions.append(LeaseContract.unit_id.not_in(limited))
         if unit_id:
             unit_for(session,context,unit_id,roles=ROLES);conditions.append(LeaseContract.unit_id==unit_id)
         return {'items':[view(r) for r in session.scalars(select(LeaseContract).where(*conditions).order_by(LeaseContract.valid_from.desc()).limit(200))]}

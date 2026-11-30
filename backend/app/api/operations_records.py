@@ -160,10 +160,16 @@ def record_progress(identifier: UUID, request: Request, context: UserContext = D
 
 
 @router.get('/records')
-def records(request: Request, kind: str, context: UserContext = Depends(get_current_user_context)):
+def records(request: Request, kind: str, identifier: UUID | None = None,
+            context: UserContext = Depends(get_current_user_context)):
     _, roles = definition(kind)
     with request.app.state.database.get_session() as session:
-        return {'items': [view(r) for r in session.scalars(select(OperationsRecord).where(*context.scope_conditions(OperationsRecord), *staff_conditions(context, OperationsRecord, roles), OperationsRecord.kind == kind).order_by(OperationsRecord.created_at.desc()).limit(200))]}
+        query = select(OperationsRecord).where(*context.scope_conditions(OperationsRecord),
+                                               *staff_conditions(context, OperationsRecord, roles),
+                                               OperationsRecord.kind == kind)
+        if identifier is not None:
+            query = query.where(OperationsRecord.id == identifier)
+        return {'items': [view(r) for r in session.scalars(query.order_by(OperationsRecord.created_at.desc()).limit(200))]}
 
 
 @router.post('/records', status_code=201)
@@ -211,6 +217,12 @@ def record_action(identifier: UUID, body: PortalAction, request: Request, contex
             if body.action == 'APPROVE':
                 validate_links(session, context, row); approval_effect(session, context, row)
                 row.status = 'APPROVED'; row.approved_by_id = context.account_id
+                if row.kind == 'WORK_ASSIGNMENT' and row.data.get('target_type') == 'WORK_ORDER':
+                    from app.services.sad_work import assignment_candidate
+                    from app.services.work_order_inbox import OFFER, notify_technical_work
+                    target, staff = assignment_candidate(session, context, row)
+                    notify_technical_work(session, context, request, target, OFFER,
+                                          as_uuid(staff.data['account_id']), assignment=row)
             else:
                 row.status = 'REJECTED'
         elif body.action == 'COMPLETE':

@@ -167,7 +167,7 @@ fs.mkdirSync(output, { recursive: true });
 
     // Click Outbox tab
     await page.locator('.tab-button', { hasText: 'Hàng đợi Outbox' }).click();
-    await page.getByRole('tabpanel', { name: 'Hàng đợi Outbox & Kênh gửi' }).waitFor();
+    await page.getByRole('tabpanel', { name: /Hàng đợi Outbox và Kênh gửi/ }).waitFor();
     await page.getByText('Không thể tải hàng đợi outbox').waitFor();
     check('Outbox loading failure is shown, not rendered as an empty queue', await page.getByText('outbox-load-correlation-id').isVisible());
 

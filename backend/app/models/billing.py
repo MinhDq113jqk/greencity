@@ -12,6 +12,7 @@ from sqlalchemy import (
     Index,
     Integer,
     JSON,
+    LargeBinary,
     Numeric,
     String,
     UniqueConstraint,
@@ -261,6 +262,33 @@ class BillingInvoice(IdentityTimestampMixin, Base):
     voided_by_id: Mapped[UUID | None] = mapped_column(ForeignKey("greencity.accounts.id", ondelete="RESTRICT"), nullable=True)
     void_reason: Mapped[str | None] = mapped_column(String(500), nullable=True)
     version: Mapped[int] = mapped_column(Integer, nullable=False, default=1)
+
+
+class IssuedElectronicInvoice(Base):
+    """Original files exported from the issuer, separate from the billing ledger."""
+
+    __tablename__ = "issued_electronic_invoices"
+    __table_args__ = (
+        UniqueConstraint("seller_tax_id", "form_code", "series", "invoice_number",
+                         name="uq_issued_electronic_invoice_reference"),
+    )
+
+    billing_invoice_id: Mapped[UUID] = mapped_column(
+        ForeignKey("greencity.billing_invoices.id", ondelete="RESTRICT"), primary_key=True,
+    )
+    recipient_person_id: Mapped[UUID] = mapped_column(
+        ForeignKey("greencity.persons.id", ondelete="RESTRICT"), nullable=False,
+    )
+    source: Mapped[str] = mapped_column(String(80), nullable=False)
+    seller_tax_id: Mapped[str] = mapped_column(String(20), nullable=False)
+    form_code: Mapped[str] = mapped_column(String(20), nullable=False)
+    series: Mapped[str] = mapped_column(String(20), nullable=False)
+    invoice_number: Mapped[str] = mapped_column(String(20), nullable=False)
+    issued_on: Mapped[date] = mapped_column(Date, nullable=False)
+    xml_file: Mapped[bytes] = mapped_column(LargeBinary, nullable=False, deferred=True)
+    pdf_file: Mapped[bytes] = mapped_column(LargeBinary, nullable=False, deferred=True)
+    recorded_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now(), nullable=False)
+    withdrawn_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
 
 
 class BillingInvoiceItem(IdentityTimestampMixin, Base):

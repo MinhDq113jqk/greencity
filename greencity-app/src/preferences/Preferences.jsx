@@ -1,9 +1,11 @@
 import React, { createContext, useContext, useEffect, useLayoutEffect, useState } from 'react';
+import { Moon, Sun } from 'lucide-react';
 import { DEFAULT_PREFERENCES, loadPreferences, nextThemeChange, normalizePreferences, PREFERENCES_KEY, resolveTheme } from './displayPreferences.js';
 import { setMessageLanguage } from './messages.js';
 
 const PreferenceContext = createContext({ ...DEFAULT_PREFERENCES, update: () => {} });
 const systemTheme = () => window.matchMedia('(prefers-color-scheme: dark)');
+const prefersDarkNow = () => Boolean(globalThis.window?.matchMedia?.('(prefers-color-scheme: dark)')?.matches);
 
 function applyPreferences(preferences) {
   document.documentElement.lang = preferences.language;
@@ -66,6 +68,25 @@ export function LanguageSelect() {
       <option value="en">{english ? 'English' : 'Tiếng Anh'}</option>
     </select>
   </label>;
+}
+
+export function ThemeToggle() {
+  const preferences = usePreferences();
+  const isDark = resolveTheme(preferences, prefersDarkNow()) === 'dark';
+  const english = preferences.language === 'en';
+  const label = isDark
+    ? (english ? 'Switch to light theme' : 'Chuyển sang giao diện sáng')
+    : (english ? 'Switch to dark theme' : 'Chuyển sang giao diện tối');
+  return <button
+    type="button"
+    className="theme-toggle-btn"
+    onClick={() => preferences.update({ theme: isDark ? 'light' : 'dark' })}
+    aria-label={label}
+    title={label}
+    aria-pressed={isDark}
+  >
+    {isDark ? <Sun size={18} aria-hidden="true" /> : <Moon size={18} aria-hidden="true" />}
+  </button>;
 }
 
 export function DisplaySettings() {

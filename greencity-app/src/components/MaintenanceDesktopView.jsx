@@ -25,7 +25,6 @@ export function MaintenanceDesktopView({ account, client }) {
   const [history, setHistory] = useState([]);
   const [assignedWorkOrders, setAssignedWorkOrders] = useState([]);
   const [selectedWorkOrder, setSelectedWorkOrder] = useState(null);
-  const [technicians, setTechnicians] = useState([]);
   const [assetCode, setAssetCode] = useState('');
   const [assetName, setAssetName] = useState('');
   const [assetDescription, setAssetDescription] = useState('');
@@ -76,12 +75,7 @@ export function MaintenanceDesktopView({ account, client }) {
       setPlans([]); setHistory([]);
     }
     if (selectedWorkOrder?.id) {
-      const [updated, nextTechnicians] = await Promise.all([
-        client.getWorkOrder(selectedWorkOrder.id, { signal }),
-        client.listWorkOrderAssignees(selectedWorkOrder.id, { signal }),
-      ]);
-      setSelectedWorkOrder(updated);
-      setTechnicians(nextTechnicians);
+      setSelectedWorkOrder(await client.getWorkOrder(selectedWorkOrder.id, { signal }));
     }
   }, [assetId, buildingId, client, selectedWorkOrder?.id]);
 
@@ -182,11 +176,7 @@ export function MaintenanceDesktopView({ account, client }) {
   const openWorkOrder = async workOrderId => {
     setBusy('load-work-order'); setError(null); setNotice('');
     try {
-      const [workOrder, assignees] = await Promise.all([
-        client.getWorkOrder(workOrderId),
-        isLead ? client.listWorkOrderAssignees(workOrderId) : Promise.resolve([]),
-      ]);
-      setSelectedWorkOrder(workOrder); setTechnicians(assignees);
+      setSelectedWorkOrder(await client.getWorkOrder(workOrderId));
     } catch (caught) { setError(caught); }
     finally { setBusy(''); }
   };
@@ -217,7 +207,7 @@ export function MaintenanceDesktopView({ account, client }) {
     <div className="maintenance-work-list">{assignedWorkOrders.map(item => <section className="surface maintenance-work-card" key={item.id}>
       <div><span className={`maintenance-status maintenance-status-${item.status.toLowerCase()}`}>{codeLabel(item.status)}</span><h2>{item.code} · {item.title}</h2><p>{copyText(item.description)}</p></div>
       <button className="button-secondary" type="button" onClick={() => openWorkOrder(item.id)}>{copyText("Mở Work Order")}</button>
-      {selectedWorkOrder?.id === item.id && <WorkOrderCard account={account} client={client} workOrder={selectedWorkOrder} technicians={[]}
+      {selectedWorkOrder?.id === item.id && <WorkOrderCard account={account} client={client} workOrder={selectedWorkOrder}
         busy={busy} setBusy={setBusy} setError={setError} setNotice={setNotice} reload={refresh} commandKeys={commandKeys} />}
     </section>)}</div>
     {notice && <p className="maintenance-notice" role="status">{copyText(notice)}</p>}
@@ -250,7 +240,7 @@ export function MaintenanceDesktopView({ account, client }) {
           {['DUE', 'WO_CREATED'].includes(item.status) && <button className="button-text" type="button" onClick={() => setDeferId(deferId === item.id ? '' : item.id)}>{copyText("Hoãn lịch")}</button>}
           {deferId === item.id && <div className="maintenance-defer-form"><label>{copyText("Thời điểm mới")}<input type="datetime-local" value={deferUntil} onChange={event => setDeferUntil(event.target.value)} /></label><label>{copyText("Lý do")}<input value={deferReason} onChange={event => setDeferReason(event.target.value)} /></label><button className="button-secondary" disabled={Boolean(busy) || deferReason.trim().length < 3} onClick={() => deferOccurrence(item)}>{copyText("Lưu hoãn")}</button></div>}
         </div>)}</div>}
-        {selectedWorkOrder && <div className="maintenance-work-detail"><div className="maintenance-panel-heading"><div><h3>{selectedWorkOrder.code} · {selectedWorkOrder.title}</h3><p>{phrase("Occurrence liên kết {0}", selectedWorkOrder.maintenance_occurrence_id?.slice(0, 8))}</p></div><button className="button-text" type="button" onClick={() => setSelectedWorkOrder(null)}>{copyText("Đóng")}</button></div><WorkOrderCard account={account} client={client} workOrder={selectedWorkOrder} technicians={technicians}
+        {selectedWorkOrder && <div className="maintenance-work-detail"><div className="maintenance-panel-heading"><div><h3>{selectedWorkOrder.code} · {selectedWorkOrder.title}</h3><p>{phrase("Occurrence liên kết {0}", selectedWorkOrder.maintenance_occurrence_id?.slice(0, 8))}</p></div><button className="button-text" type="button" onClick={() => setSelectedWorkOrder(null)}>{copyText("Đóng")}</button></div><WorkOrderCard key={selectedWorkOrder.id} account={account} client={client} workOrder={selectedWorkOrder}
           busy={busy} setBusy={setBusy} setError={setError} setNotice={setNotice} reload={refresh} commandKeys={commandKeys} /></div>}
       </section>
 

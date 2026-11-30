@@ -6,11 +6,13 @@ from sqlalchemy import and_, func, select, or_
 
 from app.core.policy import UserContext, get_current_user_context, scope_not_found
 from app.models.platform import DomainEvent, NotificationReadModel
+from app.models.service import ServiceRequest
 from app.schemas.resident_notifications import (
     ResidentNotificationListResponse,
     ResidentNotificationView,
 )
 from app.services.r2 import audit
+from app.services.resident_request_followup import FOLLOWUP_CODES, resident_request_ownership
 
 
 router = APIRouter(tags=["R6 resident notifications"])
@@ -27,6 +29,8 @@ def _notification_conditions(context: UserContext, unit_id: UUID | None = None):
     units = (*context.resident_unit_ids, *(u for u, _ in context.resident_delegations))
     if unit_id is not None and unit_id not in units:
         raise scope_not_found()
+    visible_requests = select(ServiceRequest.id).where(*context.scope_conditions(ServiceRequest),
+        ServiceRequest.unit_id.in_(context.resident_units_for('requests')), resident_request_ownership(context))
     return (
         NotificationReadModel.tenant_id == context.tenant_id,
         NotificationReadModel.site_id == context.assert_active_site(),
@@ -34,6 +38,8 @@ def _notification_conditions(context: UserContext, unit_id: UUID | None = None):
         # A notification projection may never escape its source event's scope.
         DomainEvent.tenant_id == context.tenant_id,
         DomainEvent.site_id == context.assert_active_site(),
+        or_(NotificationReadModel.template_code.not_in(FOLLOWUP_CODES), and_(
+            DomainEvent.resource_type == 'ServiceRequest', DomainEvent.resource_id.in_(visible_requests))),
         *(() if unit_id is None else (or_(
             NotificationReadModel.template_snapshot["unit_id"].as_string().is_(None),
             NotificationReadModel.template_snapshot["unit_id"].as_string() == str(unit_id)),)),

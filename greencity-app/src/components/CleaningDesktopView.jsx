@@ -27,7 +27,8 @@ function TaskStatus({ status }) {
   return <span className={`status-badge status-${color}`}>{copyText(label)}</span>;
 }
 
-export function CleaningDesktopView({ account, client, onToast }) {
+export function CleaningDesktopView({ account, client, onToast, initialRecordId = '' }) {
+  const [focusId, setFocusId] = useState(initialRecordId);
   const [state, setState] = useState({ items: [], loading: true, error: null });
   const [routes, setRoutes] = useState([]);
   const [assignees, setAssignees] = useState({});
@@ -148,7 +149,9 @@ export function CleaningDesktopView({ account, client, onToast }) {
       {state.loading && <div className="request-state request-loading" role="status"><LoaderCircle className="request-spinner" size={20} aria-hidden="true" />{copyText("Đang tải task vệ sinh đúng phạm vi…")}</div>}
       {state.error && <div className="request-state request-error" role="alert"><AlertCircle size={22} aria-hidden="true" /><div><strong>{copyText("Không tải được ca vệ sinh")}</strong><p>{errorCopy(state.error)}</p>{state.error.correlationId && <small>{phrase("Mã đối chiếu: {0}", state.error.correlationId)}</small>}</div><button type="button" className="button-secondary" onClick={refresh}><RefreshCw size={16} aria-hidden="true" />{copyText("Thử lại")}</button></div>}
       {!state.loading && !state.error && state.items.length === 0 && <div className="empty-state"><ClipboardCheck size={32} aria-hidden="true" /><h2>{copyText("Chưa có task vệ sinh trong phạm vi")}</h2><p>{account.canManageCleaning ? copyText("Tạo ca theo tuyến để sinh các khu vực cần thực hiện.") : copyText("Khi được phân công, task của bạn sẽ xuất hiện tại đây.")}</p></div>}
-      {!state.loading && !state.error && state.items.length > 0 && <div className="cleaning-task-list">{state.items.map(task => {
+      {focusId && !state.loading && !state.error && <button className="button-secondary" type="button" onClick={() => setFocusId('')}>{copyText('Xem tất cả việc vệ sinh')}</button>}
+      {focusId && !state.loading && !state.error && !state.items.some(task => task.id === focusId) && <p role="status">{copyText('Công việc này hiện không còn trong danh sách của bạn.')}</p>}
+      {!state.loading && !state.error && state.items.length > 0 && <div className="cleaning-task-list">{state.items.filter(task => !focusId || task.id === focusId).map(task => {
         const taskBusy = Object.entries(busy).some(([key, value]) => value && key.startsWith(`${task.id}:`));
         const canExecute = canWork(task);
         const people = assignees[task.building_id] || [];

@@ -1,7 +1,7 @@
 """R5 CAP-BI dashboard and audit-explorer acceptance tests on isolated PostgreSQL."""
 from datetime import UTC, date, datetime, timedelta
 import os
-from uuid import uuid4
+from uuid import UUID, uuid4
 
 import pytest
 from sqlalchemy import select
@@ -22,7 +22,9 @@ from app.models.platform import AuditEvent
 from app.models.service import ServiceRequest
 from app.models.unit import Unit
 from auth_test_support import mint_session_token
-from test_r2_integration import r2_case
+from app.services.staff_overview import build_staff_overview, personal_productivity
+from app.core.policy import context_for_account
+from test_r2_integration import create_request, create_work_order, r2_case
 
 
 pytestmark = [pytest.mark.integration, pytest.mark.skipif(
@@ -307,3 +309,94 @@ def test_dashboard_is_server_scoped_and_requires_a_timezone_aware_cutoff(dashboa
 
     with case["database"].get_session() as session:
         assert session.scalar(select(ServiceRequest.id).where(ServiceRequest.id == seeded["overdue_id"])) is not None
+
+
+def test_staff_overview_uses_assigned_role_and_private_outcomes(r2_case):
+    case = r2_case
+    now = datetime(2026, 11, 26, 18, 0, tzinfo=UTC)
+    actor = case["accounts"]["cskh"]
+    other = case["accounts"]["cskh_other"]
+    duplicate = uuid4()
+    with case["database"].get_session() as session:
+        def event(account, site, resource, created_at, action="triage"):
+            return AuditEvent(tenant_id=case["tenant"].id, site_id=site.id,
+                              actor_account_id=account.id, event_type="ServiceRequestTriaged",
+                              action=action, resource_type="ServiceRequest", resource_id=resource,
+                              correlation_id=uuid4(), created_at=created_at)
+
+        west, east = case["sites"]
+        session.add_all([
+            event(actor, west, duplicate, now - timedelta(hours=2)),
+            event(actor, west, duplicate, now - timedelta(minutes=30)),
+            event(actor, west, uuid4(), now - timedelta(hours=1, minutes=1)),
+            event(other, west, uuid4(), now),
+            event(actor, east, uuid4(), now),
+            event(actor, west, uuid4(), now - timedelta(days=7)),
+            event(actor, west, uuid4(), now + timedelta(minutes=1)),
+            event(actor, west, uuid4(), now, "read"),
+        ])
+        session.flush()
+        context = context_for_account(session, actor, west.id)
+        days = personal_productivity(session, context, "cskh", now)
+        assert [day.counts["requests_triaged"] for day in days] == [0, 0, 0, 0, 0, 1, 1]
+        assert days[-1].date == date(2026, 11, 27)
+        overview = build_staff_overview(session, context, "cskh", now)
+        assert overview.previous_productivity["requests_triaged"] == 1
+        assert len(personal_productivity(session, context, "cskh", now, 30)) == 30
+
+    endpoint = "/api/v1/staff/overview"
+    for role, account in (("cskh", "cskh"), ("director", "director"), ("accountant", "maker"),
+                          ("technical_lead", "lead"), ("technician", "maker")):
+        response = case["client"].get(endpoint, params={"role": role}, headers=case["auth"][account])
+        assert response.status_code == 200, response.text
+        assert response.json()["role"] == role
+        assert len(response.json()["productivity"]) == 7
+    assert case["client"].get(endpoint, params={"role": "admin"}, headers=case["auth"]["cskh"]).status_code == 403
+    assert case["client"].get(endpoint, params={"role": "cskh"}).status_code == 401
+    longer = case["client"].get(endpoint, params={"role": "cskh", "period": "30"}, headers=case["auth"]["cskh"])
+    assert longer.status_code == 200 and len(longer.json()["productivity"]) == 30
+    assert case["client"].get(endpoint, params={"role": "cskh", "period": "31"},
+                              headers=case["auth"]["cskh"]).status_code == 422
+
+
+def test_staff_overview_technical_lead_sees_queue_and_member_sees_only_own_orders(r2_case):
+    case = r2_case
+    request = create_request(case, "overview")
+    order = create_work_order(case, request["id"], "overview")
+    endpoint = "/api/v1/staff/overview"
+    def overview(role, account):
+        response = case["client"].get(endpoint, params={"role": role}, headers=case["auth"][account])
+        assert response.status_code == 200, response.text
+        return response.json()
+
+    leader = overview("technical_lead", "lead")
+    assert leader["queues"]["unassigned_orders"] == 1
+    assert leader["orders"]["unassigned_orders"][0]["id"] == order["id"]
+    assert overview("technician", "tech")["orders"]["assigned_orders"] == []
+    leader_queue = case["client"].get(f"{endpoint}/queues/unassigned_orders", params={"role": "technical_lead"},
+                                     headers=case["auth"]["lead"])
+    assert leader_queue.status_code == 200, leader_queue.text
+    assert leader_queue.json()["items"][0]["target_id"] == order["id"]
+    assert case["client"].get(f"{endpoint}/queues/unassigned_orders", params={"role": "technician"},
+                              headers=case["auth"]["tech"]).status_code == 404
+    assert case["client"].get(f"{endpoint}/queues/unassigned_orders", params={"role": "technical_lead"},
+                              headers=case["auth"]["tech"]).status_code == 403
+
+
+def test_staff_queue_prioritizes_urgent_requests_and_does_not_mix_sites(r2_case):
+    case = r2_case
+    first = create_request(case, "first")
+    urgent = create_request(case, "urgent")
+    with case["database"].get_session() as session:
+        session.get(ServiceRequest, UUID(urgent["id"])).priority = "URGENT"
+        session.commit()
+    endpoint = "/api/v1/staff/overview/queues/new_requests"
+    for page, expected_id in ((1, urgent["id"]), (2, first["id"])):
+        response = case["client"].get(endpoint, params={"role": "cskh", "page": page, "page_size": 1},
+                                      headers=case["auth"]["cskh"])
+        assert response.status_code == 200, response.text
+        assert response.json()["total"] == 2
+        assert response.json()["items"][0]["target_id"] == expected_id
+        assert response.json()["items"][0]["due_at"]
+    other_site = case["client"].get(endpoint, params={"role": "cskh"}, headers=case["auth"]["cskh_other"])
+    assert other_site.status_code == 200 and other_site.json()["items"] == []

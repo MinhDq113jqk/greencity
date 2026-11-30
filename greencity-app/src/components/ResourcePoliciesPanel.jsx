@@ -24,20 +24,21 @@ function ClosurePanel({ client, resource, onDone }) {
   return <div className="portal-detail"><h3>{copyText("Lịch đóng tiện ích")}</h3><State state={state} /><State state={command} /><form className="portal-action-form" onSubmit={async e => { e.preventDefault(); await command.run(`/resources/${resource.id}/closures`, { ...form, starts_at: new Date(form.starts_at).toISOString(), ends_at: new Date(form.ends_at).toISOString(), expected_version: resource.version }); }}><p>{copyText("Hệ thống hủy các lượt chưa sử dụng trùng lịch và lập đề nghị điều chỉnh cho phí đã xuất hóa đơn. Lượt đang sử dụng cần BQL xử lý.")}</p><div className="portal-grid"><Field label={copyText("Đóng từ")} type="datetime-local" value={form.starts_at} onChange={e => setForm(v => ({ ...v, starts_at: e.target.value }))} required /><Field label={copyText("Mở lại từ")} type="datetime-local" value={form.ends_at} onChange={e => setForm(v => ({ ...v, ends_at: e.target.value }))} required /><Field label={copyText("Lý do công bố")} minLength={3} maxLength={4000} value={form.reason} onChange={e => setForm(v => ({ ...v, reason: e.target.value }))} required /></div><button className="resident-primary" disabled={command.busy}>{copyText("Công bố lịch đóng và xử lý lượt đặt")}</button></form><Records items={state.data?.items}>{r => <><p>{r.reason} · {r.starts_at} → {r.ends_at}</p><Badge status={r.status} />{r.status === 'SCHEDULED' && <Action row={r} action="CANCEL" label={copyText("Hủy lịch đóng")} command={command} path={`/closures/${r.id}/actions`} />}</>}</Records></div>;
 }
 
-export function ResourcePoliciesPanel({ client, buildingId, readOnly = false, withinFinance = false }) {
-  const state = usePortalData(client, '/resources');
-  const command = usePortalCommand(client, state.refresh);
+export function ResourcePoliciesPanel({ client, buildingId, readOnly = false, withinFinance = false, onChange }) {
+  const state = usePortalData(client, '/resources', { building_id: buildingId });
+  const refresh = () => { state.refresh(); onChange?.(); };
+  const command = usePortalCommand(client, refresh);
   const [edit, setEdit] = useState('');
   const resources = state.data?.items?.filter(row => !buildingId || row.building_id === buildingId);
   const ResourceHeading = withinFinance ? 'h3' : 'h2';
 
   return <Page heading={withinFinance ? 'h2' : 'h1'}
     title={withinFinance ? 'Phí gửi xe, tiện ích và dịch vụ' : 'Chính sách dịch vụ cư dân'}
-    description="Mức phí, sức chứa và điều kiện sử dụng theo tòa nhà." onRefresh={state.refresh}>
+    description="Mức phí, sức chứa và điều kiện sử dụng theo tòa nhà." onRefresh={refresh}>
     <State state={state} />
     <State state={command} />
     {!readOnly && (buildingId
-      ? <ResourceForm key={buildingId} client={client} buildingId={buildingId} onDone={state.refresh} />
+      ? <ResourceForm key={buildingId} client={client} buildingId={buildingId} onDone={refresh} />
       : <p>{copyText('Chọn tòa nhà để thêm chính sách.')}</p>)}
     {!state.loading && !state.error && <Records items={resources}>{row => <>
       <div className="portal-record-head"><ResourceHeading>{row.name}</ResourceHeading><Badge status={row.status} /></div>
@@ -52,7 +53,7 @@ export function ResourcePoliciesPanel({ client, buildingId, readOnly = false, wi
         </div>
         {row.kind === 'FACILITY' && <ClosurePanel key={`${row.id}:${row.version}`} client={client} resource={row} onDone={state.refresh} />}
         {edit === row.id && <ResourceForm key={`${row.id}:${row.version}`} client={client} buildingId={row.building_id} row={row}
-          onDone={() => { setEdit(''); state.refresh(); }} />}
+          onDone={() => { setEdit(''); refresh(); }} />}
       </>}
     </>}</Records>}
   </Page>;

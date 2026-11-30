@@ -12,6 +12,7 @@
     "test:assistant": "node tests/assistant-ux.cjs",
     "test:assistant:security": "npm run build && node tests/assistant-security.cjs",
     "test:staff": "node tests/staff-ux.cjs",
+    "test:schedule": "node tests/staff-calendar-ux.cjs",
     "test:cleaning": "node tests/cleaning-ux.cjs && node tests/cleaning-manager-ux.cjs",
     "test:security": "node tests/security-ux.cjs && node tests/security-manager-ux.cjs",
     "test:parcel": "node tests/parcel-ux.cjs",

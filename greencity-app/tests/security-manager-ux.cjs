@@ -132,7 +132,7 @@ async function openAs(browser, role) {
   await page.locator('#staff-username').fill(`${role}.security.ux`);
   await page.locator('#staff-password').fill(`test-${randomUUID()}`);
   await page.getByRole('button', { name: 'Đăng nhập', exact: true }).click();
-  await page.getByRole('navigation', { name: 'Điều hướng chính' }).getByRole('button', { name: 'An ninh & Tuần tra', exact: true }).click();
+  await page.getByRole('navigation', { name: 'Điều hướng chính' }).getByRole('button', { name: 'An ninh và tuần tra', exact: true }).click();
   await page.getByRole('heading', { name: role === 'director' ? 'Điều phối an ninh và tuần tra' : 'Ca trực và tuần tra của tôi', exact: true }).waitFor();
   return { context, page };
 }
@@ -151,7 +151,7 @@ async function openAs(browser, role) {
     await director.page.getByText('Đã tạo ca trực và cửa sổ tuần tra.', { exact: true }).waitFor();
     check('manager creates a scoped shift for the selected security account', shift.building_id === buildingId && shift.assigned_to_id === securityId);
     check('manager waits for the assigned worker to begin the shift', await director.page.getByRole('button', { name: 'Bắt đầu ca', exact: true }).count() === 0
-      && await director.page.getByText('Nhân viên được phân công cần tiếp nhận tại Đào tạo & Nhận việc và tự bắt đầu ca trực.', { exact: true }).isVisible());
+      && await director.page.getByText('Nhân viên được phân công cần tiếp nhận tại Đào tạo và Nhận việc và tự bắt đầu ca trực.', { exact: true }).isVisible());
     if (evidenceDir) await director.page.screenshot({ path: path.join(evidenceDir, 'security-manager-planned.png'), fullPage: true });
     const operator = await openAs(browser, 'security'); opened.push(operator);
     await operator.page.getByRole('button', { name: 'Bắt đầu ca', exact: true }).click();
@@ -170,7 +170,7 @@ async function openAs(browser, role) {
     await director.page.getByLabel('Mục đích').fill('Giao thiết bị cho cư dân.');
     await director.page.getByRole('button', { name: 'Ghi khách', exact: true }).click();
     await director.page.getByText('Đã ghi nhận khách.', { exact: true }).waitFor();
-    await director.page.getByRole('button', { name: 'Check-in', exact: true }).click();
+    await director.page.getByRole('button', { name: 'Ghi nhận vào ca', exact: true }).click();
     await director.page.getByText('Đã ghi nhận đến điểm tuần tra.', { exact: true }).waitFor();
     await director.page.getByRole('button', { name: 'Hoàn thành', exact: true }).click();
     await director.page.getByText('Đã tuần tra', { exact: true }).waitFor();
@@ -188,7 +188,7 @@ async function openAs(browser, role) {
     await incidentPanel.getByLabel('Bằng chứng / ghi chú').fill('Đã kiểm tra camera và vị trí hiện trường.');
     await incidentPanel.getByRole('button', { name: 'Thêm bằng chứng' }).click();
     await director.page.getByText('Đã thêm bằng chứng.', { exact: true }).waitFor();
-    for (const [buttonName, status] of [['Tiếp nhận', 'TRIAGED'], ['Xử lý', 'IN_PROGRESS'], ['Đánh dấu đã giải quyết', 'RESOLVED']]) {
+    for (const [buttonName, status] of [['Tiếp nhận', 'Đã phân loại'], ['Xử lý', 'Đang xử lý'], ['Đánh dấu đã giải quyết', 'Đã xử lý']]) {
       await incidentPanel.getByRole('button', { name: buttonName, exact: true }).click();
       await incidentPanel.getByText(new RegExp(`${status}`)).waitFor();
     }
@@ -209,7 +209,7 @@ async function openAs(browser, role) {
     const closePanel = directorClose.page.getByLabel('Sự cố an ninh và PCCC');
     await closePanel.getByLabel('Kết luận').fill('Đã bàn giao cho cơ quan chức năng.');
     await closePanel.getByRole('button', { name: 'Đóng sự cố', exact: true }).click();
-    await closePanel.getByText(/CLOSED/).waitFor();
+    await closePanel.getByText(/Đã đóng/).waitFor();
     check('incident closes after evidence, conclusion and both acknowledgements', incidents[0].status === 'CLOSED' && incidents[0].evidence.length === 1);
     check('no unhandled browser errors', errors.length === 0);
     console.log(`SECURITY MANAGER UX: ${checks.length} checks passed.`);

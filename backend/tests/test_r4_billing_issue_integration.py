@@ -117,6 +117,182 @@ def _run(case, period_id: str, version_id: str):
 
     return finish_run(case, response)
 
+
+def test_periodic_billing_review_inbox_follows_the_next_action(issue_case):
+    case = issue_case
+    client, auth = case['client'], case['auth']
+    with case['database'].get_session() as session:
+        session.get(Unit, case['units'][0].id).area_m2 = 80
+        session.commit()
+    policy = _policy(case, effective_from='2027-06-01')
+    period = _period(case, key='2027-06', start='2027-06-01', end='2027-06-30', cutoff='2027-06-29T00:00:00Z')
+    run = client.post('/api/v1/billing/runs', headers=_key(case, 'review-inbox'), json={
+        'accounting_period_id': period['id'], 'fee_policy_version_id': policy['versions'][0]['id'],
+        'run_key': f'run-{uuid4().hex}',
+    })
+    assert run.status_code == 201, run.text
+    identifier = run.json()['billing_review_id']
+    assert run.json()['status'] == 'REVIEW' and identifier
+    path = '/api/v1/portal/finance/reviews'
+
+    def detail(actor):
+        response = client.get(path, params={'identifier': identifier}, headers=auth[actor])
+        assert response.status_code == 200, response.text
+        return response.json()['items'][0]
+
+    def apply(actor, action, row, reason, *, key=None):
+        response = client.post(f'{path}/{identifier}/actions', headers={**auth[actor], 'Idempotency-Key': key or uuid4().hex},
+                               json={'action': action, 'expected_version': row['version'], 'reason': reason, 'data': {}})
+        assert response.status_code == 200, response.text
+        return response.json()
+
+    def notices(actor):
+        response = client.get('/api/v1/notifications', params={'include_read': True}, headers=auth[actor])
+        assert response.status_code == 200, response.text
+        return [item for item in response.json()['items'] if item['template_snapshot'].get('billing_review_id') == identifier]
+
+    draft = detail('accountant')
+    assert 'SUBMIT' in draft['review_context']['available_actions']
+    replay_key = uuid4().hex
+    row = apply('accountant', 'SUBMIT', draft, 'Trình bản tính tháng sáu', key=replay_key)
+    assert apply('accountant', 'SUBMIT', draft, 'Trình bản tính tháng sáu', key=replay_key)['id'] == identifier
+    submitted, = notices('director')
+    assert submitted['template_code'] == 'BILLING_REVIEW_SUBMITTED' and submitted['requires_work']
+    assert submitted['template_snapshot']['total_vnd'] == 960000
+    assert period['period_key'] in submitted['template_snapshot']['body']
+    assert case['buildings'][0].name in submitted['template_snapshot']['body']
+    assert notices('accountant') == notices('maker') == notices('cskh_other') == []
+    assert client.get(path, params={'identifier': identifier}, headers=auth['cskh_other']).status_code == 403
+    assert 'APPROVE' not in detail('accountant')['review_context']['available_actions']
+    self_approval = client.post(f'{path}/{identifier}/actions', headers=_key(case, 'self-approval'), json={
+        'action': 'APPROVE', 'expected_version': row['version'], 'reason': 'Kiểm tra phân quyền', 'data': {},
+    })
+    assert self_approval.status_code == 403 and self_approval.json()['error']['code'] == 'ERR-MAKER-CHECKER'
+    context = detail('director')['review_context']
+    assert context['available_actions'] == ['APPROVE', 'REQUEST_INFO', 'REJECT']
+    assert set(context['unit_numbers'].values()) == {case['units'][0].unit_number}
+    assert client.post(f"/api/v1/notifications/{submitted['id']}/read", headers=auth['director']).status_code == 200
+    assert notices('director')[0]['requires_work']
+
+    reason = 'Kiểm tra lại số liệu của căn hộ'
+    row = apply('director', 'REQUEST_INFO', row, reason)
+    assert not notices('director')[0]['requires_work']
+    supplement, = notices('accountant')
+    assert supplement['template_code'] == 'BILLING_REVIEW_NEEDS_INFO' and supplement['requires_work']
+    context = detail('accountant')['review_context']
+    assert context['decision_reason'] == reason and 'SUPPLEMENT' in context['available_actions']
+
+    row = apply('accountant', 'SUPPLEMENT', row, 'Đã kiểm tra số liệu')
+    assert row['status'] == 'DRAFT' and not notices('accountant')[0]['requires_work']
+    row = apply('accountant', 'SUBMIT', row, 'Trình lại bản tính đã kiểm tra')
+    assert sorted(item['requires_work'] for item in notices('director')) == [False, True]
+    row = apply('director', 'APPROVE', row, 'Số liệu phù hợp')
+    assert not any(item['requires_work'] for item in notices('director'))
+    ready, = [item for item in notices('accountant') if item['requires_work']]
+    assert ready['template_code'] == 'BILLING_REVIEW_APPROVED'
+    assert 'ISSUE' in detail('accountant')['review_context']['available_actions']
+    assert row['issued_invoice_ids'] == []
+
+    row = apply('accountant', 'ISSUE', row, 'Phát hành đúng bản tính đã duyệt')
+    assert row['status'] == 'ISSUED' and len(row['issued_invoice_ids']) == 1
+    assert detail('accountant')['review_context']['issuer_name'] == case['accounts']['accountant'].full_name
+    assert not any(item['requires_work'] for item in notices('accountant'))
+
+
+def test_debt_reduction_from_invoice_requires_review_and_posts_once(issue_case):
+    case = issue_case
+    client, auth = case['client'], case['auth']
+    with case['database'].get_session() as session:
+        session.get(Unit, case['units'][0].id).area_m2 = 80
+        session.commit()
+    policy = _policy(case, effective_from='2027-07-01')
+    period = _period(case, key='2027-07', start='2027-07-01', end='2027-07-31', cutoff='2027-07-29T00:00:00Z')
+    run = _run(case, period['id'], policy['versions'][0]['id']).json()
+    billing_path = '/api/v1/billing/invoices'
+    invoice = next(item for item in client.get(billing_path, headers=auth['accountant']).json()['items']
+                   if item['billing_run_id'] == run['id'])
+    finance_path = '/api/v1/portal/finance'
+    source_path = f"{finance_path}/debt-reductions/source/{invoice['id']}"
+    source = client.get(source_path, headers=auth['accountant']).json()
+    assert source['period_id'] == period['id'] and source['can_create'] and source['outstanding_vnd'] == 960000
+    assert source['unit_number'] == case['units'][0].unit_number
+    commands = f'{finance_path}/commands'
+    payload = {'kind': 'CREDIT', 'period_id': source['period_id'], 'target_id': invoice['id'], 'amount_vnd': 160000,
+               'reason': 'Điều chỉnh số tiền tính sai', 'evidence_reference': 'SYN-DC-01', 'data': {'debt_reduction': True}}
+
+    def preview(body):
+        result = client.post(f'{commands}/preview', headers=auth['accountant'], json=body)
+        assert result.status_code == 200, result.text
+        return result.json()
+
+    values = preview(payload)
+    assert values['snapshot']['outstanding_vnd'] == 960000 and values['amount_vnd'] == 160000
+    create = {**payload, 'expected_hash': values['calculation_hash'], 'submit_for_approval': True}
+    wrong_amount = client.post(commands, headers=_key(case, 'wrong-amount'), json={**create, 'amount_vnd': 170000})
+    assert wrong_amount.status_code == 409 and wrong_amount.json()['error']['code'] == 'ERR-FINANCE-SOURCE-STALE'
+    result = client.post(commands, headers=_key(case, 'reduction'), json=create)
+    assert result.status_code == 201, result.text
+    row = result.json()
+    assert row['status'] == 'SUBMITTED'
+    identifier = row['id']
+    assert client.get(source_path, headers=auth['accountant']).json()['active_id'] == identifier
+    duplicate = client.post(commands, headers=_key(case, 'duplicate-reduction'), json=create)
+    assert duplicate.status_code == 409 and duplicate.json()['error']['code'] == 'ERR-DEBT-REDUCTION-IN-PROGRESS'
+
+    def detail(actor):
+        response = client.get(f'{finance_path}/debt-reductions/{identifier}', headers=auth[actor])
+        assert response.status_code == 200, response.text
+        return response.json()
+
+    def apply(actor, action, reason, data=None, *, key=None, expected=200):
+        response = client.post(f'{commands}/{identifier}/actions',
+            headers={**auth[actor], 'Idempotency-Key': key or uuid4().hex},
+            json={'action': action, 'expected_version': row['version'], 'reason': reason, 'data': data or {}})
+        assert response.status_code == expected, response.text
+        return response.json()
+
+    def active_notices(actor):
+        inbox = client.get('/api/v1/notifications', params={'include_read': True}, headers=auth[actor]).json()
+        return [item['template_code'] for item in inbox['items'] if item['requires_work']
+                and item['template_snapshot'].get('debt_reduction_id') == identifier]
+
+    assert active_notices('director') == ['DEBT_REDUCTION_SUBMITTED']
+    assert active_notices('cskh_other') == []
+    assert detail('director')['available_actions'] == ['APPROVE', 'REQUEST_INFO', 'REJECT']
+    assert 'APPROVE' not in detail('accountant')['available_actions']
+    apply('accountant', 'APPROVE', 'Thử quyền tự duyệt', expected=403)
+    reason = 'Bổ sung biên bản xác nhận khoản giảm'
+    row = apply('director', 'REQUEST_INFO', reason)
+    assert not active_notices('director') and active_notices('accountant') == ['DEBT_REDUCTION_NEEDS_INFO']
+    assert detail('accountant')['decision']['reason'] == reason
+
+    amended = {**payload, 'amount_vnd': 180000, 'reason': 'Đã bổ sung biên bản', 'evidence_reference': 'SYN-DC-02'}
+    row = apply('accountant', 'SUPPLEMENT', amended['reason'], {
+        'amount_vnd': amended['amount_vnd'], 'evidence_reference': amended['evidence_reference'],
+        'expected_hash': preview(amended)['calculation_hash'],
+    })
+    assert row['status'] == 'DRAFT' and row['amount_vnd'] == 180000 and not active_notices('accountant')
+    row = apply('accountant', 'SUBMIT', 'Trình lại sau khi bổ sung')
+    row = apply('director', 'APPROVE', 'Đã đối chiếu biên bản')
+    assert active_notices('accountant') == ['DEBT_REDUCTION_APPROVED']
+    assert 'EXECUTE' in detail('accountant')['available_actions'] and 'EXECUTE' not in detail('director')['available_actions']
+    assert client.get(source_path, headers=auth['accountant']).json()['outstanding_vnd'] == 960000
+    apply('director', 'EXECUTE', 'Thử quyền ghi nhận', {'execution_reference': 'SYN-DC-02'}, expected=403)
+
+    execution_key = uuid4().hex
+    posted = apply('accountant', 'EXECUTE', 'Đã ghi chứng từ', {'execution_reference': 'SYN-DC-02'}, key=execution_key)
+    assert apply('accountant', 'EXECUTE', 'Đã ghi chứng từ', {'execution_reference': 'SYN-DC-02'}, key=execution_key) == posted
+    assert posted['status'] == 'EXECUTED'
+    final = detail('accountant')
+    assert final['source']['outstanding_vnd'] == 780000 and final['snapshot']['outstanding_vnd'] == 960000
+    assert final['data']['execution_reference'] == 'SYN-DC-02' and not active_notices('accountant')
+    assert {item['action'] for item in final['history']} >= {'REQUEST_INFO', 'SUPPLEMENT', 'APPROVE', 'EXECUTE'}
+    with case['database'].get_session() as session:
+        (entry,) = session.scalars(select(ArLedgerEntry).where(ArLedgerEntry.source_id == identifier,
+                                                              ArLedgerEntry.source_type == 'FINANCE_COMMAND')).all()
+        assert entry.credit_vnd == 180000 and entry.debit_vnd == 0
+
+
 def test_r4_golden_flow_policy_period_run_issues_immutable_snapshot_and_ledger(issue_case):
     case = issue_case
     with case["database"].get_session() as session:

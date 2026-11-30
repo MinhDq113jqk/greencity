@@ -279,7 +279,8 @@ def test_resident_billing_reads_invoice_payment_and_ledger_balance_at_one_cutoff
     assert invoices == [{
         "id": str(own["invoice"].id), "unit_id": str(case["unit"].id),
         "invoice_number": own["invoice"].invoice_number, "issued_on": "2026-01-10",
-        "due_on": "2026-01-31", "total_vnd": 125_000,
+        "due_on": "2026-01-31", "total_vnd": 125_000, "download_available": False,
+        "electronic_invoice_available": False,
         "items": [{
             "line_number": 1, "description": "Unit area fee", "basis": "UNIT_AREA_M2",
             "basis_quantity": 50.0, "unit_rate_vnd_snapshot": 2500,
@@ -290,10 +291,16 @@ def test_resident_billing_reads_invoice_payment_and_ledger_balance_at_one_cutoff
     assert payments == [{
         "id": str(own["payment"].id), "unit_id": str(case["unit"].id),
         "payment_source": "BANK_TRANSFER", "receipt_number": own["payment"].receipt_number,
-        "amount_vnd": 25_000, "received_at": _as_of(RECEIVED_AT),
+        "amount_vnd": 25_000, "received_at": _as_of(RECEIVED_AT), "processing_status": None,
     }]
     assert "billing_account_id" not in invoices[0]
     assert "source_reference" not in payments[0]
+    latest_payments = case["client"].get(
+        "/api/v1/resident/billing/payments", headers=_headers(case, "resident"),
+        params={"as_of": _as_of(datetime.now(UTC))},
+    )
+    assert latest_payments.status_code == 200
+    assert {item["id"]: item["processing_status"] for item in latest_payments.json()["items"]}[str(own["payment"].id)] == "RECEIVED"
     assert summary_response.json() == {
         "as_of": _as_of(expected_cutoff), "total_ar_balance_vnd": 100_000,
         "items": [{"unit_id": str(case["unit"].id), "ar_balance_vnd": 100_000}],

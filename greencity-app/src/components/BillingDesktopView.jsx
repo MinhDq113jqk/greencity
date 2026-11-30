@@ -3,7 +3,7 @@ import { FeeVersionDrafts } from './FeeVersionDrafts';
 import { FinancialControlPanel } from './FinancialControlPanel';
 import { FeePublicationPanel } from './OperationalWorkspacePanel';
 import React, { useEffect, useMemo, useRef, useState } from 'react';
-import { FeeCalculationDetails } from './FeeCalculationDetails';
+import { FeeSettingsOverview } from './FeeSettingsOverview';
 import { AlertCircle, Banknote, CircleDollarSign, FileText, Link2, LoaderCircle, Play, PlusCircle, ReceiptText, RefreshCw, RotateCcw, Settings2 } from 'lucide-react';
 
 const commandKey = prefix => `${prefix}-${globalThis.crypto?.randomUUID?.() || `${Date.now()}-${Math.random().toString(16).slice(2)}`}`;
@@ -28,22 +28,36 @@ const errorCopy = error => {
 };
 const status = (value, labels) => <span className={`status-badge status-${labels[value]?.[1] || 'blue'}`}>{copyText(labels[value]?.[0]) || value}</span>;
 const RunStatus = ({ status: value }) => status(value, { POSTED: ['Đã phát hành', 'emerald'], FAILED: ['Cần retry', 'rose'], CALCULATING: ['Đang tính', 'amber'], DRAFT: ['Nháp', 'blue'], REVIEW: ['Chờ duyệt', 'amber'], CANCELLED: ['Đã hủy', 'rose'] });
-const InvoiceStatus = ({ status: value }) => status(value, { ISSUED: ['Đã phát hành', 'emerald'], VOID: ['Đã void', 'rose'], PARTIALLY_PAID: ['Trả một phần', 'amber'], PAID: ['Đã trả', 'emerald'], DRAFT: ['Nháp', 'blue'] });
 const PaymentStatus = ({ status: value }) => status(value, { RECEIVED: ['Chờ phân bổ', 'blue'], UNMATCHED: ['Thiếu mã tài khoản phí', 'rose'], ALLOCATED: ['Đã phân bổ', 'emerald'], OVERPAID: ['Có tiền thu thừa', 'amber'], REVERSED: ['Đã đảo khoản thu', 'rose'], OPEN: ['Đang mở', 'amber'], EXHAUSTED: ['Đã dùng hết', 'emerald'], VOID: ['Đã hủy', 'rose'] });
 
-export function BillingDesktopView({ account, client, onToast, showSettings = false, buildingId }) {
-  const [state, setState] = useState({ accounts: [], policies: [], periods: [], runs: [], invoices: [], payments: [], unmatched: [], credits: [], loading: true, error: null });
+export function BillingDesktopView({ account, client, onToast, showSettings = false, buildingId, parkingRevision, onOpenParking, counterHandoff, onCounterHandoff, onBackToCounter, onOpenReview, onOpenDebtReduction, onOpenRefund, initialFocusSection, initialRecordId }) {
+  const [state, setState] = useState({ accounts: [], policies: [], periods: [], runs: [], payments: [], unmatched: [], credits: [], loading: true, error: null });
   const [busy, setBusy] = useState({});
   const [financeRevision, setFinanceRevision] = useState(0);
+  const [allocationDraft, setAllocationDraft] = useState(null);
+  const [trackedProposal, setTrackedProposal] = useState(null);
+  const [fromCounter, setFromCounter] = useState(false);
+  const financeControlRef = useRef(null);
+  const unmatchedRef = useRef(null);
+  const feePublicationRef = useRef(null);
+  const initialFocusDone = useRef(false);
+  const newPolicyRef = useRef(null);
+  const feeVersionRef = useRef(null);
+  const [feeDraft, setFeeDraft] = useState(null);
   const [formError, setFormError] = useState('');
   const errorRef = useRef(null);
   const [policyForm, setPolicyForm] = useState({ code: '', name: '', effective_from: '', area_field: 'area_m2', unit_rate_vnd: '', rounding_unit_vnd: '1', basis: 'UNIT_AREA_M2', commodity: 'WATER', uom: 'm3' });
   const [periodForm, setPeriodForm] = useState({ building_id: '', period_key: '', period_start: '', period_end: '', cutoff_at: '' });
   const [runForm, setRunForm] = useState({ accounting_period_id: '', fee_policy_version_id: '' });
   const [isUnmatched, setIsUnmatched] = useState(false);
+  const [manualOpen, setManualOpen] = useState(false);
   const [paymentForm, setPaymentForm] = useState({ billing_account_id: '', building_id: '', accounting_period_id: '', payment_source: 'BANK_TRANSFER', source_reference: '', receipt_number: '', amount_vnd: '', received_at: '' });
   const [matchAccountById, setMatchAccountById] = useState({});
   const intentsRef = useRef(new Map());
+  const loadRequest = useRef(null);
+  const allocationRequest = useRef(null);
+  const settingsMode = useRef(showSettings);
+  settingsMode.current = showSettings;
   const intentFor = (name, payload, create = () => ({})) => {
     const fingerprint = JSON.stringify(payload);
     const existing = intentsRef.current.get(name);
@@ -58,16 +72,42 @@ export function BillingDesktopView({ account, client, onToast, showSettings = fa
     setPaymentForm(previous => ({ ...previous, [key]: value }));
   };
 
-  const load = async signal => {
+  const load = async () => {
+    loadRequest.current?.abort();
+    const controller = new AbortController();
+    loadRequest.current = controller;
+    const { signal } = controller;
     setState(previous => ({ ...previous, loading: true, error: null }));
     try {
-      const [accounts, policies, periods, runs, invoices, payments, unmatched, credits] = await Promise.all([
-        client.listBillingAccounts({ signal }), client.listBillingFeePolicies({ signal }), client.listAccountingPeriods({ signal }), client.listBillingRuns({ signal }), client.listBillingInvoices({ signal }), client.listBillingPayments({ signal }), client.listUnmatchedPayments({ signal }), client.listOverpaymentCredits({ signal }),
+      if (settingsMode.current) {
+        const [policies, periods] = await Promise.all([
+          client.listBillingFeePolicies({ signal }), client.listAccountingPeriods({ signal }),
+        ]);
+        if (!signal.aborted) setState(previous => ({ ...previous, policies: policies.items, periods: periods.items, loading: false }));
+        return;
+      }
+      const [accounts, policies, periods, runs, payments, unmatched, credits] = await Promise.all([
+        client.listBillingAccounts({ signal }), client.listBillingFeePolicies({ signal }), client.listAccountingPeriods({ signal }), client.listBillingRuns({ signal }), client.listBillingPayments({ signal }), client.listUnmatchedPayments({ signal }), client.listOverpaymentCredits({ signal }),
       ]);
-      setState({ accounts: accounts.items, policies: policies.items, periods: periods.items, runs: runs.items, invoices: invoices.items, payments: payments.items, unmatched: unmatched.items, credits: credits.items, loading: false, error: null });
-    } catch (error) { if (error?.name !== 'AbortError') setState(previous => ({ ...previous, loading: false, error })); }
+      if (!signal.aborted) setState({ accounts: accounts.items, policies: policies.items, periods: periods.items, runs: runs.items, payments: payments.items, unmatched: unmatched.items, credits: credits.items, loading: false, error: null });
+    } catch (error) { if (!signal.aborted && error?.name !== 'AbortError') setState(previous => ({ ...previous, loading: false, error })); }
   };
-  useEffect(() => { const controller = new AbortController(); load(controller.signal); return () => controller.abort(); }, [client]);
+  useEffect(() => {
+    setBusy(previous => previous.invoiceLookup ? { ...previous, invoiceLookup: false } : previous);
+    load();
+    return () => { loadRequest.current?.abort(); allocationRequest.current?.abort(); };
+  }, [client, showSettings]);
+  useEffect(() => {
+    if (initialFocusDone.current || state.loading) return;
+    const target = showSettings ? (initialRecordId ? feePublicationRef.current : null)
+      : initialFocusSection === 'unmatched' ? document.getElementById(`match-row-${initialRecordId}`) || unmatchedRef.current
+        : ['reviews', 'commands', 'ar', 'control'].includes(initialFocusSection) ? financeControlRef.current : null;
+    if (target) {
+      initialFocusDone.current = true;
+      target.focus({ preventScroll: true });
+      target.scrollIntoView({ block: 'start' });
+    }
+  }, [initialFocusSection, initialRecordId, showSettings, state.loading, buildingId]);
   useEffect(() => { if (formError) errorRef.current?.focus(); }, [formError]);
   const buildings = useMemo(() => [...new Map(state.accounts.map(item => [item.building_id, item])).values()], [state.accounts]);
   const runVersions = useMemo(() => state.policies.flatMap(policy => policy.versions.map(version => ({ ...version, policyCode: policy.code, building_id: policy.building_id }))), [state.policies]);
@@ -109,7 +149,13 @@ export function BillingDesktopView({ account, client, onToast, showSettings = fa
   const startRun = event => {
     event.preventDefault(); if (!selectedPeriod || !['OPEN', 'CLOSING'].includes(selectedPeriod.status) || !validVersions.some(version => version.id === runForm.fee_policy_version_id)) return setFormError('Chọn kỳ đang mở và version phí đã công bố cùng tòa nhà trước khi chạy.');
     const intent = intentFor('run', runForm, () => ({ run_key: commandKey('billing-run') }));
-    submit('run', () => client.startBillingRun({ ...runForm, run_key: intent.run_key }, { idempotencyKey: intent.idempotencyKey }), result => result.status === 'REVIEW' ? `Đã tính nháp ${result.run_key}; tiếp tục trình duyệt ở Kiểm soát tài chính.` : `Run ${result.run_key} cần retry: ${result.failure_detail || result.failure_code}.`).then(result => { if (result) clearIntent('run'); });
+    submit('run', () => client.startBillingRun({ ...runForm, run_key: intent.run_key }, { idempotencyKey: intent.idempotencyKey }),
+      result => result.status === 'REVIEW' ? 'Đã lập bản tính phí định kỳ.' : `Chưa thể lập bản tính. ${result.failure_detail || result.failure_code || ''}`)
+      .then(result => {
+        if (!result) return;
+        clearIntent('run');
+        if (result.status === 'REVIEW' && result.billing_review_id) onOpenReview?.(result.billing_review_id);
+      });
   };
   const receivePayment = event => {
     event.preventDefault();
@@ -129,11 +175,60 @@ export function BillingDesktopView({ account, client, onToast, showSettings = fa
       result.status === 'UNMATCHED' ? 'Đã ghi nhận khoản thu chờ xác định tài khoản phí. Công nợ chưa thay đổi.' : 'Đã ghi nhận khoản thu. Bạn có thể lập đề nghị phân bổ công nợ.'
     )).then(result => { if (result) { clearIntent('payment'); setPaymentForm(previous => ({ ...previous, source_reference: '', receipt_number: '', amount_vnd: '', received_at: '' })); } });
   };
-  const allocate = payment => {
-    const name = `allocate:${payment.id}`;
-    const intent = intentFor(name, { payment_id: payment.id });
-    submit(name, () => client.allocateBillingPayment(payment.id, { idempotencyKey: intent.idempotencyKey }), result => result.overpayment_credit ? `Đã phân bổ; tạo Overpayment Credit ${formatVnd(result.overpayment_credit.original_vnd)}.` : 'Đã phân bổ payment theo hóa đơn đến hạn cũ nhất.').then(result => { if (result) clearIntent(name); });
+  const openAllocation = async (payment, counterInvoices) => {
+    allocationRequest.current?.abort();
+    const controller = new AbortController();
+    allocationRequest.current = controller;
+    const { signal } = controller;
+    setFormError('');
+    let candidates = counterInvoices;
+    try {
+      if (!candidates) {
+        if (!payment.billing_account_id) return setFormError(copyText('Cần gắn khoản thu với tài khoản phí trước khi phân bổ.'));
+        setBusy(previous => ({ ...previous, invoiceLookup: true }));
+        const result = await client.listBillingInvoices({ billingAccountId: payment.billing_account_id, outstandingOnly: true, signal });
+        if (signal.aborted) return;
+        candidates = result.items;
+      }
+    } catch (error) {
+      if (!signal.aborted) setFormError(errorCopy(error));
+      return;
+    } finally {
+      if (allocationRequest.current === controller && !signal.aborted) {
+        setBusy(previous => ({ ...previous, invoiceLookup: false }));
+      }
+    }
+    const invoices = candidates.filter(invoice => invoice.billing_account_id === payment.billing_account_id
+      && ['ISSUED', 'PARTIALLY_PAID'].includes(invoice.status) && invoice.outstanding_vnd > 0)
+      .sort((a, b) => (a.due_on || '9999').localeCompare(b.due_on || '9999') || a.invoice_number.localeCompare(b.invoice_number));
+    const amounts = {};
+    let remaining = Math.min(payment.amount_vnd, 9999999999);
+    for (const invoice of invoices.slice(0, 100)) {
+      if (!remaining) break;
+      const amount = Math.min(remaining, invoice.outstanding_vnd);
+      amounts[invoice.id] = amount;
+      remaining -= amount;
+    }
+    setTrackedProposal(null);
+    setAllocationDraft({ payment, amounts, invoices });
+    financeControlRef.current?.focus({ preventScroll: true });
+    financeControlRef.current?.scrollIntoView({ block: 'start' });
   };
+  const openTrackedProposal = id => {
+    allocationRequest.current?.abort();
+    setBusy(previous => ({ ...previous, invoiceLookup: false }));
+    setAllocationDraft(null);
+    setTrackedProposal({ id });
+    financeControlRef.current?.focus({ preventScroll: true });
+    financeControlRef.current?.scrollIntoView({ block: 'start' });
+  };
+  useEffect(() => {
+    if (!counterHandoff || showSettings) return;
+    if (counterHandoff.proposalId) openTrackedProposal(counterHandoff.proposalId);
+    else openAllocation(counterHandoff.payment, counterHandoff.invoices);
+    setFromCounter(true);
+    onCounterHandoff?.();
+  }, [counterHandoff, showSettings]);
   const match = item => {
     const billingAccountId = matchAccountById[item.id];
     if (!billingAccountId) return setFormError(copyText('Chọn tài khoản phí để gắn với khoản thu.'));
@@ -156,7 +251,20 @@ export function BillingDesktopView({ account, client, onToast, showSettings = fa
     {state.error && <div className="surface request-state request-error" role="alert"><AlertCircle size={21} aria-hidden="true" /><div><strong>{copyText("Không tải được dữ liệu kế toán")}</strong><p>{errorCopy(state.error)}</p></div><button type="button" className="button-secondary" onClick={refresh}><RefreshCw size={16} aria-hidden="true" />{copyText("Thử lại")}</button></div>}
     {!showSettings && !state.loading && !state.error && buildings.length === 0 && <section className="surface empty-state"><ReceiptText size={32} aria-hidden="true" /><h2>{copyText("Chưa có Billing Account trong phạm vi")}</h2><p>{copyText("Cần có Billing Account do backend cấp trước khi cấu hình phí hoặc nhận payment.")}</p></section>}
     {showSettings && !state.loading && !state.error && <>
-      <section className="surface billing-setup billing-setup-single" aria-label={copyText("Chính sách phí cơ bản")}>
+      <FeeSettingsOverview key={buildingId + ':' + parkingRevision + ':' + financeRevision} client={client} buildingId={buildingId}
+        policies={state.policies.filter(policy => policy.building_id === buildingId)}
+        periods={state.periods.filter(period => period.building_id === buildingId)}
+        onParking={onOpenParking} onDraft={selection => {
+          if (selection.policyId) {
+            setFeeDraft({ ...selection, buildingId });
+            feeVersionRef.current?.focus();
+          } else {
+            setPolicyForm(previous => ({ ...previous, basis: 'SERVICE_UNIT', commodity: selection.commodity,
+              uom: selection.commodity === 'ELECTRICITY' ? 'kWh' : 'm3' }));
+            newPolicyRef.current?.focus();
+          }
+        }} />
+      <section className="surface billing-setup billing-setup-single" ref={newPolicyRef} tabIndex={-1} aria-label={copyText("Chính sách phí cơ bản")}>
         <form onSubmit={createPolicy} noValidate>
           <h2><Settings2 size={18} aria-hidden="true" />{copyText("Chính sách phí cơ bản")}</h2>
           <p>{copyText("Lưu bản nháp, sau đó xem tác động và trình công bố biểu phí.")}</p>
@@ -190,15 +298,23 @@ export function BillingDesktopView({ account, client, onToast, showSettings = fa
           <button className="button-primary" type="submit" disabled={busy.policy}><PlusCircle size={16} aria-hidden="true" />{busy.policy ? copyText("Đang lưu…") : copyText("Lưu biểu phí nháp")}</button>
         </form>
       </section>
-      <FeeVersionDrafts key={buildingId} client={client} policies={state.policies.filter(policy => policy.building_id === buildingId)} onDone={refresh} />
+      <div ref={feeVersionRef} tabIndex={-1}>
+        <FeeVersionDrafts key={buildingId} client={client} policies={state.policies.filter(policy => policy.building_id === buildingId)}
+          onDone={() => { setFeeDraft(null); refresh(); }} selection={feeDraft?.buildingId === buildingId ? feeDraft : null} />
+      </div>
     </>}
-    {showSettings && <FeePublicationPanel key={`${buildingId}:${financeRevision}`} client={client} buildingId={buildingId} onChange={() => load()} />}
+    {showSettings && <div ref={feePublicationRef} tabIndex={-1}>
+      <FeePublicationPanel key={`${buildingId}:${financeRevision}`} client={client} buildingId={buildingId}
+        onChange={() => load()} initialRecordId={initialRecordId} />
+    </div>}
     {!showSettings && !state.loading && !state.error && buildings.length > 0 && <>
       <section className="surface billing-setup billing-setup-single" aria-label={copyText("Mở kỳ kế toán")}>
         <form onSubmit={createPeriod} noValidate><h2><PlusCircle size={18} aria-hidden="true" />{copyText("Mở kỳ kế toán")}</h2><p>{copyText("Cutoff là ranh giới xét charge; charge duyệt sau mốc sẽ sang kỳ OPEN tiếp theo.")}</p><label>{copyText("Tòa nhà")}<select value={periodForm.building_id} onChange={event => setPeriodForm(previous => ({ ...previous, building_id: event.target.value }))}><option value="">{copyText("Chọn tòa nhà được cấp quyền")}</option>{buildings.map(item => <option key={item.building_id} value={item.building_id}>{phrase("Tòa nhà · tài khoản {0}", item.account_number)}</option>)}</select></label><label>{copyText("Mã kỳ")}<input value={periodForm.period_key} onChange={event => setPeriodForm(previous => ({ ...previous, period_key: event.target.value }))} placeholder="2026-10" inputMode="numeric" /></label><label>{copyText("Bắt đầu")}<input type="date" value={periodForm.period_start} onChange={event => setPeriodForm(previous => ({ ...previous, period_start: event.target.value }))} /></label><label>{copyText("Kết thúc")}<input type="date" value={periodForm.period_end} onChange={event => setPeriodForm(previous => ({ ...previous, period_end: event.target.value }))} /></label><label>{copyText("Cutoff")}<input type="datetime-local" value={periodForm.cutoff_at} onChange={event => setPeriodForm(previous => ({ ...previous, cutoff_at: event.target.value }))} /></label><button className="button-primary" type="submit" disabled={busy.period}><PlusCircle size={16} aria-hidden="true" />{busy.period ? copyText("Đang mở…") : copyText("Mở kỳ")}</button></form>
       </section>
       <section className="surface billing-run-panel" aria-label={copyText("Tính nháp định kỳ")}><div><h2><Play size={18} aria-hidden="true" />{copyText("Tính nháp định kỳ")}</h2><p>{copyText("Bản tính chưa ghi công nợ. Trình người khác duyệt tại Kiểm soát tài chính trước khi phát hành hóa đơn.")}</p></div><form onSubmit={startRun} noValidate><label htmlFor="billing-run-period">{copyText("Kỳ")}<select id="billing-run-period" aria-label={copyText("Kỳ")} value={runForm.accounting_period_id} onChange={event => setRunForm(previous => ({ ...previous, accounting_period_id: event.target.value, fee_policy_version_id: '' }))}><option value="">{copyText("Chọn kỳ OPEN hoặc CLOSING")}</option>{state.periods.filter(period => ['OPEN', 'CLOSING'].includes(period.status)).map(period => <option key={period.id} value={period.id}>{period.period_key} · {codeLabel(period.status)}</option>)}</select></label><label htmlFor="billing-run-version">{copyText("Version phí")}<select id="billing-run-version" aria-label={copyText("Version phí")} value={runForm.fee_policy_version_id} onChange={event => setRunForm(previous => ({ ...previous, fee_policy_version_id: event.target.value }))} disabled={!selectedPeriod}><option value="">{copyText("Chọn version cùng tòa nhà")}</option>{validVersions.map(version => <option key={version.id} value={version.id}>{version.policyCode} v{version.version_number} · {formatVnd(version.unit_rate_vnd)}/{version.basis === 'FIXED_UNIT' ? copyText("căn") : 'm²'}</option>)}</select></label><button className="button-primary" type="submit" disabled={busy.run}><Play size={16} aria-hidden="true" />{busy.run ? copyText("Đang chạy…") : copyText("Tính nháp")}</button></form></section>
-      <section className="surface billing-payment-panel" aria-labelledby="manual-payment-heading">
+      <details className="surface manual-payment-details" open={manualOpen} onToggle={event => setManualOpen(event.currentTarget.open)}>
+        <summary>{copyText('Ghi nhận thủ công hoặc chưa rõ căn hộ')}</summary>
+      <section className="billing-payment-panel" aria-labelledby="manual-payment-heading">
         <div>
           <h2 id="manual-payment-heading"><Banknote size={18} aria-hidden="true" />{copyText("Ghi nhận khoản thu thủ công")}</h2>
           <p>{copyText("Khoản thu thiếu mã sẽ chờ xác định tài khoản phí. Công nợ chỉ giảm sau khi khoản thu được phân bổ.")}</p>
@@ -255,12 +371,37 @@ export function BillingDesktopView({ account, client, onToast, showSettings = fa
           </button>
         </form>
       </section>
-      <section className="surface billing-table-panel" aria-label={copyText("Khoản thu đã ghi nhận")}><header><div><h2>{copyText("Khoản thu đã ghi nhận")}</h2><p>{copyText("Chọn các hóa đơn và xem trước phân bổ tại Kiểm soát tài chính.")}</p></div><span className="subtle-badge">{phrase("{0} khoản thu", state.payments.length)}</span></header><div className="billing-table-wrap"><table><thead><tr><th>{copyText("Biên lai")}</th><th>{copyText("Trạng thái")}</th><th>{copyText("Số tiền")}</th><th>{copyText("Nhận lúc")}</th><th><span className="sr-only">{copyText("Thao tác")}</span></th></tr></thead><tbody>{state.payments.map(payment => <tr key={payment.id}><td><strong>{payment.receipt_number}</strong><div className="billing-line">{payment.source_reference}</div></td><td><PaymentStatus status={payment.status} /></td><td className="billing-amount">{formatVnd(payment.amount_vnd)}</td><td>{formatTime(payment.received_at)}</td><td>{payment.status === 'RECEIVED' && <button type="button" className="button-secondary" disabled={busy[`allocate:${payment.id}`]} onClick={() => document.getElementById('finance-control-panel')?.scrollIntoView({ behavior: 'smooth' })}><CircleDollarSign size={15} aria-hidden="true" />{busy[`allocate:${payment.id}`] ? copyText("Đang phân bổ…") : copyText("Phân bổ")}</button>}</td></tr>)}</tbody></table></div></section>
-      <section className="surface billing-table-panel" aria-label={copyText("Khoản thu chờ xác định tài khoản phí")}><header><div><h2><Link2 size={18} aria-hidden="true" />{copyText("Khoản thu chờ xác định tài khoản phí")}</h2><p>{copyText("Chọn tài khoản phí cùng tòa nhà để gắn với khoản thu trước khi phân bổ công nợ.")}</p></div><span className="subtle-badge">{phrase("{0} chờ xử lý", state.unmatched.filter(item => item.status === 'OPEN').length)}</span></header><div className="billing-table-wrap"><table><thead><tr><th>{copyText("Biên lai")}</th><th>{copyText("Lý do")}</th><th>{copyText("Số tiền")}</th><th>{copyText("Tài khoản phí")}</th></tr></thead><tbody>{state.unmatched.map(item => <tr key={item.id}><td><strong>{item.receipt_number}</strong><div className="billing-line">{item.source_reference}</div></td><td>{copyText(item.reason)}</td><td className="billing-amount">{formatVnd(item.amount_vnd)}</td><td>{item.status === 'OPEN' ? <div className="billing-match-actions"><label className="sr-only" htmlFor={`match-${item.id}`}>{phrase("Tài khoản phí cho biên lai {0}", item.receipt_number)}</label><select id={`match-${item.id}`} value={matchAccountById[item.id] || ''} onChange={event => setMatchAccountById(previous => ({ ...previous, [item.id]: event.target.value }))}><option value="">{copyText("Chọn tài khoản phí cùng tòa nhà")}</option>{state.accounts.filter(entry => entry.building_id === item.building_id).map(entry => <option key={entry.id} value={entry.id}>{entry.account_number}</option>)}</select><button type="button" className="button-secondary" disabled={busy[`match:${item.id}`]} onClick={() => match(item)}><Link2 size={15} aria-hidden="true" />{copyText(busy[`match:${item.id}`] ? "Đang gắn tài khoản phí…" : "Gắn tài khoản phí")}</button></div> : <span className="status-badge status-emerald">{copyText("Đã gắn tài khoản phí")}</span>}</td></tr>)}</tbody></table></div></section>
+      </details>
+      <section className="surface billing-table-panel" aria-label={copyText('Khoản thu đã ghi nhận')}>
+        <header><div><h2>{copyText('Khoản thu đã ghi nhận')}</h2>
+          <p>{copyText('Chọn các hóa đơn và xem trước phân bổ tại Kiểm soát tài chính.')}</p></div>
+          <span className="subtle-badge">{phrase('{0} khoản thu', state.payments.length)}</span>
+        </header>
+        {busy.invoiceLookup && <p role="status">{copyText('Đang tìm hóa đơn còn phải thu…')}</p>}
+        <div className="billing-table-wrap"><table><thead><tr>
+          <th>{copyText('Biên lai')}</th><th>{copyText('Trạng thái')}</th><th>{copyText('Số tiền')}</th>
+          <th>{copyText('Nhận lúc')}</th><th><span className="sr-only">{copyText('Thao tác')}</span></th>
+        </tr></thead><tbody>{state.payments.map(payment => <tr key={payment.id}>
+          <td><strong>{payment.receipt_number}</strong><div className="billing-line">{payment.source_reference}</div></td>
+          <td><PaymentStatus status={payment.status} /></td><td className="billing-amount">{formatVnd(payment.amount_vnd)}</td>
+          <td>{formatTime(payment.received_at)}</td><td>{payment.status === 'RECEIVED' && <button type="button"
+            className="button-secondary" disabled={busy.invoiceLookup} onClick={() => openAllocation(payment)}>
+            <CircleDollarSign size={15} aria-hidden="true" />{copyText('Phân bổ')}</button>}</td>
+        </tr>)}</tbody></table></div>
+      </section>
+      <section ref={unmatchedRef} tabIndex={-1} className="surface billing-table-panel" aria-label={copyText("Khoản thu chờ xác định tài khoản phí")}><header><div><h2><Link2 size={18} aria-hidden="true" />{copyText("Khoản thu chờ xác định tài khoản phí")}</h2><p>{copyText("Chọn tài khoản phí cùng tòa nhà để gắn với khoản thu trước khi phân bổ công nợ.")}</p></div><span className="subtle-badge">{phrase("{0} chờ xử lý", state.unmatched.filter(item => item.status === 'OPEN').length)}</span></header><div className="billing-table-wrap"><table><thead><tr><th>{copyText("Biên lai")}</th><th>{copyText("Lý do")}</th><th>{copyText("Số tiền")}</th><th>{copyText("Tài khoản phí")}</th></tr></thead><tbody>{state.unmatched.map(item => <tr key={item.id} id={`match-row-${item.id}`} tabIndex={-1}><td><strong>{item.receipt_number}</strong><div className="billing-line">{item.source_reference}</div></td><td>{copyText(item.reason)}</td><td className="billing-amount">{formatVnd(item.amount_vnd)}</td><td>{item.status === 'OPEN' ? <div className="billing-match-actions"><label className="sr-only" htmlFor={`match-${item.id}`}>{phrase("Tài khoản phí cho biên lai {0}", item.receipt_number)}</label><select id={`match-${item.id}`} value={matchAccountById[item.id] || ''} onChange={event => setMatchAccountById(previous => ({ ...previous, [item.id]: event.target.value }))}><option value="">{copyText("Chọn tài khoản phí cùng tòa nhà")}</option>{state.accounts.filter(entry => entry.building_id === item.building_id).map(entry => <option key={entry.id} value={entry.id}>{entry.account_number}</option>)}</select><button type="button" className="button-secondary" disabled={busy[`match:${item.id}`]} onClick={() => match(item)}><Link2 size={15} aria-hidden="true" />{copyText(busy[`match:${item.id}`] ? "Đang gắn tài khoản phí…" : "Gắn tài khoản phí")}</button></div> : <span className="status-badge status-emerald">{copyText("Đã gắn tài khoản phí")}</span>}</td></tr>)}</tbody></table></div></section>
       <section className="surface billing-table-panel" aria-label="Overpayment Credit"><header><div><h2><CircleDollarSign size={18} aria-hidden="true" />{copyText("Overpayment Credit")}</h2><p>{copyText("Phần dư tách riêng; không dùng Deposit hoặc Restricted Fund.")}</p></div><span className="subtle-badge">{state.credits.length}{copyText(" credit")}</span></header><div className="billing-table-wrap"><table><thead><tr><th>{copyText("Payment")}</th><th>{copyText("Trạng thái")}</th><th>{copyText("Ban đầu")}</th><th>{copyText("Còn lại")}</th></tr></thead><tbody>{state.credits.map(credit => <tr key={credit.id}><td>{credit.payment_id}</td><td><PaymentStatus status={credit.status} /></td><td className="billing-amount">{formatVnd(credit.original_vnd)}</td><td className="billing-amount">{formatVnd(credit.remaining_vnd)}</td></tr>)}</tbody></table></div></section>
       <section className="surface billing-table-panel" aria-label={copyText("Billing Run gần đây")}><header><div><h2>{copyText("Billing Run")}</h2><p>{copyText("Retry dùng chính Run bị lỗi, không tạo batch mới.")}</p></div></header><div className="billing-table-wrap"><table><thead><tr><th>{copyText("Run key")}</th><th>{copyText("Trạng thái")}</th><th>{copyText("Retry")}</th><th>{copyText("Lỗi gần nhất")}</th><th><span className="sr-only">{copyText("Thao tác")}</span></th></tr></thead><tbody>{state.runs.map(run => <tr key={run.id}><td><strong>{run.run_key}</strong></td><td><RunStatus status={run.status} /></td><td>{run.retry_count}</td><td>{run.failure_detail || '—'}</td><td>{run.status === 'FAILED' && <button type="button" className="button-secondary" disabled={busy[`retry:${run.id}`]} onClick={() => retryRun(run)}><RotateCcw size={15} aria-hidden="true" />{copyText("Retry")}</button>}</td></tr>)}</tbody></table></div></section>
-      <section className="surface billing-table-panel" aria-label={copyText("Hóa đơn đã phát hành")}><header><div><h2>{copyText("Hóa đơn")}</h2><p>{copyText("Chọn từ kết quả backend; số tiền và dòng snapshot chỉ đọc.")}</p></div><span className="subtle-badge">{phrase("{0} hóa đơn", state.invoices.length)}</span></header><div className="billing-table-wrap"><table><thead><tr><th>{copyText("Số hóa đơn")}</th><th>{copyText("Trạng thái")}</th><th>{copyText("Tổng VND")}</th><th>{copyText("Còn phải thu")}</th><th>{copyText("Dòng snapshot")}</th></tr></thead><tbody>{state.invoices.map(invoice => <tr key={invoice.id}><td><strong>{invoice.invoice_number}</strong></td><td><InvoiceStatus status={invoice.status} /></td><td className="billing-amount">{formatVnd(invoice.total_vnd)}</td><td className="billing-amount">{formatVnd(invoice.outstanding_vnd)}</td><td>{invoice.items.map(item => <div className="billing-line" key={item.id}>{copyText(item.description)} · {formatVnd(item.amount_vnd)}<FeeCalculationDetails calculation={item.calculation_snapshot} /></div>)}</td></tr>)}</tbody></table></div></section>
     </>}
-    {!showSettings && <section id="finance-control-panel"><FinancialControlPanel client={client} account={account} onChange={() => load()} revision={financeRevision} heading="h2" /></section>}
+    {!showSettings && <section id="finance-control-panel" ref={financeControlRef} tabIndex={-1}>
+      {fromCounter && <button type="button" className="button-secondary" onClick={onBackToCounter}>{copyText('Quay lại quầy thu tiền')}</button>}
+      <FinancialControlPanel client={client} account={account} onChange={() => load()} revision={financeRevision} onOpenReview={onOpenReview}
+        onOpenDebtReduction={onOpenDebtReduction}
+        onOpenRefund={onOpenRefund}
+        initialTab={['commands', 'ar', 'control'].includes(initialFocusSection) ? initialFocusSection : 'reviews'}
+        initialRecordId={['reviews', 'commands'].includes(initialFocusSection) ? initialRecordId : undefined}
+        heading="h2" allocationDraft={allocationDraft} trackedProposal={trackedProposal}
+        onClearTrackedProposal={() => setTrackedProposal(null)} />
+    </section>}
   </div>;
 }

@@ -2,6 +2,9 @@ import { notificationCopy } from '../preferences/serverCopy.js';
 import { messageLocale, codeLabel, message as copyText, phrase } from "../preferences/messages.js";
 import React, { useCallback, useEffect, useId, useMemo, useRef, useState } from 'react';
 import { NotificationAcknowledgement } from './NotificationAcknowledgement';
+import { WorkOrderDetailDialog } from './WorkOrderDetailDialog';
+import { money } from './PortalPanels';
+
 import {
   AlertCircle,
   AlertTriangle,
@@ -19,6 +22,47 @@ import {
   WifiOff,
 } from 'lucide-react';
 
+const technicalTemplates = {
+  TECHNICAL_ASSIGNMENT: 'Mở phiếu để nhận việc',
+  TECHNICAL_ACCEPTANCE: 'Mở phiếu để nghiệm thu',
+  TECHNICAL_REWORK: 'Xem yêu cầu làm lại',
+};
+const billingTemplates = {
+  BILLING_REVIEW_SUBMITTED: 'Mở bản tính để duyệt',
+  BILLING_REVIEW_APPROVED: 'Mở bản tính để phát hành hóa đơn',
+  BILLING_REVIEW_NEEDS_INFO: 'Xem yêu cầu bổ sung',
+  BILLING_REVIEW_REJECTED: 'Xem bản tính phí',
+};
+const debtTemplates = {
+  DEBT_REDUCTION_SUBMITTED: 'Mở đề nghị để duyệt',
+  DEBT_REDUCTION_APPROVED: 'Mở đề nghị để ghi nhận',
+  DEBT_REDUCTION_NEEDS_INFO: 'Xem yêu cầu bổ sung',
+  DEBT_REDUCTION_REJECTED: 'Xem đề nghị giảm công nợ',
+};
+const refundTemplates = {
+  RECEIPT_REFUND_SUBMITTED: 'Mở đề nghị để duyệt',
+  RECEIPT_REFUND_APPROVED: 'Mở đề nghị để ghi nhận hoàn tiền',
+  RECEIPT_REFUND_NEEDS_INFO: 'Xem yêu cầu bổ sung',
+  RECEIPT_REFUND_REJECTED: 'Xem đề nghị hoàn tiền',
+};
+const isUuid = value => typeof value === 'string' && /^[\da-f]{8}(?:-[\da-f]{4}){3}-[\da-f]{12}$/i.test(value);
+
+function financeNotice(item) {
+  const { template_code: code, template_snapshot: snapshot } = item;
+  if (Object.hasOwn(billingTemplates, code) && isUuid(snapshot?.billing_review_id)) return {
+    id: snapshot.billing_review_id, section: 'reviews', action: billingTemplates[code],
+    title: 'Xem bản tính phí', amount: snapshot.total_vnd, amountLabel: 'Tổng số tiền dự kiến: {0}',
+  };
+  if (Object.hasOwn(debtTemplates, code) && isUuid(snapshot?.debt_reduction_id)) return {
+    id: snapshot.debt_reduction_id, section: 'debt-reduction', action: debtTemplates[code],
+    title: 'Xem đề nghị giảm công nợ', amount: snapshot.amount_vnd, amountLabel: 'Số tiền đề nghị giảm: {0}',
+  };
+  if (Object.hasOwn(refundTemplates, code) && isUuid(snapshot?.receipt_refund_id)) return {
+    id: snapshot.receipt_refund_id, section: 'receipt-refund', action: refundTemplates[code],
+    title: 'Xem đề nghị hoàn tiền', amount: snapshot.amount_vnd, amountLabel: 'Số tiền đề nghị hoàn: {0}',
+  };
+  return null;
+}
 const commandKey = prefix => `${prefix}-${globalThis.crypto?.randomUUID?.() || `${Date.now()}-${Math.random().toString(16).slice(2)}`}`;
 
 const formatTime = value => {
@@ -98,12 +142,16 @@ export function NotificationsDesktopView({
   onRead: fallbackOnRead,
   onReadAll: fallbackOnReadAll,
   onOpen,
+  onOpenFinanceNotice,
+  onShowLive,
 }) {
   const isApiMode = Boolean(client?.listNotifications);
   const canManageOutbox = Boolean(account?.canManageOutbox);
 
   const [activeTab, setActiveTab] = useState('inbox');
   const [unreadOnly, setUnreadOnly] = useState(false);
+  const [workOnly, setWorkOnly] = useState(false);
+  const [technicalNotice, setTechnicalNotice] = useState(null);
   const [deliveryFilter, setDeliveryFilter] = useState('all');
   const [outboxStatusFilter, setOutboxStatusFilter] = useState('all');
 
@@ -199,21 +247,21 @@ export function NotificationsDesktopView({
     return () => pendingLoad.current?.abort();
   }, [loadData]);
 
-  const handleMarkRead = async notification => {
+  const handleMarkRead = async (notification, quiet = false) => {
     const key = `read:${notification.id}`;
     setBusy(previous => ({ ...previous, [key]: true }));
     setActionError(null);
     try {
       if (isApiMode) {
         const updated = await client.markNotificationRead(notification.id);
-        setNotifications(previous => previous.map(item => (item.id === notification.id ? updated : item)));
+        setNotifications(previous => previous.map(item => (item.id === notification.id ? { ...item, read_at: updated.read_at, unread: false } : item)));
         const nextUnread = notifications.filter(item => item.id !== notification.id && !item.read_at).length;
         onUnreadChange?.(nextUnread);
       } else if (fallbackOnRead) {
         fallbackOnRead(notification.id);
         setNotifications(previous => previous.map(item => (item.id === notification.id ? { ...item, unread: false } : item)));
       }
-      onToast?.('Đã đánh dấu thông báo là đã đọc.');
+      if (!quiet) onToast?.('Đã đánh dấu thông báo là đã đọc.');
     } catch (err) {
       if (err?.name !== 'AbortError') {
         setActionError({
@@ -294,6 +342,7 @@ export function NotificationsDesktopView({
     () => notifications.filter(item => (item.read_at === null || item.unread)).length,
     [notifications],
   );
+  const workCount = notifications.filter(item => item.requires_work).length;
 
   const failedOutboxCount = useMemo(
     () => outboxEvents.filter(item => ['RETRY_SCHEDULED', 'DEAD_LETTER'].includes(item.delivery_status)).length,
@@ -304,12 +353,13 @@ export function NotificationsDesktopView({
     return notifications.filter(item => {
       const isUnread = item.read_at === null || item.unread;
       if (unreadOnly && !isUnread) return false;
+      if (workOnly && !item.requires_work) return false;
       if (deliveryFilter === 'queued') return ['PENDING', 'PROCESSING'].includes(item.delivery_status);
       if (deliveryFilter === 'sent') return item.delivery_status === 'PUBLISHED';
       if (deliveryFilter === 'failed') return ['RETRY_SCHEDULED', 'DEAD_LETTER'].includes(item.delivery_status);
       return true;
     });
-  }, [deliveryFilter, notifications, unreadOnly]);
+  }, [deliveryFilter, notifications, unreadOnly, workOnly]);
 
   const visibleOutboxEvents = useMemo(() => {
     return outboxEvents.filter(item => {
@@ -348,6 +398,9 @@ export function NotificationsDesktopView({
           {asOf && <p className="helper-text" role="note">{copyText("Danh sách giới hạn bản ghi tạo trước ")}{new Intl.DateTimeFormat(messageLocale(), { dateStyle: 'short', timeStyle: 'short', timeZone: 'Asia/Ho_Chi_Minh' }).format(new Date(asOf))}{copyText("; trạng thái đọc/giao nhận là trạng thái hiện tại.")}</p>}
         </div>
         <div className="page-actions">
+          {asOf && onShowLive && <button type="button" className="button-secondary" onClick={onShowLive}>
+            {copyText('Mở hộp thư hiện tại')}
+          </button>}
           <button
             type="button"
             className="button-secondary"
@@ -450,18 +503,22 @@ export function NotificationsDesktopView({
             <div className="filter-group">
               <button
                 type="button"
-                aria-pressed={!unreadOnly}
-                className={!unreadOnly ? 'is-selected' : ''}
-                onClick={() => setUnreadOnly(false)}
+                aria-pressed={!unreadOnly && !workOnly}
+                className={!unreadOnly && !workOnly ? 'is-selected' : ''}
+                onClick={() => { setUnreadOnly(false); setWorkOnly(false); }}
               >{copyText("Tất cả ")}<span>{notifications.length}</span>
               </button>
               <button
                 type="button"
                 aria-pressed={unreadOnly}
                 className={unreadOnly ? 'is-selected' : ''}
-                onClick={() => setUnreadOnly(true)}
+                onClick={() => { setUnreadOnly(true); setWorkOnly(false); }}
               >{copyText("Chưa đọc ")}<span>{unreadCount}</span>
               </button>
+              {(workCount > 0 || workOnly) && <button type="button" aria-pressed={workOnly}
+                className={workOnly ? 'is-selected' : ''} onClick={() => { setUnreadOnly(false); setWorkOnly(true); }}>
+                {copyText('Cần xử lý ')}<span>{workCount}</span>
+              </button>}
             </div>
             <div className="filter-group delivery-status-filter">
               <span className="filter-label">{copyText("Kênh gửi:")}</span>
@@ -493,6 +550,9 @@ export function NotificationsDesktopView({
               const isUnread = item.read_at === null || item.unread;
               const { title, body: detail } = notificationCopy(item, copyText("Chi tiết thông báo từ hệ thống."));
               const taskId = item.template_snapshot?.task_id || item.taskId;
+              const technicalLabel = Object.hasOwn(technicalTemplates, item.template_code)
+                && item.template_snapshot?.work_order_id ? technicalTemplates[item.template_code] : null;
+              const finance = onOpenFinanceNotice && financeNotice(item);
               const isBusy = busy[`read:${item.id}`];
 
               return (
@@ -507,11 +567,13 @@ export function NotificationsDesktopView({
                     <div className="notification-title">
                       <div className="notification-header-line">
                         <h2>{title}</h2>
-                        {item.delivery_status && <DeliveryBadge status={item.delivery_status} />}
+                        {item.requires_work && <span className="status-badge status-amber">{copyText('Cần xử lý')}</span>}
+                        {!technicalLabel && !finance && item.delivery_status && <DeliveryBadge status={item.delivery_status} />}
                       </div>
                       <span className="notification-time">{formatTime(item.created_at || item.time)}</span>
                     </div>
                     <p>{detail}</p>
+                    {finance && Number.isSafeInteger(finance.amount) && <p>{phrase(finance.amountLabel, money(finance.amount))}</p>}
                     {item.template_snapshot?.requires_ack && <NotificationAcknowledgement key={item.id} client={client} row={item} onDone={() => loadData()} />}
                     {item.last_error && (
                       <div className="notification-error-box">
@@ -520,7 +582,18 @@ export function NotificationsDesktopView({
                       </div>
                     )}
                     <div className="notification-controls">
-                      {taskId && onOpen && (
+                      {technicalLabel && <button type="button" className={item.requires_work ? 'button-primary' : 'button-text'}
+                        onClick={() => setTechnicalNotice(item)}>
+                        <ExternalLink size={14} aria-hidden="true" />{copyText(item.requires_work ? technicalLabel : 'Xem phiếu kỹ thuật')}
+                      </button>}
+                      {finance && <button type="button" className={item.requires_work ? 'button-primary' : 'button-text'} disabled={isBusy}
+                        onClick={() => {
+                          if (isUnread) void handleMarkRead(item, true);
+                          onOpenFinanceNotice(finance.section, finance.id);
+                        }}>
+                        <ExternalLink size={14} aria-hidden="true" />{copyText(item.requires_work ? finance.action : finance.title)}
+                      </button>}
+                      {!technicalLabel && !finance && taskId && onOpen && (
                         <button
                           type="button"
                           className="button-text"
@@ -549,7 +622,9 @@ export function NotificationsDesktopView({
 
             {visibleNotifications.length === 0 && (
               <div className="empty-state">
-                {unreadOnly ? (
+                {workOnly ? (
+                  <><CheckCheck size={36} aria-hidden="true" /><h2>{copyText('Không có việc cần xử lý trong thông báo')}</h2></>
+                ) : unreadOnly ? (
                   <>
                     <CheckCheck size={36} aria-hidden="true" />
                     <h2>{copyText("Bạn đã đọc hết thông báo")}</h2>
@@ -706,6 +781,14 @@ export function NotificationsDesktopView({
           )}
         </section>
       )}
+      {technicalNotice && <WorkOrderDetailDialog key={technicalNotice.id}
+        id={technicalNotice.template_snapshot.work_order_id}
+        assignmentId={technicalNotice.requires_work ? technicalNotice.template_snapshot.assignment_id : undefined}
+        account={account} client={client}
+        onOpened={() => {
+          if (!technicalNotice.read_at && !busy[`read:${technicalNotice.id}`]) handleMarkRead(technicalNotice, true);
+        }}
+        onChange={() => loadData()} onClose={() => { setTechnicalNotice(null); loadData(); }} />}
     </div>
   );
 }

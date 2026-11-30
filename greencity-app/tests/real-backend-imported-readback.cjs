@@ -563,6 +563,8 @@ async function gf07(browser) {
   counts.GF07 = Object.fromEntries(routes.map(([kind]) => [kind, live[kind].length]));
   const { context, page } = await openRole(browser, 'accountant_west', 'Tài chính và công nợ', 'Tài chính và công nợ');
   try {
+    await page.getByRole('navigation', { name: 'Phân hệ tài chính và công nợ' })
+      .getByRole('button', { name: 'Hóa đơn và công nợ', exact: true }).click();
     await page.getByText(live.invoices[0].invoice_number, { exact: true }).first().waitFor();
     check('GF07 browser renders a PostgreSQL invoice snapshot', true);
     await page.getByText(payment.receipt_number, { exact: true }).first().waitFor();
