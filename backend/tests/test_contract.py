@@ -315,6 +315,8 @@ def test_production_app_has_no_test_probes():
         "/api/v1/auth/change-password",
         "/api/v1/assistant/chat",
         "/api/v1/assistant/service-requests/{request_id}/triage-suggestion",
+        "/api/v1/ai/finance/unmatched-payments/options",
+        "/api/v1/ai/finance/unmatched-payments/{unmatched_payment_id}/suggest-matches",
         "/api/v1/billing/accounts",
         "/api/v1/billing/accounts/{billing_account_id}",
         "/api/v1/billing/fee-policies",

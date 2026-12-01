@@ -209,6 +209,7 @@ test('draft billing run tells financial controls to reload after the command suc
     listBillingRuns: [], listBillingInvoices: [], listBillingPayments: [], listUnmatchedPayments: [], listOverpaymentCredits: [],
   };
   const calls = []; const client = Object.fromEntries(Object.entries(lists).map(([name, items]) => [name, async () => ({ items })]));
+  client.getPaymentMatchOptions = async () => ({ enabled: false });
   client.startBillingRun = async (body, options) => { calls.push({ body, options }); return { run_key: body.run_key, status: 'REVIEW' }; };
   const host = hookHost(); t.after(() => host.unmount()); const { BillingDesktopView } = components(host);
   const render = () => host.render(() => BillingDesktopView({ account, client }));

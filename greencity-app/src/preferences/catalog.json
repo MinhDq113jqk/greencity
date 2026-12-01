@@ -4698,5 +4698,20 @@
   "Dùng mức ưu tiên đề xuất": "Use suggested priority",
   "Gợi ý phân loại chưa được bật.": "Triage suggestions are disabled.",
   "Phản hồi gợi ý phân loại không đúng định dạng.": "The triage suggestion was returned in an invalid format.",
-  "Tạm thời chưa lấy được gợi ý. Bạn vẫn có thể phân loại yêu cầu thủ công.": "A suggestion is temporarily unavailable. You can still triage the request manually."
+  "Tạm thời chưa lấy được gợi ý. Bạn vẫn có thể phân loại yêu cầu thủ công.": "A suggestion is temporarily unavailable. You can still triage the request manually.",
+  "Gợi ý tài khoản phí": "Suggest billing accounts",
+  "Đang đối chiếu…": "Checking…",
+  "Chưa đủ căn cứ để gợi ý tài khoản phí.": "There is not enough evidence to suggest a billing account.",
+  "Các mã tham chiếu mâu thuẫn. Vui lòng kiểm tra chứng từ.": "The reference codes conflict. Please check the supporting document.",
+  "Khoản thu hoặc kỳ kế toán đã thay đổi. Hãy tải lại danh sách.": "The receipt or accounting period changed. Refresh the list.",
+  "Chưa lấy được gợi ý. Bạn vẫn có thể đối chiếu thủ công.": "Suggestions are unavailable. You can still match the receipt manually.",
+  "Tài khoản phí được gợi ý": "Suggested billing accounts",
+  "Khớp mã tài khoản phí": "Billing account code matches",
+  "Khớp mã hóa đơn": "Invoice code matches",
+  "Khớp mã căn hộ": "Unit code matches",
+  "Khớp kỳ thu": "Billing period matches",
+  "Khớp số dư phải thu": "Outstanding balance matches",
+  "Hóa đơn {0} còn phải thu {1}": "Invoice {0} has an outstanding balance of {1}",
+  "Chọn tài khoản phí {0}": "Select billing account {0}",
+  "Đã hoàn tiền": "Refunded"
 }

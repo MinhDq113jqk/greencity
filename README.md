@@ -80,6 +80,14 @@ mục **Tiếp nhận và phân loại**. Backend che số điện thoại và �
 nhận diện được trước khi gửi tiêu đề và mô tả đến mô hình nội bộ. Khi mô hình
 không phản hồi, nhân viên vẫn có thể phân loại và lưu yêu cầu thủ công.
 
+Để thử **Gợi ý tài khoản phí**, đặt `AI_PAYMENT_MATCH_ENABLED=true` trong
+`backend\.env`, rồi khởi động lại máy chủ ứng dụng. Mở **Khoản thu chờ xác định
+tài khoản phí** trong phân hệ tài chính. Với khoản thu giả lập, đưa mã tài khoản
+phí, mã căn hộ hoặc mã hóa đơn vào mã tham chiếu và bấm **Gợi ý tài khoản phí**.
+Chọn gợi ý để điền ô chọn, sau đó xác nhận bằng nút **Gắn tài khoản phí**. Chức
+năng gợi ý đối chiếu bằng quy tắc trên máy chủ và dùng cùng quy trình phân bổ
+hiện có sau khi nhân viên gắn khoản thu.
+
 Để bật **Hỏi nội quy**, đặt `ASSISTANT_KNOWLEDGE_ENABLED=true` trong
 `backend\.env` và khởi động lại backend. Trong **Cẩm nang & lịch**, tạo
 nội dung loại **Cẩm nang** và chọn **Dùng làm nguồn cho GreenAssistant**.

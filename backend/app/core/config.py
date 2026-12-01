@@ -31,6 +31,7 @@ class Settings(BaseSettings):
     # Provider use is held off until quota, budget, and retention policy is approved.
     assistant_enabled: bool = False
     assistant_triage_enabled: bool = False
+    ai_payment_match_enabled: bool = False
     assistant_knowledge_enabled: bool = False
     # Read only by the demo-data seed command. It stays optional so ordinary
     # application startup, migrations and runtime checks never need demo secrets.

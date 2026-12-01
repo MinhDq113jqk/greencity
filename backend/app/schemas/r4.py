@@ -135,6 +135,36 @@ class UnmatchedPaymentMatch(InputModel):
     billing_account_id: UUID
 
 
+class PaymentMatchOptions(BaseModel):
+    enabled: bool
+
+
+class PaymentMatchRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    expected_version: StrictInt = Field(ge=1)
+
+
+PaymentMatchReason = Literal["ACCOUNT_NUMBER", "INVOICE_NUMBER", "UNIT_NUMBER", "PERIOD", "EXACT_AMOUNT"]
+
+
+class PaymentMatchInvoice(BaseModel):
+    invoice_number: str
+    outstanding_vnd: StrictInt = Field(gt=0)
+
+
+class PaymentMatchCandidate(BaseModel):
+    billing_account_id: UUID
+    account_number: str
+    unit_number: str
+    reasons: list[PaymentMatchReason] = Field(min_length=1)
+    invoice: PaymentMatchInvoice | None = None
+
+
+class PaymentMatchSuggestions(BaseModel):
+    status: Literal["SUGGESTED", "INSUFFICIENT_EVIDENCE", "CONFLICTING_EVIDENCE"]
+    candidates: list[PaymentMatchCandidate] = Field(default_factory=list, max_length=3)
+
+
 class FeePolicyCreate(InputModel):
     building_id: UUID
     area_field: Literal['area_m2','net_area_m2','gross_area_m2'] = 'area_m2'

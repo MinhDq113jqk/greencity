@@ -1196,6 +1196,10 @@ meter::-webkit-meter-optimum-value { background: linear-gradient(90deg, #0d9488,
 }
 .billing-match-actions { display: flex; align-items: end; gap: 8px; min-width: 280px; }
 .billing-match-actions select { flex: 1; min-width: 0; }
+.billing-match-suggestions { display: grid; justify-items: start; gap: 8px; margin-top: 8px; }
+.billing-match-suggestions p, .billing-match-suggestions ul { margin: 0; }
+.billing-match-suggestions ul { display: grid; gap: 8px; padding: 0; list-style: none; }
+.billing-match-suggestions li { display: grid; justify-items: start; gap: 4px; overflow-wrap: anywhere; }
 .billing-table-panel { overflow: hidden; }
 .billing-table-panel header {
   display: flex;

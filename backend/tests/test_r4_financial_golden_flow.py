@@ -11,6 +11,7 @@ from app.models.billing import AccountingPeriod, ArLedgerEntry, BillingAccount, 
 from app.models.unit import Unit
 from app.models.person import Person, UnitPersonRelationship
 from test_r2_integration import r2_case, with_key
+from test_r4_billing_issue_integration import publish_policy_version
 
 
 pytestmark = [pytest.mark.integration, pytest.mark.skipif(
@@ -63,7 +64,9 @@ def _policy(case, code: str, effective_from: str, *, rounding_unit_vnd: int = 1)
         "rounding_unit_vnd": rounding_unit_vnd,
     })
     assert response.status_code == 201, response.text
-    return response.json()
+    policy = response.json()
+    publish_policy_version(case, policy["versions"][0]["id"])
+    return policy
 
 
 def _period(case, period_key: str, start: str, end: str, cutoff: str) -> dict:

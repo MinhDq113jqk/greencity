@@ -58,7 +58,7 @@ def payment_case(r2_case):
     return case | {"billing_account": account}
 
 
-def _invoice_set(case, amounts: tuple[int, ...] = (50_000, 50_000)):
+def _invoice_set(case, amounts: tuple[int, ...] = (50_000, 50_000), *, invoice_numbers: tuple[str, ...] = ()):
     """Create open invoice snapshots with deterministic due-date order."""
     with case["database"].get_session() as session:
         building = case["buildings"][0]
@@ -127,7 +127,7 @@ def _invoice_set(case, amounts: tuple[int, ...] = (50_000, 50_000)):
                 billing_account_id=account.id,
                 billing_run_id=run.id,
                 accounting_period_id=period.id,
-                invoice_number=f"PAY-INV-{index}-{uuid4().hex[:8]}",
+                invoice_number=invoice_numbers[index - 1] if invoice_numbers else f"PAY-INV-{index}-{uuid4().hex[:8]}",
                 issued_on=period.period_end,
                 due_on=period.period_end,
                 status="ISSUED",

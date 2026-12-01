@@ -4,6 +4,7 @@ import { FinancialControlPanel } from './FinancialControlPanel';
 import { FeePublicationPanel } from './OperationalWorkspacePanel';
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { FeeSettingsOverview } from './FeeSettingsOverview';
+import { PaymentMatchSuggestions } from './PaymentMatchSuggestions';
 import { AlertCircle, Banknote, CircleDollarSign, FileText, Link2, LoaderCircle, Play, PlusCircle, ReceiptText, RefreshCw, RotateCcw, Settings2 } from 'lucide-react';
 
 const commandKey = prefix => `${prefix}-${globalThis.crypto?.randomUUID?.() || `${Date.now()}-${Math.random().toString(16).slice(2)}`}`;
@@ -53,6 +54,7 @@ export function BillingDesktopView({ account, client, onToast, showSettings = fa
   const [manualOpen, setManualOpen] = useState(false);
   const [paymentForm, setPaymentForm] = useState({ billing_account_id: '', building_id: '', accounting_period_id: '', payment_source: 'BANK_TRANSFER', source_reference: '', receipt_number: '', amount_vnd: '', received_at: '' });
   const [matchAccountById, setMatchAccountById] = useState({});
+  const [paymentMatchOptions, setPaymentMatchOptions] = useState(null);
   const intentsRef = useRef(new Map());
   const loadRequest = useRef(null);
   const allocationRequest = useRef(null);
@@ -96,6 +98,16 @@ export function BillingDesktopView({ account, client, onToast, showSettings = fa
     setBusy(previous => previous.invoiceLookup ? { ...previous, invoiceLookup: false } : previous);
     load();
     return () => { loadRequest.current?.abort(); allocationRequest.current?.abort(); };
+  }, [client, showSettings]);
+  useEffect(() => {
+    if (showSettings) return undefined;
+    const controller = new AbortController();
+    client.getPaymentMatchOptions({ signal: controller.signal }).then(options => {
+      if (!controller.signal.aborted) setPaymentMatchOptions({ client, enabled: options.enabled });
+    }).catch(() => {
+      if (!controller.signal.aborted) setPaymentMatchOptions(null);
+    });
+    return () => controller.abort();
   }, [client, showSettings]);
   useEffect(() => {
     if (initialFocusDone.current || state.loading) return;
@@ -229,8 +241,14 @@ export function BillingDesktopView({ account, client, onToast, showSettings = fa
     setFromCounter(true);
     onCounterHandoff?.();
   }, [counterHandoff, showSettings]);
-  const match = item => {
-    const billingAccountId = matchAccountById[item.id];
+  const selectMatchAccount = (item, accountId) => setMatchAccountById(previous => ({
+    ...previous, [item.id]: { accountId, version: item.version, client },
+  }));
+  const selectedMatchAccount = (item, available) => {
+    const choice = matchAccountById[item.id];
+    return choice?.client === client && choice.version === item.version && available.has(choice.accountId) ? choice.accountId : '';
+  };
+  const match = (item, billingAccountId) => {
     if (!billingAccountId) return setFormError(copyText('Chọn tài khoản phí để gắn với khoản thu.'));
     const name = `match:${item.id}`;
     const intent = intentFor(name, { unmatched_payment_id: item.id, billing_account_id: billingAccountId });
@@ -389,7 +407,41 @@ export function BillingDesktopView({ account, client, onToast, showSettings = fa
             <CircleDollarSign size={15} aria-hidden="true" />{copyText('Phân bổ')}</button>}</td>
         </tr>)}</tbody></table></div>
       </section>
-      <section ref={unmatchedRef} tabIndex={-1} className="surface billing-table-panel" aria-label={copyText("Khoản thu chờ xác định tài khoản phí")}><header><div><h2><Link2 size={18} aria-hidden="true" />{copyText("Khoản thu chờ xác định tài khoản phí")}</h2><p>{copyText("Chọn tài khoản phí cùng tòa nhà để gắn với khoản thu trước khi phân bổ công nợ.")}</p></div><span className="subtle-badge">{phrase("{0} chờ xử lý", state.unmatched.filter(item => item.status === 'OPEN').length)}</span></header><div className="billing-table-wrap"><table><thead><tr><th>{copyText("Biên lai")}</th><th>{copyText("Lý do")}</th><th>{copyText("Số tiền")}</th><th>{copyText("Tài khoản phí")}</th></tr></thead><tbody>{state.unmatched.map(item => <tr key={item.id} id={`match-row-${item.id}`} tabIndex={-1}><td><strong>{item.receipt_number}</strong><div className="billing-line">{item.source_reference}</div></td><td>{copyText(item.reason)}</td><td className="billing-amount">{formatVnd(item.amount_vnd)}</td><td>{item.status === 'OPEN' ? <div className="billing-match-actions"><label className="sr-only" htmlFor={`match-${item.id}`}>{phrase("Tài khoản phí cho biên lai {0}", item.receipt_number)}</label><select id={`match-${item.id}`} value={matchAccountById[item.id] || ''} onChange={event => setMatchAccountById(previous => ({ ...previous, [item.id]: event.target.value }))}><option value="">{copyText("Chọn tài khoản phí cùng tòa nhà")}</option>{state.accounts.filter(entry => entry.building_id === item.building_id).map(entry => <option key={entry.id} value={entry.id}>{entry.account_number}</option>)}</select><button type="button" className="button-secondary" disabled={busy[`match:${item.id}`]} onClick={() => match(item)}><Link2 size={15} aria-hidden="true" />{copyText(busy[`match:${item.id}`] ? "Đang gắn tài khoản phí…" : "Gắn tài khoản phí")}</button></div> : <span className="status-badge status-emerald">{copyText("Đã gắn tài khoản phí")}</span>}</td></tr>)}</tbody></table></div></section>
+      <section ref={unmatchedRef} tabIndex={-1} className="surface billing-table-panel" aria-label={copyText('Khoản thu chờ xác định tài khoản phí')}>
+        <header><div><h2><Link2 size={18} aria-hidden="true" />{copyText('Khoản thu chờ xác định tài khoản phí')}</h2>
+          <p>{copyText('Chọn tài khoản phí cùng tòa nhà để gắn với khoản thu trước khi phân bổ công nợ.')}</p></div>
+          <span className="subtle-badge">{phrase('{0} chờ xử lý', state.unmatched.filter(item => item.status === 'OPEN').length)}</span>
+        </header>
+        <div className="billing-table-wrap"><table><thead><tr><th>{copyText('Biên lai')}</th><th>{copyText('Lý do')}</th>
+          <th>{copyText('Số tiền')}</th><th>{copyText('Tài khoản phí')}</th></tr></thead><tbody>
+          {state.unmatched.map(item => {
+            const accounts = state.accounts.filter(entry => entry.building_id === item.building_id && entry.status === 'ACTIVE');
+            const available = new Set(accounts.map(entry => entry.id));
+            const selectedAccount = selectedMatchAccount(item, available);
+            const matching = busy[`match:${item.id}`];
+            return <tr key={item.id} id={`match-row-${item.id}`} tabIndex={-1}>
+              <td><strong>{item.receipt_number}</strong><div className="billing-line">{item.source_reference}</div></td>
+              <td>{copyText(item.reason)}</td><td className="billing-amount">{formatVnd(item.amount_vnd)}</td>
+              <td>{item.status === 'OPEN' ? <>
+                <div className="billing-match-actions">
+                  <label className="sr-only" htmlFor={`match-${item.id}`}>{phrase('Tài khoản phí cho biên lai {0}', item.receipt_number)}</label>
+                  <select id={`match-${item.id}`} value={selectedAccount} disabled={matching}
+                    onChange={event => selectMatchAccount(item, event.target.value)}>
+                    <option value="">{copyText('Chọn tài khoản phí cùng tòa nhà')}</option>
+                    {accounts.map(entry => <option key={entry.id} value={entry.id}>{entry.account_number}</option>)}
+                  </select>
+                  <button type="button" className="button-secondary" disabled={matching} onClick={() => match(item, selectedAccount)}>
+                    <Link2 size={15} aria-hidden="true" />{copyText(matching ? 'Đang gắn tài khoản phí…' : 'Gắn tài khoản phí')}
+                  </button>
+                </div>
+                {paymentMatchOptions?.client === client && paymentMatchOptions.enabled && <PaymentMatchSuggestions
+                  key={`${item.version}:${financeRevision}`} item={item} client={client} accountIds={available} disabled={matching}
+                  onSelect={id => selectMatchAccount(item, id)} />}
+              </> : <span className="status-badge status-emerald">{copyText(item.status === 'REFUNDED' ? 'Đã hoàn tiền' : 'Đã gắn tài khoản phí')}</span>}</td>
+            </tr>;
+          })}
+        </tbody></table></div>
+      </section>
       <section className="surface billing-table-panel" aria-label="Overpayment Credit"><header><div><h2><CircleDollarSign size={18} aria-hidden="true" />{copyText("Overpayment Credit")}</h2><p>{copyText("Phần dư tách riêng; không dùng Deposit hoặc Restricted Fund.")}</p></div><span className="subtle-badge">{state.credits.length}{copyText(" credit")}</span></header><div className="billing-table-wrap"><table><thead><tr><th>{copyText("Payment")}</th><th>{copyText("Trạng thái")}</th><th>{copyText("Ban đầu")}</th><th>{copyText("Còn lại")}</th></tr></thead><tbody>{state.credits.map(credit => <tr key={credit.id}><td>{credit.payment_id}</td><td><PaymentStatus status={credit.status} /></td><td className="billing-amount">{formatVnd(credit.original_vnd)}</td><td className="billing-amount">{formatVnd(credit.remaining_vnd)}</td></tr>)}</tbody></table></div></section>
       <section className="surface billing-table-panel" aria-label={copyText("Billing Run gần đây")}><header><div><h2>{copyText("Billing Run")}</h2><p>{copyText("Retry dùng chính Run bị lỗi, không tạo batch mới.")}</p></div></header><div className="billing-table-wrap"><table><thead><tr><th>{copyText("Run key")}</th><th>{copyText("Trạng thái")}</th><th>{copyText("Retry")}</th><th>{copyText("Lỗi gần nhất")}</th><th><span className="sr-only">{copyText("Thao tác")}</span></th></tr></thead><tbody>{state.runs.map(run => <tr key={run.id}><td><strong>{run.run_key}</strong></td><td><RunStatus status={run.status} /></td><td>{run.retry_count}</td><td>{run.failure_detail || '—'}</td><td>{run.status === 'FAILED' && <button type="button" className="button-secondary" disabled={busy[`retry:${run.id}`]} onClick={() => retryRun(run)}><RotateCcw size={15} aria-hidden="true" />{copyText("Retry")}</button>}</td></tr>)}</tbody></table></div></section>
     </>}

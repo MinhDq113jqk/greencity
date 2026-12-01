@@ -1988,6 +1988,32 @@ export function createApiClient({
       return assertUnmatchedPayments(result.payload, result.correlationId);
     },
 
+    async getPaymentMatchOptions({ signal } = {}) {
+      const { payload, correlationId } = await request('/ai/finance/unmatched-payments/options', { signal });
+      if (typeof payload?.enabled !== 'boolean') {
+        throw new ApiError('Không đọc được cấu hình gợi ý tài khoản phí.', { code: 'ERR-INVALID-RESPONSE', correlationId });
+      }
+      return payload;
+    },
+
+    async suggestPaymentMatches(id, version, { signal } = {}) {
+      const { payload, correlationId } = await request(`/ai/finance/unmatched-payments/${encodeURIComponent(id)}/suggest-matches`, {
+        method: 'POST', signal, body: { expected_version: version },
+      });
+      const statuses = ['SUGGESTED', 'INSUFFICIENT_EVIDENCE', 'CONFLICTING_EVIDENCE'];
+      const reasons = ['ACCOUNT_NUMBER', 'INVOICE_NUMBER', 'UNIT_NUMBER', 'PERIOD', 'EXACT_AMOUNT'];
+      if (!statuses.includes(payload?.status) || !Array.isArray(payload.candidates) || payload.candidates.length > 3
+        || (payload.status === 'SUGGESTED') !== Boolean(payload.candidates.length)
+        || !payload.candidates.every(item => item && typeof item.billing_account_id === 'string'
+          && typeof item.account_number === 'string' && typeof item.unit_number === 'string'
+          && Array.isArray(item.reasons) && item.reasons.length && item.reasons.every(reason => reasons.includes(reason))
+          && (item.invoice === null || (typeof item.invoice?.invoice_number === 'string'
+            && Number.isSafeInteger(item.invoice.outstanding_vnd) && item.invoice.outstanding_vnd > 0)))) {
+        throw new ApiError('Không đọc được kết quả gợi ý tài khoản phí.', { code: 'ERR-INVALID-RESPONSE', correlationId });
+      }
+      return payload;
+    },
+
     async matchUnmatchedPayment(unmatchedPaymentId, billingAccountId, { idempotencyKey, signal } = {}) {
       if (typeof idempotencyKey !== 'string' || !idempotencyKey.trim()) throw new TypeError('idempotencyKey is required when matching a payment');
       const result = await request(`/billing/unmatched-payments/${encodeURIComponent(unmatchedPaymentId)}/match`, {
