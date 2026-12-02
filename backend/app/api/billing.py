@@ -721,6 +721,9 @@ def transition_accounting_period(
                 raise AppError('ERR-PERIOD-PENDING','Còn bản tính/hồ sơ tài chính chờ xử lý trước khi chốt kỳ.',409)
         period.status = body.status
         period.version += 1
+        if period.status == "CLOSED":
+            from app.services.utility_bill_alerts import evaluate_closed_period
+            evaluate_closed_period(session, current_user, request, period)
         audit(session, current_user, request, event_type="PeriodStateChanged", action="transition",
               resource_type="AccountingPeriod", resource_id=period.id, building_id=period.building_id,
               before={"status": before}, after={"status": period.status})

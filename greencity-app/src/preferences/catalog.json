@@ -4713,5 +4713,20 @@
   "Khớp số dư phải thu": "Outstanding balance matches",
   "Hóa đơn {0} còn phải thu {1}": "Invoice {0} has an outstanding balance of {1}",
   "Chọn tài khoản phí {0}": "Select billing account {0}",
-  "Đã hoàn tiền": "Refunded"
+  "Đã hoàn tiền": "Refunded",
+  "Đánh giá mức tiêu thụ": "Assess consumption",
+  "Công tơ {0}": "Meter {0}",
+  "Vị trí lắp": "Installation location",
+  "Chưa ghi nhận vị trí lắp.": "Installation location has not been recorded.",
+  "Phân trang chỉ số": "Reading pages",
+  "Kiểm tra lại chỉ số và chứng từ.": "Check the reading and supporting evidence.",
+  "Mức điển hình bằng không. Ngưỡng tăng tối thiểu là {0} {1} quy đổi theo 30 ngày.": "Typical use is zero. The minimum increase is {0} {1} per 30 days.",
+  "Chưa có chỉ số trước đã xác minh.": "There is no previous verified reading.",
+  "Khoảng đo đi qua mốc đổi vị trí hoặc chưa có lịch gắn đồng hồ đầy đủ.": "The interval crosses a meter assignment change or has no complete assignment history.",
+  "Chưa đủ sáu kỳ đo tương đương đã xác minh.": "There are fewer than six comparable verified periods.",
+  "Mức tiêu thụ điển hình bằng không, chưa tính được tỷ lệ tăng.": "The typical consumption is zero, so an increase percentage is unavailable.",
+  "Phát hiện mức tiêu thụ tăng bất thường.": "An unusual rise in consumption was detected.",
+  "Không phát hiện mức tăng bất thường.": "No unusual rise in consumption was detected.",
+  "Kỳ này {0} {1} trong {2} ngày. Mức điển hình {3} {1} từ {4} kỳ so sánh.": "This period: {0} {1} over {2} days. Typical use: {3} {1} based on {4} comparable periods.",
+  "Cao hơn mức điển hình {0}%. Kiểm tra lại chỉ số và chứng từ.": "{0}% above typical use. Check the reading and supporting evidence."
 }

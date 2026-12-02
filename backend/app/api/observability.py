@@ -29,6 +29,7 @@ from app.services.r2 import audit
 from app.services.work_order_inbox import active_technical_notifications
 from app.services.billing_review_inbox import active_billing_review_notifications
 from app.services.finance_command_inbox import active_finance_command_notifications
+from app.services.utility_bill_alerts import UTILITY_ALERT_NOTICE, visible_utility_notices
 from app.services.staff_overview import (
     OverviewPeriod, OverviewRole, StaffOverview, StaffQueue, build_staff_overview, build_staff_queue,
 )
@@ -290,14 +291,18 @@ def list_notifications(
         records = session.scalars(statement.order_by(
             NotificationReadModel.created_at.desc(), NotificationReadModel.id.desc(),
         )).all()
+        utility = visible_utility_notices(session, current_user, records)
         active = set()
         if include_read:
             active = (active_technical_notifications(session, current_user, records)
                       | active_billing_review_notifications(session, current_user, records)
                       | active_finance_command_notifications(session, current_user, records))
         return NotificationListResponse(items=[
-            NotificationView.model_validate(record).model_copy(update={"requires_work": record.id in active})
-            for record in records
+            NotificationView.model_validate(record).model_copy(update={
+                "requires_work": record.id in active,
+                "template_snapshot": {**record.template_snapshot, **utility.get(record.id, {})},
+            })
+            for record in records if record.template_code != UTILITY_ALERT_NOTICE or record.id in utility
         ], as_of=as_of)
 
 
@@ -316,6 +321,9 @@ def mark_notification_read(
         ).with_for_update())
         if record is None:
             raise scope_not_found()
+        utility = visible_utility_notices(session, current_user, [record])
+        if record.template_code == UTILITY_ALERT_NOTICE and record.id not in utility:
+            raise scope_not_found()
         if record.read_at is None:
             record.read_at = datetime.now(UTC)
             audit(
@@ -330,7 +338,9 @@ def mark_notification_read(
                 after={"domain_event_id": str(record.domain_event_id)},
             )
             session.commit()
-        return NotificationView.model_validate(record)
+        return NotificationView.model_validate(record).model_copy(update={
+            "template_snapshot": {**record.template_snapshot, **utility.get(record.id, {})},
+        })
 
 
 @router.get("/outbox/events", response_model=OutboxEventListResponse)

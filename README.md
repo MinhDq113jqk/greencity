@@ -88,6 +88,40 @@ Chọn gợi ý để điền ô chọn, sau đó xác nhận bằng nút **Gắ
 năng gợi ý đối chiếu bằng quy tắc trên máy chủ và dùng cùng quy trình phân bổ
 hiện có sau khi nhân viên gắn khoản thu.
 
+Để thử **Đánh giá mức tiêu thụ**, đặt `AI_ANOMALY_ENABLED=true` trong
+`backend\.env` và khởi động lại máy chủ ứng dụng. Vào **Dịch vụ cư dân →
+Vận hành và nguồn lực → Chỉ số** rồi lọc theo tòa nhà hoặc căn hộ. Dùng mã công
+tơ và vị trí lắp trên thẻ chỉ số để chọn đúng bản ghi, sau đó mở **Đánh giá mức
+tiêu thụ**. Danh sách có 25 chỉ số mỗi trang. Để thử cảnh báo bằng dữ liệu giả
+lập, chuẩn bị bảy chỉ số trước đó đã xác minh với sáu khoảng đo tương đương
+của cùng công tơ, sau đó nhập chỉ số của kỳ mới. Phép tính thống kê chạy trực
+tiếp trên máy chủ ứng dụng và chỉ đọc dữ liệu. Nhân viên kiểm tra chỉ số và
+chứng từ qua thao tác xác minh hiện có.
+
+Ngưỡng tăng tuyệt đối mặc định để thử nghiệm là 1 mét khối nước hoặc 10
+kilôoát giờ điện cho kỳ 30 ngày. Hệ thống điều chỉnh ngưỡng theo số ngày của
+kỳ đang xét. Có thể thay đổi bằng `AI_ANOMALY_MIN_WATER_M3_PER_30_DAYS` và
+`AI_ANOMALY_MIN_ELECTRICITY_KWH_PER_30_DAYS` trong cấu hình máy chủ ứng dụng.
+Với mức tiêu thụ điển hình bằng không, hệ thống xét ngưỡng tuyệt đối và hiển
+thị lý do cảnh báo. Khi mức điển hình lớn hơn không, mức tăng còn phải đạt ít
+nhất 25 phần trăm và vượt ngưỡng biến động của các kỳ trước.
+
+Để dùng **Cảnh báo tiền điện, nước**, áp dụng bản nâng cấp cơ sở dữ liệu
+`0034_utility_alerts` bằng lệnh `.\.venv\Scripts\python.exe -m scripts.migrate upgrade head`
+trong thư mục máy chủ ứng dụng. Vào **Tài chính và công nợ → Cảnh báo tiền điện,
+nước**, chọn tòa nhà rồi bật cảnh báo, đặt hai ngưỡng cho từng khoản và chọn
+vai trò nhận thông báo. Giám đốc và quản trị viên có quyền tại tòa có thể lưu
+thiết lập. Kế toán có quyền tại tòa có thể xem thiết lập và đối chiếu hóa đơn.
+
+Khi chốt kỳ, hệ thống so sánh riêng tiền điện và tiền nước đã phát hành của
+từng căn hộ với trung vị của ít nhất ba kỳ tương đương đã chốt hoặc đã khóa.
+Phép so sánh dùng số ngày đo thực tế trên hóa đơn. Khi chốt lại kỳ hoặc hủy
+hóa đơn qua quy trình tài chính, hệ thống cập nhật cảnh báo hiện có và ẩn
+cảnh báo hết căn cứ. Người nhận có thể mở thông báo trong ứng dụng rồi đi
+đến các hóa đơn làm căn cứ. Thiết
+lập khởi đầu tắt. Ngưỡng thử nghiệm mặc định là tăng ít nhất 25 phần trăm và
+100.000 đồng cho điện, hoặc 25 phần trăm và 50.000 đồng cho nước.
+
 Để bật **Hỏi nội quy**, đặt `ASSISTANT_KNOWLEDGE_ENABLED=true` trong
 `backend\.env` và khởi động lại backend. Trong **Cẩm nang & lịch**, tạo
 nội dung loại **Cẩm nang** và chọn **Dùng làm nguồn cho GreenAssistant**.

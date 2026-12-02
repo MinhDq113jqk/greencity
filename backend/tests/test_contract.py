@@ -176,6 +176,7 @@ PORTAL_METHODS = {
     '/api/v1/portal/operations/options': {'get'},
     '/api/v1/portal/operations/readings': {'get', 'post'},
     '/api/v1/portal/operations/readings/{identifier}/actions': {'post'},
+    '/api/v1/portal/operations/readings/{identifier}/consumption-assessment': {'get'},
     '/api/v1/portal/operations/records': {'get', 'post'},
     '/api/v1/portal/operations/records/{identifier}/actions': {'post'},
     '/api/v1/portal/operations/resident-records': {'get'},
@@ -218,6 +219,9 @@ PORTAL_METHODS = {
     '/api/v1/portal/finance/delegations': {'post', 'get'},
     '/api/v1/portal/finance/delegations/{identifier}/actions': {'post'},
     '/api/v1/portal/finance/periods/{identifier}/delta': {'get'},
+    '/api/v1/portal/finance/utility-bill-alerts': {'get'},
+    '/api/v1/portal/finance/utility-bill-alerts/{identifier}': {'get'},
+    '/api/v1/portal/finance/utility-bill-alerts/settings/{building_id}': {'get', 'post'},
 
     '/api/v1/auth/recovery/request': {'post'},
     '/api/v1/auth/recovery/complete': {'post'},
@@ -477,11 +481,11 @@ def test_r6_resident_openapi_surface_has_only_intended_methods(contract_client):
 
 def test_readiness_requires_exact_schema_head(contract_client):
     http, database = contract_client
-    database.current_revision.return_value = "0033"
+    database.current_revision.return_value = "0034_utility_alerts"
     response = http.get("/api/v1/readiness")
     assert response.status_code == 200
     assert response.json() == {
-        "status": "ready", "database": "connected", "schema_revision": "0033",
+        "status": "ready", "database": "connected", "schema_revision": "0034_utility_alerts",
     }
     database.current_revision.return_value = "0019"
     response = http.get("/api/v1/readiness")

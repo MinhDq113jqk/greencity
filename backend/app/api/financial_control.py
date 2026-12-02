@@ -663,6 +663,9 @@ def finance_action(identifier:UUID,body:PortalAction,request:Request,context:Use
                         PortalDepositMovement.kind==row.kind.removeprefix('DEPOSIT_'),PortalDepositMovement.reference==reference.strip()).limit(1)):
                         raise AppError('ERR-EXECUTION-DUPLICATE','Mã chứng từ cọc đã được sử dụng.',409)
                 execute_command(session,context,row,period,reference.strip())
+                if row.kind == 'INVOICE_VOID' and period.status in ('CLOSED', 'LOCKED'):
+                    from app.services.utility_bill_alerts import evaluate_closed_period
+                    evaluate_closed_period(session, context, request, period, voided_invoice_id=row.target_id)
         else:raise AppError('ERR-STATE-TRANSITION','Thao tác hồ sơ tài chính không phù hợp.',409)
         row.version+=1;event(session,row,context.account_id,body.action,body.reason)
         notify_finance_command(session, context, request, row, period, body.action)

@@ -8,12 +8,14 @@ import { BillingReviewDetail } from './FinancialControlPanel';
 import { PaymentsPanel } from './PortalExtraPanels';
 import { Field, State, usePortalData } from './PortalPanels';
 import { ResourcePoliciesPanel } from './ResourcePoliciesPanel';
+import { UtilityBillAlertDetail, UtilityBillAlertsPanel } from './UtilityBillAlertsPanel';
 
 const sections = [
   ['counter', 'Thu tiền tại quầy'],
   ['invoices', 'Hóa đơn và công nợ'],
   ['costs', 'Thiết lập chi phí'],
   ['sources', 'Nguồn phí và thanh toán'],
+  ['utility-alerts', 'Cảnh báo tiền điện, nước'],
 ];
 
 export function FinanceWorkspace({ account, client, onToast, onNavigate, initialSection = '' }) {
@@ -29,7 +31,9 @@ export function FinanceWorkspace({ account, client, onToast, onNavigate, initial
   const [unitId, setUnitId] = useState('');
   const [parkingRevision, setParkingRevision] = useState(0);
   const resourcePoliciesRef = useRef(null);
-  const options = usePortalData(client, '/options', {}, section === 'costs' || section === 'sources');
+  const utilityAlert = entryTab === 'utility-alerts' && entryId;
+  const options = usePortalData(client, '/options', {}, section === 'costs' || section === 'sources' ||
+    (section === 'utility-alerts' && !utilityAlert));
   const receiptSource = usePortalData(client, `/finance/receipt-refunds/source/${entryId}`, {}, entryTab === 'counter' && Boolean(entryId));
   const canEditResourcePolicies = account.roles.some(role => ['admin', 'director', 'cskh'].includes(role));
   const buildings = options.data?.buildings || [];
@@ -41,7 +45,7 @@ export function FinanceWorkspace({ account, client, onToast, onNavigate, initial
   const debtReductionDraft = entryTab === 'debt-reduction-new' && entryId;
   const receiptRefund = entryTab === 'receipt-refund' && entryId;
   const receiptRefundDraft = entryTab === 'receipt-refund-new' && entryId;
-  const exactEntry = exactReview || debtReduction || debtReductionDraft || receiptRefund || receiptRefundDraft;
+  const exactEntry = exactReview || debtReduction || debtReductionDraft || receiptRefund || receiptRefundDraft || utilityAlert;
   const openReview = id => onNavigate('finance', id ? `reviews:${id}` : 'reviews');
   const openDebtReduction = id => onNavigate('finance', `debt-reduction:${id}`);
   const openRefund = id => onNavigate('finance', `receipt-refund:${id}`);
@@ -72,6 +76,9 @@ export function FinanceWorkspace({ account, client, onToast, onNavigate, initial
       onBack={returnToReceipt} onSubmitted={() => onToast?.('Đã trình duyệt đề nghị hoàn tiền.')} />}
     {receiptRefund && <FinanceProposalDetail client={client} id={entryId} forRefund
       onBack={returnToReceipt} onUpdated={() => onToast?.('Đã ghi nhận thao tác.')} />}
+    {utilityAlert && <UtilityBillAlertDetail client={client} id={entryId}
+      onBack={() => onNavigate('finance', 'utility-alerts')}
+      onOpenInvoice={id => onNavigate('finance', `invoices:${id}`)} />}
 
     {!exactEntry && <div hidden={section !== 'invoices'}>
       <FinanceRecordLookup client={client} initialInvoiceId={entryTab === 'invoices' ? entryId : undefined}
@@ -79,7 +86,7 @@ export function FinanceWorkspace({ account, client, onToast, onNavigate, initial
         onOpenReceipt={code => { setReceiptRequest({ code }); setSection('counter'); }} />
     </div>}
 
-    {section === 'costs' && <>
+    {(section === 'costs' || (section === 'utility-alerts' && !utilityAlert)) && <>
       <State state={options} />
       <Field label="Tòa nhà">
         <select value={building?.id || ''} disabled={!options.data} onChange={event => {
@@ -90,8 +97,11 @@ export function FinanceWorkspace({ account, client, onToast, onNavigate, initial
           {buildings.map(item => <option key={item.id} value={item.id}>{item.name}</option>)}
         </select>
       </Field>
-      {options.data && !building && <p>{copyText('Chọn tòa nhà để xem và thiết lập chi phí.')}</p>}
+      {options.data && !building && <p>{copyText(section === 'costs'
+        ? 'Chọn tòa nhà để xem và thiết lập chi phí.' : 'Chọn tòa nhà để xem và thiết lập cảnh báo.')}</p>}
     </>}
+    {section === 'utility-alerts' && !utilityAlert && building && <UtilityBillAlertsPanel key={building.id}
+      client={client} buildingId={building.id} onOpenAlert={id => onNavigate('finance', `utility-alerts:${id}`)} />}
 
     {!exactEntry && <div hidden={section !== 'counter'}>
       <State state={receiptSource} />

@@ -49,6 +49,7 @@ const API_ERRORS = {
   'ERR-NETWORK': ['Không thể kết nối. Vui lòng kiểm tra mạng và thử lại.', 'Unable to connect. Check your connection and try again.'],
   'ERR-SCOPE-NOTFOUND': HTTP_ERRORS[404],
   'ERR-INVALID-RESPONSE': ['Không thể đọc phản hồi từ máy chủ.', 'The server response could not be read.'],
+  'ERR-METER-ASSESSMENT-DISABLED': ['Tính năng đánh giá mức tiêu thụ chưa được bật.', 'Consumption assessment is disabled.'],
 };
 
 export function errorMessage(error) {

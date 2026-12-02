@@ -22,6 +22,7 @@ from app.api.portal_registrations import router as portal_registrations_router
 from app.api.portal_finance import router as portal_finance_router
 from app.api.property import router as property_router
 from app.api.financial_control import router as financial_control_router
+from app.api.utility_bill_alerts import router as utility_bill_alerts_router
 from app.api.portal_documents import router as portal_documents_router
 from app.api.portal_accounts import router as portal_accounts_router
 from app.api.portal_adjustments import router as portal_adjustments_router
@@ -105,6 +106,7 @@ def create_app(settings: Settings | None = None, database: Database | None = Non
     app.include_router(billing_router, prefix="/api/v1")
     app.include_router(property_router, prefix="/api/v1")
     app.include_router(financial_control_router, prefix="/api/v1")
+    app.include_router(utility_bill_alerts_router, prefix="/api/v1")
     app.include_router(observability_router, prefix="/api/v1")
     for router in (portal_router, portal_registrations_router, portal_finance_router,
                    portal_documents_router, portal_accounts_router, portal_adjustments_router,

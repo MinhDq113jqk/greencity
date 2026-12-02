@@ -23,7 +23,7 @@ class ReadinessResponse(BaseModel):
     schema_revision: str
 
 
-EXPECTED_SCHEMA_REVISION = "0033"
+EXPECTED_SCHEMA_REVISION = "0034_utility_alerts"
 
 
 @router.get("/health", response_model=HealthResponse)

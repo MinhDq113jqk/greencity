@@ -1,3 +1,4 @@
+from decimal import Decimal
 from pathlib import Path
 import os
 from typing import Literal
@@ -32,6 +33,9 @@ class Settings(BaseSettings):
     assistant_enabled: bool = False
     assistant_triage_enabled: bool = False
     ai_payment_match_enabled: bool = False
+    ai_anomaly_enabled: bool = False
+    ai_anomaly_min_water_m3_per_30_days: Decimal = Field(default=Decimal('1'), gt=0, max_digits=18, decimal_places=4)
+    ai_anomaly_min_electricity_kwh_per_30_days: Decimal = Field(default=Decimal('10'), gt=0, max_digits=18, decimal_places=4)
     assistant_knowledge_enabled: bool = False
     # Read only by the demo-data seed command. It stays optional so ordinary
     # application startup, migrations and runtime checks never need demo secrets.

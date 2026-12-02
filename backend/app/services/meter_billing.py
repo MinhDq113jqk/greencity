@@ -9,16 +9,31 @@ from app.models.resident_portal import PortalFeeSource, PortalFeePosting
 
 
 def effective_reading(session, reading):
+    return effective_readings(session, [reading])[reading.id]
+
+
+def effective_readings(session, readings):
+    """Resolve approved correction snapshots for readings in the same site."""
     from types import SimpleNamespace
     from app.models.operational_control import OperationsRecord
+    reading = readings[0]
+    resolved = {row.id: row for row in readings}
+    pending = {str(row.id): row for row in readings}
     corrections = session.scalars(select(OperationsRecord).where(OperationsRecord.kind == 'METER_CORRECTION',
         OperationsRecord.tenant_id == reading.tenant_id, OperationsRecord.site_id == reading.site_id,
-        OperationsRecord.status.in_(('APPROVED', 'COMPLETED'))).order_by(OperationsRecord.created_at.desc())).all()
-    correction = next((c for c in corrections if str(reading.id) in c.data.get('effective_readings', {})), None)
-    if not correction: return reading
-    values = correction.data['effective_readings'][str(reading.id)]
-    return SimpleNamespace(**{k: getattr(reading, k) for k in ('id', 'tenant_id', 'site_id', 'building_id', 'unit_id', 'account_id', 'meter_id', 'read_on', 'version')},
-        value=Decimal(values['value']), consumption=Decimal(values['consumption']))
+        OperationsRecord.status.in_(('APPROVED', 'COMPLETED'))).order_by(OperationsRecord.created_at.desc()))
+    for correction in corrections:
+        overrides = correction.data.get('effective_readings') or {}
+        for key in pending.keys() & overrides.keys():
+            row = pending.pop(key)
+            values = overrides[key]
+            resolved[row.id] = SimpleNamespace(
+                **{k: getattr(row, k) for k in ('id', 'tenant_id', 'site_id', 'building_id', 'unit_id', 'account_id', 'meter_id', 'read_on', 'version')},
+                value=Decimal(values['value']), consumption=Decimal(values['consumption']),
+            )
+        if not pending:
+            break
+    return resolved
 
 
 def price_snapshot(session, reading, meter, tariff):

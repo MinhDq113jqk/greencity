@@ -2,7 +2,7 @@ from datetime import date, datetime
 from decimal import Decimal
 from typing import Literal
 from uuid import UUID
-from pydantic import Field, model_validator
+from pydantic import BaseModel, Field, model_validator
 from app.schemas.resident_portal import PortalInput
 
 
@@ -24,6 +24,19 @@ class ReadingInput(PortalInput):
     value: Decimal = Field(ge=0, max_digits=18, decimal_places=4)
     evidence_reference: str = Field(min_length=3, max_length=300)
     anomaly_threshold: Decimal | None = Field(default=None, gt=0, max_digits=18, decimal_places=4)
+
+
+class MeterConsumptionAssessment(BaseModel):
+    status: Literal['HIGH_CONSUMPTION', 'WITHIN_RANGE', 'INSUFFICIENT_HISTORY']
+    reason: Literal['SPIKE', 'NO_SPIKE', 'NO_PREVIOUS_READING', 'ASSIGNMENT_BOUNDARY', 'TOO_FEW_PERIODS',
+                    'ZERO_BASELINE_SPIKE', 'ZERO_BASELINE_BELOW_MINIMUM']
+    commodity: Literal['WATER', 'ELECTRICITY']
+    consumption: Decimal | None = None
+    period_days: int | None = None
+    compared_periods: int = 0
+    typical_consumption: Decimal | None = None
+    increase_percent: Decimal | None = None
+    minimum_increase_per_30_days: Decimal | None = None
 
 
 class MeterBillingInput(PortalInput):

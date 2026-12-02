@@ -8,6 +8,9 @@ const output = path.resolve(__dirname, '../../documents/deploy_review/evidence/R
 const id = Object.fromEntries(['site','building','otherBuilding','unit','otherUnit','admin','director','accountant','period','account','payment','credit','invoice','deposit','lease','doc','meter','reading','stock','purchase','vendor','quote','wrongQuote','draftQuote','contract','content','conversation','category','request','csv','dataset','notice'].map(k => [k,randomUUID()]));
 const buildings = [{id:id.building,name:'Tòa A',code:'A'},{id:id.otherBuilding,name:'Tòa B',code:'B'}];
 const units = [{id:id.unit,unit_number:'A-101',building_id:id.building},{id:id.otherUnit,unit_number:'B-201',building_id:id.otherBuilding}];
+const siblingUnit = {id:randomUUID(),unit_number:'A-102',building_id:id.building};
+const siblingMeterId = randomUUID();
+units.push(siblingUnit);
 const period = {id:id.period,building_id:id.building,period_key:'2026-10',status:'OPEN'};
 const invoice = {id:id.invoice,building_id:id.building,billing_account_id:id.account,invoice_number:'INV-R04-01',status:'ISSUED',outstanding_vnd:100000,total_vnd:100000,version:1};
 const deposit = {id:id.deposit,source_kind:'LEASE',unit_id:id.unit,building_id:id.building,required_vnd:100000,balance_vnd:100000,refundable_vnd:100000,status:'HELD',version:1,movements:[]};
@@ -15,6 +18,8 @@ const stock = {id:id.stock,building_id:id.building,name:'Vật tư kiểm tra',c
 const record = (key,kind,status,data={},related_id=null) => ({id:id[key],kind,status,title:`${kind} kiểm tra`,building_id:id.building,version:1,data,related_id,account_id:id.admin});
 const records = [record('vendor','VENDOR','APPROVED'),record('purchase','PURCHASE','DRAFT',{budget_id:randomUUID(),quantity:'1',uom:'kg',estimated_vnd:100000,specification:'Vật tư kiểm tra'}),record('quote','QUOTATION','APPROVED',{vendor_id:id.vendor,quantity:'1',unit_price_vnd:100000},id.purchase),record('wrongQuote','QUOTATION','APPROVED',{},randomUUID()),record('draftQuote','QUOTATION','DRAFT',{},id.purchase),record('contract','CONTRACT','APPROVED',{vendor_id:id.vendor,milestone_items:[]})];
 const commands=[], cases=[], movements=[], readings=[], documents=[], contents=[], conversations=[];
+let assessments=0;
+const readingQueries=[];
 const checks=[],errors=[],unexpected=[];
 const check=(task,name,value=true) => {assert.ok(value,`${task}: ${name}`);checks.push({task,name});console.log(`PASS ${task} ${name}`);};
 const commonOptions = () => ({buildings,units,lease_contracts:[{id:id.lease,label:'Thuê cư trú A',building_id:id.building}],accounts:[{id:id.director,label:'Người duyệt',building_id:id.building}],operations_records:records.map(r=>({...r,label:r.title})),operational_stock_items:[{...stock,label:stock.name}],operational_meters:[{id:id.meter,label:'Đồng hồ A',building_id:id.building}],billing_fee_policy_versions:[],treasury_accounts:[],resident_documents:documents.map(r=>({...r,label:r.title}))});
@@ -37,6 +42,7 @@ const notice={id:id.notice,domain_event_id:randomUUID(),template_code:'MANDATORY
       assert.equal(req.headers().authorization,'Bearer r04-fixture-session');
       if(req.method()==='POST') {assert.ok(req.headers()['idempotency-key'],api);commands.push({api,body,role,key:req.headers()['idempotency-key']});}
       if(api==='/service-requests')return respond({items:[],page:1,page_size:20,total:0});
+      if(api==='/staff/overview')return respond({queues:[],metrics:{},work_items:[],recent_outcomes:[]});
       if(api==='/notifications')return respond({items:[notice]});
       if(api==='/outbox/events')return respond({items:[]});
       if(api==='/dashboard')return respond({as_of:url.searchParams.get('as_of'),sla_overdue_count:0,maintenance_due_count:0,cleaning_rework_count:0,open_incident_count:0,ar_debt_vnd:0});
@@ -97,7 +103,7 @@ const notice={id:id.notice,domain_event_id:randomUUID(),template_code:'MANDATORY
         if(req.method()==='POST'){assert.deepEqual(body.manifest.expected_counts,{csv_rows:1,units:1});currentDataset={id:id.dataset,...body,status:'DRAFT',effective_status:'DRAFT',version:1};return respond(currentDataset,201);}return respond({items:currentDataset?[currentDataset]:[]});
       }
       if(p==='/operations/catalog')return respond({items:schemas.records});
-      if(p==='/control/catalog')return respond({items:schemas.controls});
+      if(p==='/control/catalog')return respond({items:schemas.controls.map(item=>item.kind==='readings'?{...item,can_assess_consumption:true}:item)});
       if(p==='/operations/options')return respond(commonOptions());
       if(p==='/operations/records') {
         if(req.method()==='POST'){const row={id:randomUUID(),...body,status:'DRAFT',version:1};records.push(row);return respond(row,201);}return respond({items:records.filter(r=>r.kind===url.searchParams.get('kind'))});
@@ -110,7 +116,30 @@ const notice={id:id.notice,domain_event_id:randomUUID(),template_code:'MANDATORY
       if(p.endsWith('/contract-progress'))return respond({milestones:[{code:'M1',due_on:'2026-11-01',amount_vnd:100000,status:'PENDING',obligation:'Giao đủ vật tư'}],financial:{committed_vnd:100000,payable_vnd:0,paid_vnd:0}});
       if(p==='/operations/meters')return respond({items:[{id:id.meter,building_id:id.building,code:'MTR-WATER-01',status:'ACTIVE',version:1,commodity:'WATER'}]});
       if(p==='/operations/readings') {
-        if(req.method()==='POST'){const row={id:randomUUID(),...body,building_id:id.building,status:'SUBMITTED',version:1,anomaly:false};readings.push(row);return respond(row,201);}return respond({items:readings});
+        if(req.method()==='POST') {
+          const row={id:randomUUID(),...body,building_id:id.building,unit_id:id.unit,building_name:'Tòa A',
+            unit_number:'A-101',meter_point:'Hộp kỹ thuật A-101',meter_code:'MTR-WATER-01',status:'SUBMITTED',version:1,anomaly:false};
+          readings.unshift(row);
+          return respond(row,201);
+        }
+        const filters=Object.fromEntries(url.searchParams);
+        readingQueries.push(filters);
+        const page=Number(filters.page||1), pageSize=Number(filters.page_size||200);
+        const filtered=readings.filter(row=>(!filters.building_id||filters.building_id===row.building_id) &&
+          (!filters.unit_id||filters.unit_id===row.unit_id));
+        return respond({items:filtered.slice((page-1)*pageSize,page*pageSize),page,page_size:pageSize,
+          total:filtered.length,has_more:page*pageSize<filtered.length});
+      }
+      if(p===`/operations/readings/${readings[0]?.id}/consumption-assessment`&&req.method()==='GET') {
+        assessments+=1;
+        if(assessments===2)return respond({status:'INSUFFICIENT_HISTORY',reason:'TOO_FEW_PERIODS',commodity:'WATER',compared_periods:2});
+        if(assessments===3)return respond({error:{code:'ERR-METER-ASSESSMENT-DISABLED',message:'Tính năng đánh giá tiêu thụ chưa được bật.',correlation_id:'R04-FIXTURE'}},503);
+        if(assessments===4)return respond({status:'WITHIN_RANGE',reason:'NO_SPIKE',commodity:'WATER',consumption:'1.2500',period_days:30,
+          compared_periods:6,typical_consumption:'1.2000',increase_percent:'4.2'});
+        if(assessments===5)return respond({status:'HIGH_CONSUMPTION',reason:'ZERO_BASELINE_SPIKE',commodity:'WATER',consumption:'1.2500',
+          period_days:30,compared_periods:6,typical_consumption:'0',increase_percent:null,minimum_increase_per_30_days:'1'});
+        return respond({status:'HIGH_CONSUMPTION',reason:'SPIKE',commodity:'WATER',consumption:'2.0000',period_days:30,
+          compared_periods:6,typical_consumption:'0.5000',increase_percent:'300.0',minimum_increase_per_30_days:'1'});
       }
       if(p==='/operations/stock')return respond({items:[stock]});
       if(p==='/operations/stock-movements') {
@@ -128,7 +157,7 @@ const notice={id:id.notice,domain_event_id:randomUUID(),template_code:'MANDATORY
     });
     const page=await context.newPage();page.on('pageerror',error=>errors.push(error.message));
     await page.goto(process.env.UX_BASE_URL||'http://127.0.0.1:3100/');
-    await page.getByLabel('Tên đăng nhập').fill(`${role}.review`);await page.getByLabel('Mật khẩu').fill('browser-only-password');await page.getByRole('button',{name:'Đăng nhập',exact:true}).click();
+    await page.getByLabel('Tên đăng nhập').fill(`${role}.review`);await page.getByLabel('Mật khẩu',{exact:true}).fill('browser-only-password');await page.getByRole('button',{name:'Đăng nhập',exact:true}).click();
     await page.getByRole('navigation',{name:'Điều hướng chính'}).getByRole('button',{name:'Dịch vụ cư dân',exact:true}).click();
     return page;
   };
@@ -141,8 +170,74 @@ const notice={id:id.notice,domain_event_id:randomUUID(),template_code:'MANDATORY
     if(['EXECUTE','CONFIRM_EXECUTION'].includes(action))await card.getByLabel('Mã chứng từ thực hiện / thực chi').fill('CT-R04-01');
     await card.getByRole('button',{name:'Xác nhận',exact:true}).click();
   };
+  const checkMeterAssessment=async page=>{
+    await page.getByLabel('Tòa nhà',{exact:true}).selectOption(id.building);
+    await page.getByLabel('Nghiệp vụ',{exact:true}).selectOption('readings');
+    const form=page.locator('form').filter({has:page.getByRole('button',{name:'Lưu hồ sơ',exact:true})});
+    await form.getByLabel('Đồng hồ',{exact:true}).selectOption(id.meter);
+    await form.getByLabel('Ngày ghi chỉ số').fill('2026-10-11');
+    await form.getByLabel('Chỉ số ghi').fill('1.2500');
+    await form.getByLabel('Căn cứ / chứng từ').fill('MTR-R04');
+    await form.getByRole('button',{name:'Lưu hồ sơ',exact:true}).click();
+    await page.getByRole('button',{name:'Xác minh độc lập',exact:true}).waitFor();
+    await page.getByRole('heading',{name:'Công tơ MTR-WATER-01',exact:true}).waitFor();
+    await page.getByText('Tòa A · Căn hộ A-101 · Hộp kỹ thuật A-101',{exact:true}).waitFor();
+    check('AI-11','Thẻ chỉ số hiện mã công tơ và vị trí lắp');
+    check('FE-28.02','Chỉ số thập phân gửi nguyên chuỗi và chờ xác minh',readings[0].value==='1.2500'&&readings[0].status==='SUBMITTED');
+    check('AI-11','Chỉ lấy đánh giá khi được yêu cầu',assessments===0);
+    const commandCount=commands.length;
+    const button=page.getByRole('button',{name:'Đánh giá mức tiêu thụ',exact:true});
+    await button.click();
+    await page.getByText('Phát hiện mức tiêu thụ tăng bất thường.',{exact:true}).waitFor();
+    await page.getByText(/6 kỳ so sánh/).waitFor();
+    check('AI-11','Hiển thị lý do và giữ nút xác minh',commands.length===commandCount&&readings[0].status==='SUBMITTED'&&await page.getByRole('button',{name:'Xác minh độc lập',exact:true}).count()===1);
+    await shot(page,'meter-readings.png');
+    await button.click();
+    await button.click();
+    await page.getByText('Chưa đủ sáu kỳ đo tương đương đã xác minh.',{exact:true}).waitFor();
+    check('AI-11','Hiển thị thiếu lịch sử và không ghi tự động',assessments===2&&commands.length===commandCount);
+    await button.click();
+    await button.click();
+    const unavailable=page.getByRole('alert').filter({hasText:'Tính năng đánh giá mức tiêu thụ chưa được bật.'});
+    await unavailable.getByRole('button',{name:'Thử lại',exact:true}).click();
+    await page.getByText('Không phát hiện mức tăng bất thường.',{exact:true}).waitFor();
+    await page.getByText(/m³.*6 kỳ so sánh/).waitFor();
+    check('AI-11','Hiển thị thông báo tính năng chưa được bật và cho phép thử lại',assessments===4&&commands.length===commandCount);
+    await button.click();
+    await button.click();
+    await page.getByText('Mức điển hình bằng không. Ngưỡng tăng tối thiểu là 1 m³ quy đổi theo 30 ngày.',{exact:true}).waitFor();
+    check('AI-11','Mức nền bằng không vẫn cảnh báo, không hiển thị phần trăm',await page.getByText('Phát hiện mức tiêu thụ tăng bất thường.',{exact:true}).count()===1&&await page.getByText(/Cao hơn mức điển hình/).count()===0);
+  };
+  const checkReadingPages=async page=>{
+    const primary=readings[0];
+    const older=Array.from({length:25},(_,index)=>({...primary,id:randomUUID(),status:'VERIFIED',evidence_reference:`BROWSER-OLDER-${index+1}`}));
+    readings.push({...primary,id:randomUUID(),meter_id:siblingMeterId,meter_code:'MTR-WATER-02',unit_id:siblingUnit.id,
+      unit_number:siblingUnit.unit_number,meter_point:'Hộp kỹ thuật A-102',status:'VERIFIED'},...older);
+    await page.getByRole('button',{name:'Làm mới',exact:true}).click();
+    await page.getByRole('heading',{name:'Công tơ MTR-WATER-02',exact:true}).waitFor();
+    const pages=page.getByRole('navigation',{name:'Phân trang chỉ số'});
+    await pages.getByRole('button',{name:'Trang sau',exact:true}).click();
+    await page.getByText('BROWSER-OLDER-25',{exact:true}).waitFor();
+    check('AI-11','Trang sau tải chỉ số cũ trong cùng tòa',readingQueries.at(-1).building_id===id.building&&readingQueries.at(-1).page==='2');
+    await pages.getByRole('button',{name:'Trang trước',exact:true}).click();
+    await page.getByRole('heading',{name:'Công tơ MTR-WATER-02',exact:true}).waitFor();
+    await page.getByLabel('Căn hộ',{exact:true}).selectOption(id.unit);
+    await page.getByText('Tòa A · Căn hộ A-101 · Hộp kỹ thuật A-101',{exact:true}).first().waitFor();
+    check('AI-11','Đổi căn hộ giữ nghiệp vụ và về trang đầu',readingQueries.at(-1).unit_id===id.unit&&readingQueries.at(-1).page==='1'
+      &&await page.getByRole('heading',{name:'Công tơ MTR-WATER-02',exact:true}).count()===0);
+  };
   try {
-    const admin=await open('admin');await openFinance(admin);await admin.getByRole('button',{name:'Hồ sơ tài chính',exact:true}).click();
+    const admin=await open('admin');
+    if(process.argv.includes('--meter-assessment')) {
+      await tab(admin,'Vận hành và nguồn lực');
+      await checkMeterAssessment(admin);
+      await checkReadingPages(admin);
+      assert.deepEqual({ errors, unexpected }, { errors: [], unexpected: [] });
+      check('COMMON','Không có lỗi trình duyệt hay yêu cầu ngoài fixture');
+      console.log(`AI-11 UX: ${checks.length} checks passed.`);
+      return;
+    }
+    await openFinance(admin);await admin.getByRole('button',{name:'Hồ sơ tài chính',exact:true}).click();
     const proposal=admin.locator('form').filter({has:admin.getByRole('heading',{name:'Lập đề nghị tài chính',exact:true})});
     for(const kind of ['ALLOCATE','CREDIT_USE','INVOICE_VOID','CREDIT','WRITE_OFF','PAYMENT_REVERSE','PAYMENT_REFUND','DEPOSIT_DEDUCT','DEPOSIT_RELEASE','DEPOSIT_REFUND','PERIOD_LOCK','PERIOD_REOPEN','ACCOUNT_OPEN','ACCOUNT_SUSPEND','ACCOUNT_RESUME','ACCOUNT_CLOSE']) {
       await proposal.getByLabel('Nghiệp vụ',{exact:true}).selectOption(kind);await proposal.getByLabel('Kỳ kế toán',{exact:true}).selectOption(id.period);
@@ -177,11 +272,12 @@ const notice={id:id.notice,domain_event_id:randomUUID(),template_code:'MANDATORY
     await upload.getByLabel('Tệp PDF / PNG / JPEG (tối đa 10 MB)').setInputFiles({name:'review.pdf',mimeType:'application/pdf',buffer:Buffer.from('%PDF-1.4\n%%EOF\n')});await upload.getByRole('button',{name:'Tải tài liệu',exact:true}).click();await admin.getByRole('heading',{name:'Tài liệu kiểm tra',exact:true}).waitFor();check('FE-24.01','Tài liệu hợp lệ tải lại trong danh sách và input được xóa',await upload.locator('input[type=file]').inputValue()==='');const download=admin.waitForEvent('download');await admin.getByRole('button',{name:'Tải xuống',exact:true}).click();await download;check('FE-24.01','Tải tài liệu qua lời gọi API được xác thực');await shot(admin,'documents.png');
     await tab(admin,'Nội dung');await admin.getByLabel('Loại nội dung').selectOption('NOTICE');await admin.getByLabel('Tiêu đề',{exact:true}).fill('Thông báo R04');await admin.getByLabel('Công bố từ').fill('2026-10-11T12:00');await admin.getByLabel('Nội dung',{exact:true}).fill('Nội dung kiểm tra');await admin.getByRole('button',{name:'Lưu bản nháp',exact:true}).click();await admin.getByRole('heading',{name:'Thông báo R04',exact:true}).waitFor();check('FE-24.02','Soạn nội dung tạo DRAFT, chưa coi là công bố',contents[0].status==='DRAFT');
     await tab(admin,'Dữ liệu khởi tạo');await admin.getByLabel('Tên bộ dữ liệu').fill('Bộ dữ liệu R04');await admin.getByLabel('Batch CSV').selectOption([id.csv]);const expectationValues=admin.getByLabel('Giá trị kỳ vọng',{exact:true});await expectationValues.nth(0).fill('1');await expectationValues.nth(1).fill('1');await admin.getByLabel('Chỉ tiêu',{exact:true}).nth(1).selectOption('csv_rows');await admin.getByRole('button',{name:'Lập bộ dữ liệu để đối chiếu',exact:true}).click();await admin.getByRole('alert').filter({hasText:'Mỗi chỉ tiêu'}).waitFor();check('FE-27.04','Chỉ tiêu trùng không bị ghi đè âm thầm',currentDataset===null);await admin.getByLabel('Chỉ tiêu',{exact:true}).nth(1).selectOption('units');await admin.getByRole('button',{name:'Lập bộ dữ liệu để đối chiếu',exact:true}).click();await admin.getByRole('heading',{name:'Bộ dữ liệu R04',exact:true}).waitFor();check('FE-27.04','Bộ khởi tạo gửi đúng kỳ vọng số lượng và batch');check('FE-27.05','Loader chọn batch có sẵn, không giả màn upload',await admin.locator('input[type=file]').count()===0);await shot(admin,'init-dataset.png');
-    await tab(admin,'Vận hành & nguồn lực');
+    await tab(admin,'Vận hành và nguồn lực');
     for(const descriptor of [...schemas.controls,...schemas.records]){await admin.getByLabel('Nghiệp vụ',{exact:true}).selectOption(descriptor.kind);const form=admin.locator('.resident-page form').filter({has:admin.getByRole('button',{name:'Lưu hồ sơ',exact:true})});await form.waitFor();check(['DEPOSIT_POLICY','LEASE_DEPOSIT'].includes(descriptor.kind)?'FE-23.01':['MASTER_DATA','DATA_QUALITY'].includes(descriptor.kind)?'FE-27.03':descriptor.kind.startsWith('METER')||['meters','readings'].includes(descriptor.kind)?'FE-28.01':['stock','stock-movements','UOM_CONVERSION','TOOL_CUSTODY'].includes(descriptor.kind)?'FE-29.01':'FE-30.01',`Form ${descriptor.kind} render từ schema backend`,await form.locator('input,select,textarea').count()>0);}
     await admin.getByLabel('Nghiệp vụ',{exact:true}).selectOption('PURCHASE');await admin.getByRole('button',{name:'Chọn báo giá',exact:true}).click();const quoteSelect=admin.getByLabel('Báo giá được chọn',{exact:true});check('FE-30.02','Chỉ báo giá đã duyệt thuộc đề nghị mua xuất hiện',JSON.stringify(await quoteSelect.locator('option').evaluateAll(rows=>rows.map(r=>r.value).filter(Boolean)))===JSON.stringify([id.quote]));await quoteSelect.selectOption(id.quote);const quoteForm=admin.locator('form').filter({has:quoteSelect});await quoteForm.getByLabel('Lý do / kết luận').fill('Chọn báo giá phù hợp');await quoteForm.getByRole('button',{name:'Xác nhận chọn báo giá',exact:true}).click();check('FE-30.02','Chọn báo giá gửi đúng version',records.find(r=>r.id===id.purchase).data.selected_quote_id===id.quote);await shot(admin,'purchase-quote.png');
     await admin.getByLabel('Nghiệp vụ',{exact:true}).selectOption('CONTRACT');await admin.getByRole('button',{name:'Mốc nghiệm thu và nghĩa vụ còn lại',exact:true}).click();await admin.locator('summary').filter({hasText:'M1'}).click();await admin.getByText(/Giao đủ vật tư/).waitFor();check('FE-30.03','Tiến độ hợp đồng đọc nghĩa vụ và mốc nghiệm thu');
-    await admin.getByLabel('Nghiệp vụ',{exact:true}).selectOption('readings');let form=admin.locator('form').filter({has:admin.getByRole('button',{name:'Lưu hồ sơ',exact:true})});await form.getByLabel('Đồng hồ',{exact:true}).selectOption(id.meter);await form.getByLabel('Ngày ghi chỉ số').fill('2026-10-11');await form.getByLabel('Chỉ số ghi').fill('1.2500');await form.getByLabel('Căn cứ / chứng từ').fill('MTR-R04');await form.getByRole('button',{name:'Lưu hồ sơ',exact:true}).click();await admin.getByRole('button',{name:'Xác minh độc lập',exact:true}).waitFor();check('FE-28.02','Chỉ số thập phân gửi nguyên chuỗi và chờ xác minh',readings[0].value==='1.2500'&&readings[0].status==='SUBMITTED');await shot(admin,'meter-readings.png');
+    await checkMeterAssessment(admin);
+    let form;
     await admin.getByLabel('Nghiệp vụ',{exact:true}).selectOption('stock');await admin.getByText('Tồn khả dụng thấp hơn mức tối thiểu.',{exact:true}).waitFor();check('FE-29.04','Tồn thấp có cảnh báo và đề nghị bổ sung',await admin.getByRole('button',{name:'Lập đề nghị bổ sung từ tồn thấp',exact:true}).count()===1);
     await admin.getByLabel('Nghiệp vụ',{exact:true}).selectOption('stock-movements');form=admin.locator('form').filter({has:admin.getByRole('button',{name:'Lưu hồ sơ',exact:true})});await form.getByLabel('Vật tư',{exact:true}).selectOption(id.stock);await form.getByLabel('Loại nghiệp vụ',{exact:true}).selectOption('ISSUE');await form.getByLabel('Số lượng',{exact:true}).fill('2.0000');await form.getByLabel('Mã chứng từ',{exact:true}).fill('STK-R04');await form.getByLabel('Căn cứ / chứng từ').fill('Xuất vật tư');await form.getByRole('button',{name:'Lưu hồ sơ',exact:true}).click();await admin.getByRole('alert').filter({hasText:'Xuất kho vượt tồn'}).waitFor();check('FE-29.02','Vượt tồn hiển thị lỗi, không giảm tồn fixture',stock.quantity==='1.5000');await form.getByLabel('Số lượng',{exact:true}).fill('1.2500');await form.getByRole('button',{name:'Lưu hồ sơ',exact:true}).click();await admin.getByText('STK-R04',{exact:true}).first().waitFor();check('FE-29.02','Phiếu kho lưu số lẻ và version nguồn',movements[0].quantity==='1.2500'&&movements[0].expected_version===3);await shot(admin,'stock-movement.png');
     await tab(admin,'Trợ lý & CSKH');await admin.getByLabel('Nội dung cần hỗ trợ').fill('Tra cứu nội dung chưa có nguồn');await admin.getByRole('button',{name:'Tra cứu và lưu trao đổi',exact:true}).click();await admin.getByText('Chưa tìm thấy nguồn phù hợp. Có thể chuyển đến CSKH.',{exact:true}).waitFor();check('FE-26.01','Thiếu nguồn hiển thị nội dung thiếu căn cứ');await admin.getByLabel('Thao tác',{exact:true}).selectOption('HANDOFF');await admin.getByLabel('Danh mục tiếp nhận').selectOption(id.category);await admin.getByRole('button',{name:'Chuyển đến CSKH',exact:true}).click();await admin.getByText('Đã chuyển đến CSKH: SR-R04-01',{exact:true}).waitFor();check('FE-26.04','HANDOFF dùng cùng conversation và version hiện tại',commands.at(-1).body.conversation_id===conversations[0].id);await admin.getByRole('button',{name:'Xem nguồn',exact:true}).click();await admin.getByText('Nguồn khớp phiên bản phản hồi.',{exact:true}).waitFor();check('FE-26.04','Nguồn yêu cầu hỗ trợ mở được qua API xác thực');await shot(admin,'assistant-handoff.png');

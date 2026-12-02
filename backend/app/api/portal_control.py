@@ -24,7 +24,7 @@ router = APIRouter(prefix='/portal/control', tags=['Operational control'])
 
 
 @router.get('/catalog')
-def control_catalog(context: UserContext = Depends(get_current_user_context)):
+def control_catalog(request: Request, context: UserContext = Depends(get_current_user_context)):
     from app.schemas.operational_control import MeterInput, ReadingInput, StockInput, StockCommand, TreasuryInput, ExpenseInput
     from app.schemas.sad_work import MeterAssignmentInput
     from app.schemas.portal_control import InvitationInput
@@ -36,7 +36,8 @@ def control_catalog(context: UserContext = Depends(get_current_user_context)):
     specs.append(('commercial-ledgers', PortalInput, ('admin', 'director', 'accountant')))
     return {'items': [{'kind': name, 'schema': schema.model_json_schema(),
         'can_create': name != 'commercial-ledgers' and (name not in ('meters', 'readings') or any(r in context.roles for r in ('admin', 'director', 'technical_lead'))),
-        'can_bill': name == 'readings' and any(r in context.roles for r in ('admin', 'director', 'accountant'))}
+        'can_bill': name == 'readings' and any(r in context.roles for r in ('admin', 'director', 'accountant')),
+        **({'can_assess_consumption': request.app.state.settings.ai_anomaly_enabled} if name == 'readings' else {})}
         for name, schema, roles in specs if any(r in context.roles for r in roles)]}
 
 
