@@ -12,7 +12,10 @@ from app.models.operational_control import Meter, MeterAssignment, MeterReading,
 from app.models.unit import Unit
 from app.schemas.operational_control import MeterInput, ReadingInput, MeterBillingInput, MeterConsumptionAssessment, StockInput, StockCommand, TreasuryInput, ExpenseInput
 from app.schemas.resident_portal import PortalAction
-from app.services.operational_control import building_scope, load, event, state, independent, data_model, as_uuid, TECHNICAL, FINANCIAL, financial_lock
+from app.services.operational_control import (
+    building_scope, load, event, state, independent, data_model, as_uuid, TECHNICAL, FINANCIAL,
+    financial_lock, require_meter_unit, require_meter_version,
+)
 from app.services.resident_portal import command, scope_values, unit_for, view, staff_conditions
 from app.services.r2 import require_version, utc_now
 from app.api.portal_control import listing
@@ -23,6 +26,33 @@ router = APIRouter(prefix='/portal/operations', tags=['Operational ledgers'])
 @router.get('/meters')
 def meters(request: Request, context: UserContext = Depends(get_current_user_context)):
     return listing(request, context, Meter, (*TECHNICAL, 'accountant'))
+
+
+@router.get('/meters/reading-options')
+def meter_reading_options(
+    request: Request, building_id: UUID, unit_id: UUID | None = None,
+    q: str = Query(default='', max_length=100), page: int = Query(default=1, ge=1, le=10000),
+    page_size: int = Query(default=25, ge=1, le=100),
+    context: UserContext = Depends(get_current_user_context),
+):
+    with request.app.state.database.get_session() as session:
+        building_scope(session, context, building_id, TECHNICAL)
+        criteria = [*context.scope_conditions(Meter), Meter.building_id == building_id, Meter.status == 'ACTIVE']
+        if unit_id is not None:
+            unit = unit_for(session, context, unit_id, roles=TECHNICAL)
+            if unit.building_id != building_id:
+                raise scope_not_found()
+            criteria.append(Meter.unit_id == unit_id)
+        if keyword := q.strip():
+            criteria.append(or_(Meter.code.icontains(keyword, autoescape=True),
+                                Meter.serial.icontains(keyword, autoescape=True)))
+        rows = session.scalars(select(Meter).where(*criteria).order_by(Meter.code, Meter.id)
+                               .offset((page - 1) * page_size).limit(page_size + 1)).all()
+        return {
+            'items': [{'id': meter.id, 'label': meter.code, 'serial': meter.serial, 'unit_id': meter.unit_id,
+                       'building_id': meter.building_id, 'version': meter.version} for meter in rows[:page_size]],
+            'has_more': page < 10000 and len(rows) > page_size,
+        }
 
 
 def new_meter(session, context, body, replaces_id=None):
@@ -121,20 +151,27 @@ def reading_create(body: ReadingInput, request: Request, context: UserContext = 
     def execute(session):
         meter = load(session, context, Meter, body.meter_id, TECHNICAL, lock=True)
         state(meter, ('ACTIVE',))
-        previous = session.scalar(select(MeterReading).where(MeterReading.meter_id == meter.id).order_by(MeterReading.read_on.desc()).limit(1))
-        if body.read_on < meter.valid_from or body.read_on > utc_now().date() or previous and (body.read_on <= previous.read_on or previous.status != 'VERIFIED'):
+        require_meter_version(meter, body.expected_meter_version)
+        require_meter_unit(meter, body.unit_id)
+        from app.services.meter_billing import MAX_METER_CONSUMPTION, effective_reading, latest_meter_reading, meter_sequence_issue
+        previous = latest_meter_reading(session, meter)
+        if meter_sequence_issue(meter, previous, body.read_on, utc_now().date()):
             raise AppError('ERR-METER-SEQUENCE', 'Kỳ ghi không hợp lệ hoặc chỉ số trước chưa xác minh.', 409)
-        from app.services.meter_billing import effective_reading
         base = effective_reading(session, previous).value if previous else meter.baseline
         if body.value < base:
             raise AppError('ERR-METER-DECREASE', 'Chỉ số giảm cần hồ sơ thay đồng hồ hoặc hiệu chỉnh.', 422)
         consumption = (body.value - base) * meter.multiplier
-        if consumption > Decimal('99999999999999.9999'):
+        if consumption > MAX_METER_CONSUMPTION:
             raise AppError('ERR-METER-RANGE', 'Sản lượng vượt giới hạn.', 422)
         row = MeterReading(**scope_values(context, building_id=meter.building_id), meter_id=meter.id, read_on=body.read_on, value=body.value, consumption=consumption, evidence_reference=body.evidence_reference, anomaly=bool(body.anomaly_threshold and consumption > body.anomaly_threshold))
         row.unit_id = meter.unit_id; session.add(row); event(session, context, row, 'READ', body.evidence_reference)
         return row, 'profile'
-    return command(request, context, key, 'meter.read', body.model_dump(mode='json'), execute, roles=TECHNICAL)
+    payload = body.model_dump(mode='json')
+    if body.unit_id is None:
+        payload.pop('unit_id')
+    if body.expected_meter_version is None:
+        payload.pop('expected_meter_version')
+    return command(request, context, key, 'meter.read', payload, execute, roles=TECHNICAL)
 
 
 @router.post('/readings/{identifier}/actions')

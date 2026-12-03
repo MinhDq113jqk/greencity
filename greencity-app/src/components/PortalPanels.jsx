@@ -63,7 +63,8 @@ export function usePortalCommand(client, onDone) {
     } catch (failure) { if (mounted.current && failure.name !== 'AbortError') setError(failure); return null; }
     finally { if (pending.current === controller) { running.current = false; if (mounted.current) setBusy(false); } }
   };
-  return { run, busy, error, notice };
+  const clearFeedback = () => { setError(null); setNotice(''); };
+  return { run, busy, error, notice, clearFeedback };
 }
 
 export function Field({ label, children, ...props }) {

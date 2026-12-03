@@ -10,6 +10,7 @@ const buildings = [{id:id.building,name:'Tòa A',code:'A'},{id:id.otherBuilding,
 const units = [{id:id.unit,unit_number:'A-101',building_id:id.building},{id:id.otherUnit,unit_number:'B-201',building_id:id.otherBuilding}];
 const siblingUnit = {id:randomUUID(),unit_number:'A-102',building_id:id.building};
 const siblingMeterId = randomUUID();
+const retiredMeterId = randomUUID();
 units.push(siblingUnit);
 const period = {id:id.period,building_id:id.building,period_key:'2026-10',status:'OPEN'};
 const invoice = {id:id.invoice,building_id:id.building,billing_account_id:id.account,invoice_number:'INV-R04-01',status:'ISSUED',outstanding_vnd:100000,total_vnd:100000,version:1};
@@ -19,10 +20,22 @@ const record = (key,kind,status,data={},related_id=null) => ({id:id[key],kind,st
 const records = [record('vendor','VENDOR','APPROVED'),record('purchase','PURCHASE','DRAFT',{budget_id:randomUUID(),quantity:'1',uom:'kg',estimated_vnd:100000,specification:'Vật tư kiểm tra'}),record('quote','QUOTATION','APPROVED',{vendor_id:id.vendor,quantity:'1',unit_price_vnd:100000},id.purchase),record('wrongQuote','QUOTATION','APPROVED',{},randomUUID()),record('draftQuote','QUOTATION','DRAFT',{},id.purchase),record('contract','CONTRACT','APPROVED',{vendor_id:id.vendor,milestone_items:[]})];
 const commands=[], cases=[], movements=[], readings=[], documents=[], contents=[], conversations=[];
 let assessments=0;
+const meterPhotoMode=process.argv.includes('--meter-photo');
+let photoOutcome='SUGGESTION';
+let photoRequests=0;
+let expectedPhotoUnit=null;
+const meterPhotoBytes=Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+aL1kAAAAASUVORK5CYII=', 'base64');
 const readingQueries=[];
 const checks=[],errors=[],unexpected=[];
 const check=(task,name,value=true) => {assert.ok(value,`${task}: ${name}`);checks.push({task,name});console.log(`PASS ${task} ${name}`);};
-const commonOptions = () => ({buildings,units,lease_contracts:[{id:id.lease,label:'Thuê cư trú A',building_id:id.building}],accounts:[{id:id.director,label:'Người duyệt',building_id:id.building}],operations_records:records.map(r=>({...r,label:r.title})),operational_stock_items:[{...stock,label:stock.name}],operational_meters:[{id:id.meter,label:'Đồng hồ A',building_id:id.building}],billing_fee_policy_versions:[],treasury_accounts:[],resident_documents:documents.map(r=>({...r,label:r.title}))});
+const meterOptions = [
+  {id:id.meter,label:'Đồng hồ A',building_id:id.building,unit_id:id.unit,status:'ACTIVE',serial:'SYN-WATER',version:1},
+  {id:siblingMeterId,label:'Đồng hồ căn bên',building_id:id.building,unit_id:siblingUnit.id,status:'ACTIVE',serial:'SYN-SIBLING',version:1},
+  {id:retiredMeterId,label:'Đồng hồ đã thay',building_id:id.building,unit_id:id.unit,status:'REPLACED',serial:'SYN-REPLACED'},
+];
+const commonMeterId = randomUUID();
+meterOptions.push({id:commonMeterId,label:'Đồng hồ khu chung',building_id:id.building,unit_id:null,status:'ACTIVE',serial:'SYN-COMMON',version:1});
+const commonOptions = () => ({buildings,units,lease_contracts:[{id:id.lease,label:'Thuê cư trú A',building_id:id.building}],accounts:[{id:id.director,label:'Người duyệt',building_id:id.building}],operations_records:records.map(r=>({...r,label:r.title})),operational_stock_items:[{...stock,label:stock.name}],operational_meters:meterOptions,billing_fee_policy_versions:[],treasury_accounts:[],resident_documents:documents.map(r=>({...r,label:r.title}))});
 const financeOptions = () => ({periods:[period],accounts:[{id:id.account,building_id:id.building,account_number:'BA-R04',status:'ACTIVE'}],payments:[{id:id.payment,building_id:id.building,billing_account_id:id.account,receipt_number:'RCPT-R04',status:'RECEIVED',amount_vnd:100000}],credits:[{id:id.credit,building_id:id.building,billing_account_id:id.account,status:'AVAILABLE',amount_vnd:20000}],invoices:[invoice],deposits:[deposit],staff_accounts:[]});
 let rejectSave=false, currentDataset=null;
 const notice={id:id.notice,domain_event_id:randomUUID(),template_code:'MANDATORY',template_snapshot:{title:'Thông báo bắt buộc R04',body:'Đã đọc vẫn cần xác nhận',requires_ack:true},delivery_status:'PUBLISHED',read_at:'2026-10-11T00:00:00Z',acknowledged_at:null,last_error:null,created_at:'2026-10-11T00:00:00Z'};
@@ -40,6 +53,28 @@ const notice={id:id.notice,domain_event_id:randomUUID(),template_code:'MANDATORY
       if(api==='/auth/login')return respond({access_token:'r04-fixture-session'});
       if(api==='/auth/me')return respond({account_id:id[role],tenant_id:id.site,username:`${role}.review`,full_name:'Người kiểm tra',roles:[role],active_site_id:id.site,allowed_sites:[{id:id.site,code:'GC',name:'GreenCity'}]});
       assert.equal(req.headers().authorization,'Bearer r04-fixture-session');
+      if(meterPhotoMode && api===`/ai/meters/${id.meter}/read-photo` && req.method()==='POST') {
+        assert.equal(url.searchParams.get('building_id'),id.building);
+        assert.ok(url.searchParams.get('read_on'));
+        assert.equal(url.searchParams.get('unit_id'),expectedPhotoUnit);
+        assert.equal(url.searchParams.get('expected_meter_version'),'1');
+        assert.equal(req.headers()['content-type'],'image/png');
+        assert.deepEqual(req.postDataBuffer(),meterPhotoBytes);
+        photoRequests++;
+        if(photoOutcome==='UNAVAILABLE') return reject('Tạm thời chưa đọc được ảnh. Bạn vẫn có thể nhập chỉ số bằng tay.',503);
+        const wrongMeter = photoOutcome==='WRONG_METER';
+        const uncertainDecimal = photoOutcome==='UNCERTAIN_DECIMAL';
+        return respond({
+          meter_id:id.meter, meter_code:'MTR-WATER-01', serial:'SYN-WATER', commodity:'WATER',
+          read_on:url.searchParams.get('read_on'), previous_read_on:'2026-09-10', reference_value:'112.0310',
+          status:wrongMeter||uncertainDecimal?'NEEDS_RECHECK':photoOutcome,
+          value:photoOutcome==='UNREADABLE'?null:photoOutcome==='NEEDS_RECHECK'?'111.1500':'112.0370',
+          observed_unit:wrongMeter?'KWH':photoOutcome==='UNREADABLE'?null:'M3',
+          observed_serial:wrongMeter?'SYN-SIBLING':photoOutcome==='UNREADABLE'?null:'SYN-WATER',
+          warnings:wrongMeter?['UNIT_MISMATCH','SERIAL_MISMATCH']:uncertainDecimal?['DECIMAL_UNCERTAIN']
+            :photoOutcome==='NEEDS_RECHECK'?['BELOW_REFERENCE']:[],
+        });
+      }
       if(req.method()==='POST') {assert.ok(req.headers()['idempotency-key'],api);commands.push({api,body,role,key:req.headers()['idempotency-key']});}
       if(api==='/service-requests')return respond({items:[],page:1,page_size:20,total:0});
       if(api==='/staff/overview')return respond({queues:[],metrics:{},work_items:[],recent_outcomes:[]});
@@ -103,7 +138,10 @@ const notice={id:id.notice,domain_event_id:randomUUID(),template_code:'MANDATORY
         if(req.method()==='POST'){assert.deepEqual(body.manifest.expected_counts,{csv_rows:1,units:1});currentDataset={id:id.dataset,...body,status:'DRAFT',effective_status:'DRAFT',version:1};return respond(currentDataset,201);}return respond({items:currentDataset?[currentDataset]:[]});
       }
       if(p==='/operations/catalog')return respond({items:schemas.records});
-      if(p==='/control/catalog')return respond({items:schemas.controls.map(item=>item.kind==='readings'?{...item,can_assess_consumption:true}:item)});
+      if(p==='/control/catalog')return respond({items:schemas.controls.map(item=>item.kind==='readings'
+        ?{...item,can_assess_consumption:true,can_read_meter_photo:meterPhotoMode,
+          schema:{...item.schema,properties:{...item.schema.properties,unit_id:{type:'string',format:'uuid'}}}}
+        :item)});
       if(p==='/operations/options')return respond(commonOptions());
       if(p==='/operations/records') {
         if(req.method()==='POST'){const row={id:randomUUID(),...body,status:'DRAFT',version:1};records.push(row);return respond(row,201);}return respond({items:records.filter(r=>r.kind===url.searchParams.get('kind'))});
@@ -115,8 +153,21 @@ const notice={id:id.notice,domain_event_id:randomUUID(),template_code:'MANDATORY
       }
       if(p.endsWith('/contract-progress'))return respond({milestones:[{code:'M1',due_on:'2026-11-01',amount_vnd:100000,status:'PENDING',obligation:'Giao đủ vật tư'}],financial:{committed_vnd:100000,payable_vnd:0,paid_vnd:0}});
       if(p==='/operations/meters')return respond({items:[{id:id.meter,building_id:id.building,code:'MTR-WATER-01',status:'ACTIVE',version:1,commodity:'WATER'}]});
+      if(p==='/operations/meters/reading-options') {
+        const building=url.searchParams.get('building_id'), scopedUnit=url.searchParams.get('unit_id');
+        const q=url.searchParams.get('q')?.trim().toLowerCase()||'';
+        const page=Number(url.searchParams.get('page')||1);
+        const matching=meterOptions.filter(meter=>meter.status==='ACTIVE' && meter.building_id===building
+          && (!scopedUnit || meter.unit_id===scopedUnit)
+          && (meter.label.toLowerCase().includes(q)||meter.serial.toLowerCase().includes(q)));
+        return respond({items:matching.slice((page-1)*2,page*2),has_more:matching.length>page*2});
+      }
       if(p==='/operations/readings') {
         if(req.method()==='POST') {
+          if(body.expected_meter_version!==meterOptions[0].version) {
+            return respond({error:{code:'ERR-METER-ASSIGNMENT-CHANGED',
+              message:'Thông tin gắn công tơ đã thay đổi. Hãy tải lại danh sách và chọn lại công tơ.'}},409);
+          }
           const row={id:randomUUID(),...body,building_id:id.building,unit_id:id.unit,building_name:'Tòa A',
             unit_number:'A-101',meter_point:'Hộp kỹ thuật A-101',meter_code:'MTR-WATER-01',status:'SUBMITTED',version:1,anomaly:false};
           readings.unshift(row);
@@ -208,6 +259,114 @@ const notice={id:id.notice,domain_event_id:randomUUID(),template_code:'MANDATORY
     await page.getByText('Mức điển hình bằng không. Ngưỡng tăng tối thiểu là 1 m³ quy đổi theo 30 ngày.',{exact:true}).waitFor();
     check('AI-11','Mức nền bằng không vẫn cảnh báo, không hiển thị phần trăm',await page.getByText('Phát hiện mức tiêu thụ tăng bất thường.',{exact:true}).count()===1&&await page.getByText(/Cao hơn mức điển hình/).count()===0);
   };
+  const checkMeterPhoto=async page=>{
+    await page.getByLabel('Tòa nhà',{exact:true}).selectOption(id.building);
+    await page.getByLabel('Nghiệp vụ',{exact:true}).selectOption('readings');
+    const form=page.locator('form').filter({has:page.getByRole('button',{name:'Lưu hồ sơ',exact:true})});
+    const panel=form.getByRole('group',{name:'Đọc chỉ số công tơ từ ảnh'});
+    const input=form.getByLabel('Chỉ số ghi',{exact:true});
+    const date=form.getByLabel('Ngày ghi chỉ số',{exact:true});
+    const meter=form.getByLabel('Đồng hồ',{exact:true});
+    const evidence=form.getByLabel('Căn cứ / chứng từ');
+    const apply=panel.getByRole('button',{name:'Điền chỉ số vào biểu mẫu'});
+    const upload=panel.getByLabel('Ảnh mặt công tơ',{exact:true});
+    const read=panel.getByRole('button',{name:'Đọc ảnh công tơ',exact:true});
+    await panel.getByText('Chọn công tơ và ngày ghi chỉ số để đọc ảnh.').waitFor();
+    const meterPages = form.getByRole('navigation',{name:'Phân trang công tơ'});
+    await meterPages.getByRole('button',{name:'Trang sau'}).click();
+    const commonOption=meter.locator(`option[value="${commonMeterId}"]`);
+    await commonOption.waitFor({state:'attached'});
+    const meterSearch=form.getByLabel('Tìm theo mã công tơ hoặc số sê-ri');
+    await meterSearch.fill('SYN-WATER');
+    await meter.locator(`option[value="${id.meter}"]`).waitFor({state:'attached'});
+    check('AI-09','Phân trang danh sách công tơ và tìm theo số sê-ri',await commonOption.count()===0);
+    await meterSearch.fill('');
+    await meter.selectOption(id.meter);
+    await date.fill('2026-10-11');
+    const choosePhoto=()=>upload.setInputFiles({name:'synthetic-meter.png',mimeType:'image/png',buffer:meterPhotoBytes});
+    await choosePhoto();
+    await panel.getByRole('img',{name:'Ảnh mặt công tơ đã chọn'}).waitFor();
+    await read.click();
+    await panel.getByText('112.0370 m³',{exact:true}).waitFor();
+    check('AI-09','Hiển thị mốc đối chiếu và chờ nhân viên chọn kết quả',
+      await panel.getByText('112.0310 m³',{exact:true}).isVisible() && await input.inputValue()==='' && readings.length===0);
+    await apply.click();
+    check('AI-09','Điền chính xác phần thập phân mà chưa lưu hồ sơ',await input.inputValue()==='112.0370' && readings.length===0);
+    await input.fill('112.0410');
+    await evidence.fill('SYN-PREVIOUS-METER');
+    photoOutcome='UNAVAILABLE';
+    await read.click();
+    await panel.getByRole('alert').waitFor();
+    check('AI-09','Đọc lại cùng ảnh bị lỗi vẫn giữ chỉ số đã chỉnh và chứng từ',
+      await input.inputValue()==='112.0410' && await evidence.inputValue()==='SYN-PREVIOUS-METER');
+    photoOutcome='SUGGESTION';
+    await meter.selectOption(siblingMeterId);
+    check('AI-09','Đổi công tơ xóa chỉ số đã chỉnh và chứng từ công tơ cũ',
+      await input.inputValue()==='' && await evidence.inputValue()==='' && await panel.getByRole('img').count()===0);
+    await meter.selectOption(id.meter);
+    await choosePhoto();
+    await read.click();
+    await apply.click();
+    await input.fill('112.0420');
+    await evidence.fill('SYN-PREVIOUS-DATE');
+    await date.fill('2026-10-12');
+    check('AI-09','Đổi ngày ghi xóa ảnh, số đã chỉnh từ ảnh và chứng từ',
+      await input.inputValue()==='' && await evidence.inputValue()==='' && await panel.getByRole('img').count()===0);
+
+    await page.getByLabel('Căn hộ',{exact:true}).selectOption(id.unit);
+    expectedPhotoUnit=id.unit;
+    await meter.selectOption(id.meter);
+    check('AI-09','Chỉ hiện công tơ đang hoạt động thuộc căn hộ đã chọn',
+      await meter.locator('option').count()===2 && await meter.locator('option').last().getAttribute('value')===id.meter);
+    await date.fill('2026-10-12');
+    await choosePhoto();
+    photoOutcome='WRONG_METER';
+    await read.click();
+    await panel.getByText(/Đơn vị đo trên ảnh không khớp/).waitFor();
+    await panel.getByText(/Số sê-ri trên ảnh không khớp/).waitFor();
+    check('AI-09','Hiện số sê-ri và đơn vị đọc từ ảnh nhầm, chặn điền gợi ý',
+      await panel.getByText('112.0370 kWh',{exact:true}).isVisible()
+      && await panel.getByText('Số sê-ri đọc từ ảnh SYN-SIBLING',{exact:true}).isVisible()
+      && await apply.count()===0);
+
+    photoOutcome='NEEDS_RECHECK';
+    await read.click();
+    await panel.getByText(/Chỉ số thấp hơn mốc đối chiếu/).waitFor();
+    check('AI-09','Số thấp hơn kỳ trước được cảnh báo và không thể điền từ gợi ý',await apply.count()===0);
+
+    photoOutcome='UNCERTAIN_DECIMAL';
+    await read.click();
+    await panel.getByText(/chưa xác định rõ phần thập phân/).waitFor();
+    check('AI-09','Công tơ nước thiếu căn cứ về phần thập phân phải kiểm tra lại',await apply.count()===0);
+
+    photoOutcome='UNREADABLE';
+    await read.click();
+    await panel.getByText(/Chưa đọc rõ chỉ số/).waitFor();
+    check('AI-09','Ảnh không đọc được vẫn cho phép nhập tay',await input.isEnabled() && await apply.count()===0);
+
+    photoOutcome='UNAVAILABLE';
+    await read.click();
+    await panel.getByRole('alert').waitFor();
+    await input.fill('112.0415');
+    await evidence.fill('SYN-PHOTO-BROWSER');
+    meterOptions[0].version++;
+    await form.getByRole('button',{name:'Lưu hồ sơ',exact:true}).click();
+    await page.getByRole('alert').filter({hasText:'Thông tin gắn công tơ đã thay đổi.'}).waitFor();
+    check('AI-09','Từ chối bản nháp được tạo trên phiên bản gắn cũ',readings.length===0);
+    await form.getByRole('button',{name:'Tải lại danh sách và chọn lại công tơ'}).click();
+    await meter.selectOption(id.meter);
+    check('AI-09','Tải lại yêu cầu nhập lại chỉ số và căn cứ',await input.inputValue()==='' && await evidence.inputValue()==='');
+    await input.fill('112.0415');
+    await evidence.fill('SYN-PHOTO-BROWSER');
+    await form.getByRole('button',{name:'Lưu hồ sơ',exact:true}).click();
+    await page.getByRole('button',{name:'Xác minh độc lập',exact:true}).waitFor();
+    check('AI-09','Lỗi đọc ảnh không cản việc lưu chỉ số tay để chờ xác minh',
+      photoRequests===8 && readings.length===1 && readings[0].unit_id===id.unit && readings[0].value==='112.0415'
+      && readings[0].status==='SUBMITTED');
+    check('AI-09','Lệnh lưu gửi đúng căn hộ đã chọn',
+      commands.filter(command=>command.api==='/portal/operations/readings').at(-1)?.body.unit_id===id.unit
+      && readings[0].expected_meter_version===2);
+  };
   const checkReadingPages=async page=>{
     const primary=readings[0];
     const older=Array.from({length:25},(_,index)=>({...primary,id:randomUUID(),status:'VERIFIED',evidence_reference:`BROWSER-OLDER-${index+1}`}));
@@ -228,6 +387,14 @@ const notice={id:id.notice,domain_event_id:randomUUID(),template_code:'MANDATORY
   };
   try {
     const admin=await open('admin');
+    if(meterPhotoMode) {
+      await tab(admin,'Vận hành và nguồn lực');
+      await checkMeterPhoto(admin);
+      assert.deepEqual({ errors, unexpected }, { errors: [], unexpected: [] });
+      check('COMMON','Không có lỗi trình duyệt hay yêu cầu ngoài fixture');
+      console.log(`AI-09 UX: ${checks.length} checks passed.`);
+      return;
+    }
     if(process.argv.includes('--meter-assessment')) {
       await tab(admin,'Vận hành và nguồn lực');
       await checkMeterAssessment(admin);

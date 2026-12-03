@@ -50,6 +50,10 @@ const API_ERRORS = {
   'ERR-SCOPE-NOTFOUND': HTTP_ERRORS[404],
   'ERR-INVALID-RESPONSE': ['Không thể đọc phản hồi từ máy chủ.', 'The server response could not be read.'],
   'ERR-METER-ASSESSMENT-DISABLED': ['Tính năng đánh giá mức tiêu thụ chưa được bật.', 'Consumption assessment is disabled.'],
+  'ERR-METER-ASSIGNMENT-CHANGED': ['Thông tin gắn công tơ đã thay đổi. Hãy tải lại danh sách và chọn lại công tơ.', 'The meter assignment has changed. Reload the list and select the meter again.'],
+  'ERR-METER-UNIT': ['Công tơ không thuộc căn hộ đã chọn. Hãy tải lại danh sách công tơ.', 'The meter is outside the selected unit. Reload the meter list.'],
+  'ERR-METER-PHOTO-DISABLED': ['Tính năng đọc ảnh công tơ chưa được bật.', 'Meter photo reading is disabled.'],
+  'ERR-METER-PHOTO-UNAVAILABLE': ['Tạm thời chưa đọc được ảnh. Bạn vẫn có thể nhập chỉ số bằng tay.', 'The photo could not be read. You can still enter the reading manually.'],
 };
 
 export function errorMessage(error) {

@@ -7,7 +7,7 @@ from uuid import UUID, uuid4
 
 from fastapi import APIRouter, Depends, Header, Query, Request, Response
 from fastapi.responses import FileResponse
-from sqlalchemy import false, func, or_, select, true
+from sqlalchemy import false, func, or_, select, true, tuple_
 
 from app.core.exceptions import AppError
 from app.core.policy import UserContext, get_current_user_context, scope_not_found
@@ -77,6 +77,8 @@ from app.services.r2 import (
     utc_now,
     validate_image_evidence,
 )
+from app.services.evidence_photo_quality import NEAR_DUPLICATE_LOOKBACK, PhotoAssessment, assess_evidence_photo
+from app.services.photo_images import IMAGE_FORMATS, ImageSource
 from app.services.private_storage import verified_private_path, write_private_bytes
 from app.services.resident_request_followup import (
     REDISPATCH_NOTICE, RECHECK_EVENT, RESULT_NOTICE, ensure_no_pending_recheck, notify_request_followup, open_request_complaints,
@@ -808,6 +810,81 @@ def list_work_order_evidence(
             Attachment.mime_type.in_(("image/png", "image/jpeg")),
         ).order_by(Attachment.created_at, Attachment.id)).all()
         return [AttachmentView.model_validate(attachment) for attachment in attachments]
+
+
+def _can_check_evidence_photo(context: UserContext, order: WorkOrder) -> bool:
+    if order.status == "IN_PROGRESS":
+        return order.assigned_to_id == context.account_id and bool(
+            context.matching_grants(frozenset({"technician"}), order.building_id)
+        )
+    return (
+        order.status == "WAITING_ACCEPTANCE"
+        and order.assigned_to_id != context.account_id
+        and bool(context.matching_grants(frozenset({"technical_lead", "cskh"}), order.building_id))
+    )
+
+
+@router.get("/work-orders/{work_order_id}/evidence/quality")
+def work_order_photo_check_options(
+    request: Request, response: Response, work_order_id: UUID,
+    current_user: UserContext = Depends(get_current_user_context),
+) -> dict[str, bool]:
+    response.headers["Cache-Control"] = "private, no-store"
+    with request.app.state.database.get_session() as session:
+        order = scoped_work_order(session, current_user, work_order_id)
+        _assert_work_order_view(current_user, order)
+        return {"enabled": request.app.state.settings.ai_evidence_photo_check_enabled
+                and _can_check_evidence_photo(current_user, order)}
+
+
+@router.post("/work-orders/{work_order_id}/evidence/{attachment_id}/quality", response_model=PhotoAssessment)
+def work_order_photo_check(
+    request: Request, response: Response, work_order_id: UUID, attachment_id: UUID, body: VersionCommand,
+    current_user: UserContext = Depends(get_current_user_context),
+):
+    from app.api.assistant import consume_request_budget
+
+    settings = request.app.state.settings
+    database = request.app.state.database
+
+    def load_source(session, context):
+        order = scoped_work_order(session, context, work_order_id)
+        _assert_work_order_view(context, order)
+        require_version(order.version, body.expected_version)
+        if not _can_check_evidence_photo(context, order):
+            raise scope_not_found()
+        if not settings.ai_evidence_photo_check_enabled:
+            raise AppError("ERR-EVIDENCE-PHOTO-CHECK-DISABLED", "Tính năng kiểm tra ảnh chưa được bật.", 503)
+        photo_query = select(Attachment).where(
+            Attachment.work_order_id == order.id, Attachment.tenant_id == order.tenant_id,
+            Attachment.site_id == order.site_id, Attachment.building_id == order.building_id,
+            Attachment.is_quarantined.is_(False), Attachment.mime_type.in_(tuple(IMAGE_FORMATS)),
+            Attachment.size_bytes.between(1, MAX_EVIDENCE_BYTES),
+        )
+        attachment = session.scalar(photo_query.where(Attachment.id == attachment_id))
+        if attachment is None:
+            raise scope_not_found()
+        previous = session.scalars(photo_query.where(
+            tuple_(Attachment.created_at, Attachment.id) < (attachment.created_at, attachment.id),
+        ).order_by(
+            (Attachment.sha256 == attachment.sha256).desc(), Attachment.created_at.desc(), Attachment.id.desc(),
+        ).limit(NEAR_DUPLICATE_LOOKBACK)).all()
+
+        def photo_source(row):
+            return ImageSource(row.id, row.version, row.storage_key, row.mime_type, row.size_bytes, row.sha256)
+
+        return photo_source(attachment), tuple(map(photo_source, previous))
+
+    with database.get_session() as session:
+        snapshot = load_source(session, current_user)
+        consume_request_budget(session, current_user.account_id)
+    assessment = assess_evidence_photo(settings.private_storage_path, *snapshot)
+    current_scope = get_current_user_context(request, request.headers.get("Authorization"))
+    with database.get_session() as session:
+        if load_source(session, current_scope) != snapshot:
+            raise AppError("ERR-CONFLICT", "Ảnh đã thay đổi. Hãy tải lại phiếu để kiểm tra.", 409)
+    response.headers["Cache-Control"] = "private, no-store"
+    return assessment
 
 
 @router.get("/work-orders/{work_order_id}/cost-lines", response_model=list[CostLineView])

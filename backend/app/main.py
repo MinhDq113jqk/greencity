@@ -30,6 +30,7 @@ from app.api.portal_control import router as portal_control_router
 from app.api.account_administration import router as account_administration_router
 from app.api.resident_registration import router as resident_registration_router
 from app.api.operational_ledgers import router as operational_ledgers_router
+from app.api.meter_photo import router as meter_photo_router
 from app.api.operations_records import router as operations_records_router
 from app.api.sad_work import router as sad_work_router
 from app.api.operational_reports import router as operational_reports_router
@@ -55,9 +56,12 @@ def create_app(settings: Settings | None = None, database: Database | None = Non
                 if settings.assistant_enabled:
                     gemini_http = await resources.enter_async_context(httpx.AsyncClient())
                     app.state.gemini_client = GeminiClient(gemini_http)
-                if settings.assistant_triage_enabled or settings.assistant_knowledge_enabled:
+                if settings.assistant_triage_enabled or settings.assistant_knowledge_enabled or settings.ai_meter_ocr_enabled:
                     local_http = await resources.enter_async_context(httpx.AsyncClient(trust_env=False))
-                    app.state.local_assistant_client = LocalAssistantClient(local_http)
+                    app.state.local_assistant_client = LocalAssistantClient(
+                        local_http, vision_port=settings.assistant_vision_port, vision_model=settings.assistant_vision_model,
+                        vision_timeout=settings.assistant_vision_timeout_seconds,
+                    )
                 yield
         finally:
             if database is None:
@@ -101,6 +105,7 @@ def create_app(settings: Settings | None = None, database: Database | None = Non
     from app.api.staff_provisioning import router as staff_provisioning_router
     app.include_router(staff_provisioning_router, prefix="/api/v1")
     app.include_router(maintenance_router, prefix="/api/v1")
+    app.include_router(meter_photo_router, prefix="/api/v1")
     app.include_router(cleaning_router, prefix="/api/v1")
     app.include_router(security_router, prefix="/api/v1")
     app.include_router(billing_router, prefix="/api/v1")

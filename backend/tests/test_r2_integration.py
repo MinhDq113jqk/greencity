@@ -4,9 +4,11 @@ import hashlib
 import os
 import secrets
 import time
+from pathlib import Path
 from uuid import uuid4
 
 import pytest
+from alembic.script import ScriptDirectory
 from fastapi.testclient import TestClient
 from sqlalchemy import func, select, text
 from sqlalchemy.exc import DBAPIError
@@ -50,18 +52,20 @@ PNG = (b"\x89PNG\r\n\x1a\n" + b"r2-synthetic-evidence"
 
 
 @pytest.fixture(scope="module")
-def r2_case():
+def r2_case(request):
     settings = Settings()
     assert settings.app_env == "test"
     assert settings.sqlalchemy_url().host == "127.0.0.1"
     database = Database(settings)
-    connection = database.engine.connect()
-    transaction = connection.begin()
-    database.sessions = sessionmaker(
-        bind=connection,
-        expire_on_commit=False,
-        join_transaction_mode="create_savepoint",
-    )
+    connection = None
+    if getattr(request, "param", None) != "independent_sessions":
+        connection = database.engine.connect()
+        transaction = connection.begin()
+        database.sessions = sessionmaker(
+            bind=connection,
+            expire_on_commit=False,
+            join_transaction_mode="create_savepoint",
+        )
     password = secrets.token_urlsafe(24)
     with database.get_session() as session:
         tenant = Tenant(name=f"R2 fixture {uuid4()}")
@@ -164,8 +168,9 @@ def r2_case():
             "categories": categories,
             "auth": auth,
         }
-    transaction.rollback()
-    connection.close()
+    if connection is not None:
+        transaction.rollback()
+        connection.close()
     database.close()
 
 
@@ -603,7 +608,8 @@ def test_technical_inbox_opens_exact_offer_and_tracks_pending_work(r2_case):
 def test_r2_readiness_reports_migrated_head(r2_case):
     response = r2_case["client"].get("/api/v1/readiness")
     assert response.status_code == 200
-    assert response.json()["schema_revision"] == "0033"
+    expected_head = ScriptDirectory(str(Path(__file__).resolve().parents[1] / "alembic")).get_current_head()
+    assert response.json()["schema_revision"] == expected_head
 
 
 def test_r2_request_idempotency_and_scope_are_enforced(r2_case):

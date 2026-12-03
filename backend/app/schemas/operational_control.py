@@ -20,6 +20,8 @@ class MeterInput(PortalInput):
 
 class ReadingInput(PortalInput):
     meter_id: UUID
+    unit_id: UUID | None = None
+    expected_meter_version: int | None = Field(default=None, ge=1)
     read_on: date
     value: Decimal = Field(ge=0, max_digits=18, decimal_places=4)
     evidence_reference: str = Field(min_length=3, max_length=300)

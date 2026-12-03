@@ -25,6 +25,7 @@ const requestRecord = {
 };
 let workOrders = [];
 let evidence = [];
+let failPhotoPreview = false;
 let publishedResult;
 let costLines = [];
 let checklist = [];
@@ -162,11 +163,19 @@ async function openAs(browser, role, openRequest = true) {
       ]));
     }
     if (url.pathname.endsWith(`/work-orders/${workOrders[0]?.id}/evidence`) && req.method() === 'GET') return route.fulfill(json(evidence));
+    if (url.pathname.endsWith(`/work-orders/${workOrders[0]?.id}/evidence/quality`)) return route.fulfill(json({ enabled: true }));
+    if (evidence[0] && url.pathname.endsWith(`/work-orders/${workOrders[0]?.id}/evidence/${evidence[0].id}/quality`)) {
+      if (req.method() !== 'POST' || req.postDataJSON()?.expected_version !== workOrders[0].version) {
+        return route.fulfill(json({ detail: { message: 'Phiếu đã thay đổi.' } }, 409));
+      }
+      return route.fulfill(json({ issues: ['TOO_DARK'], compared_photo_id: null }));
+    }
     const attachment = url.pathname.match(/\/attachments\/([^/]+)\/(signed-link|content)$/);
     if (attachment && evidence.some(item => item.id === attachment[1])) {
       if (attachment[2] === 'signed-link') {
         return route.fulfill(json({ url: `/api/v1/attachments/${attachment[1]}/content?signed_token=local-test` }));
       }
+      if (failPhotoPreview) return route.fulfill(json({ error: { code: 'ERR-ATTACHMENT', message: 'Chưa có ảnh để xem.' } }, 404));
       return route.fulfill({ status: 200, contentType: 'image/png', body: png });
     }
     if (url.pathname.endsWith(`/work-orders/${workOrders[0]?.id}/evidence`) && req.method() === 'POST') {
@@ -346,6 +355,22 @@ async function openInbox(page) {
     await reviewDialog.getByRole('button', { name: 'Xem ảnh', exact: true }).click();
     await review.page.waitForFunction(() => document.querySelector('.workflow-evidence-preview')?.naturalWidth > 0);
     check('Lead can inspect the private evidence in the same dialog');
+    await reviewDialog.getByRole('button', { name: 'Kiểm tra chất lượng ảnh' }).click();
+    await reviewDialog.getByRole('status').getByText('Ảnh có thể quá tối.', { exact: false }).waitFor();
+    check('Photo warnings are visible and still allow the lead to accept the work',
+      await reviewDialog.getByRole('button', { name: 'Nghiệm thu kỹ thuật', exact: true }).isEnabled());
+    await reviewDialog.getByRole('button', { name: 'Ẩn ảnh', exact: true }).click();
+    check('Closing the photo preview clears the result',
+      await reviewDialog.getByText('Ảnh có thể quá tối.', { exact: false }).count() === 0);
+    failPhotoPreview = true;
+    await reviewDialog.getByRole('button', { name: 'Xem ảnh', exact: true }).click();
+    await reviewDialog.getByRole('alert').getByText(/Chưa mở được ảnh xem trước/).waitFor();
+    await reviewDialog.getByRole('button', { name: 'Kiểm tra chất lượng ảnh' }).click();
+    await reviewDialog.getByRole('status').getByText('Ảnh có thể quá tối.', { exact: false }).waitFor();
+    check('Lead can run a server photo check after the preview fails',
+      await reviewDialog.getByRole('button', { name: 'Nghiệm thu kỹ thuật', exact: true }).isEnabled());
+    failPhotoPreview = false;
+    await reviewDialog.getByRole('button', { name: 'Ẩn ảnh', exact: true }).click();
     await reviewDialog.getByRole('button', { name: 'Yêu cầu làm lại', exact: true }).click();
     await reviewDialog.getByLabel('Nội dung cần làm lại').fill('Kiểm tra thêm công tắc ở tầng ba.');
     await reviewDialog.getByRole('button', { name: 'Gửi yêu cầu làm lại' }).click();

@@ -1550,6 +1550,24 @@ export function createApiClient({
       return downloadFile(payload.url, { signal, fallbackFilename: 'anh-ket-qua' });
     },
 
+    async getWorkOrderPhotoCheckOptions(workOrderId, { signal } = {}) {
+      const { payload } = await request(`/work-orders/${encodeURIComponent(workOrderId)}/evidence/quality`, { signal });
+      return payload;
+    },
+
+    async checkWorkOrderPhoto(workOrderId, photoId, expectedVersion, { signal } = {}) {
+      const { payload, correlationId } = await request(
+        `/work-orders/${encodeURIComponent(workOrderId)}/evidence/${encodeURIComponent(photoId)}/quality`,
+        { method: 'POST', body: { expected_version: expectedVersion }, signal },
+      );
+      const codes = ['UNREADABLE', 'TOO_DARK', 'LOW_DETAIL', 'EXACT_DUPLICATE', 'POSSIBLE_DUPLICATE'];
+      if (!Array.isArray(payload?.issues) || !payload.issues.every(issue => codes.includes(issue))
+        || (payload.compared_photo_id !== null && typeof payload.compared_photo_id !== 'string')) {
+        throw new ApiError('Máy chủ trả về kết quả kiểm tra ảnh không hợp lệ.', { code: 'ERR-INVALID-RESPONSE', correlationId });
+      }
+      return payload;
+    },
+
     async createWorkOrderCostLine(workOrderId, values, { idempotencyKey, signal } = {}) {
       if (!workOrderId || typeof idempotencyKey !== 'string' || !idempotencyKey.trim()) throw new TypeError('workOrderId and idempotencyKey are required');
       const body = {
@@ -1632,6 +1650,30 @@ export function createApiClient({
     async listMaintenanceBuildings({ signal } = {}) {
       const result = await request('/maintenance/buildings', { signal });
       return assertMaintenanceBuildings(result.payload, result.correlationId);
+    },
+
+    async readMeterPhoto({ meterId, buildingId, unitId, meterVersion, readOn, file, signal }) {
+      const query = new URLSearchParams({ building_id: buildingId, read_on: readOn });
+      if (unitId) query.set('unit_id', unitId);
+      if (meterVersion != null) query.set('expected_meter_version', String(meterVersion));
+      const { payload, correlationId } = await request(`/ai/meters/${encodeURIComponent(meterId)}/read-photo?${query}`, {
+        method: 'POST', rawBody: file, contentType: file.type, signal,
+      });
+      const decimal = value => typeof value === 'string' && /^[0-9]{1,14}(\.[0-9]{1,4})?$/.test(value);
+      if (payload?.meter_id !== meterId || payload.read_on !== readOn
+        || typeof payload.meter_code !== 'string' || typeof payload.serial !== 'string'
+        || !['WATER', 'ELECTRICITY'].includes(payload.commodity)
+        || !['SUGGESTION', 'NEEDS_RECHECK', 'UNREADABLE'].includes(payload.status)
+        || !decimal(payload.reference_value) || !Array.isArray(payload.warnings)
+        || !payload.warnings.every(warning => typeof warning === 'string')
+        || (payload.previous_read_on !== null && typeof payload.previous_read_on !== 'string')
+        || (payload.observed_serial !== null && typeof payload.observed_serial !== 'string')
+        || ![null, 'M3', 'KWH', 'OTHER'].includes(payload.observed_unit)
+        || (payload.status === 'SUGGESTION' && payload.warnings.length > 0)
+        || (payload.status === 'UNREADABLE' ? payload.value !== null : !decimal(payload.value))) {
+        throw new ApiError('Kết quả đọc ảnh công tơ không đúng định dạng.', { code: 'ERR-INVALID-RESPONSE', correlationId });
+      }
+      return payload;
     },
 
     async listMaintenanceAssets(buildingId, { signal } = {}) {

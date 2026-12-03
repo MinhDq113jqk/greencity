@@ -1,4 +1,5 @@
 import { messageLocale, codeLabel, message as copyText, phrase } from "../preferences/messages.js";
+import { WorkOrderPhotoCheck } from './WorkOrderPhotoCheck';
 import { SourceLinks } from './SadCompletionPanels';
 import { RequestConversation } from './PortalPanels';
 import { RequestPhoto } from './RequestPhoto';
@@ -496,14 +497,11 @@ export function WorkOrderCard({ account, client, workOrder, busy, setBusy, setEr
       if (controller.signal.aborted) return;
       preview = URL.createObjectURL(blob);
       setPhoto({ id: photoId, url: preview });
-    }).catch(failure => {
-      if (!controller.signal.aborted) {
-        setPhotoId(null);
-        setError(failure);
-      }
+    }).catch(() => {
+      if (!controller.signal.aborted) setPhoto({ id: photoId, error: true });
     });
     return () => { controller.abort(); if (preview) URL.revokeObjectURL(preview); };
-  }, [client, photoId, setError]);
+  }, [client, photoId]);
 
   const loadDetails = useCallback(async signal => {
     const [nextEvidence, nextCosts] = await Promise.all([
@@ -577,6 +575,8 @@ export function WorkOrderCard({ account, client, workOrder, busy, setBusy, setEr
 
   const status = workOrder.status;
   const canReview = isLead && workOrder.assigned_to_id !== account.accountId && status === 'WAITING_ACCEPTANCE';
+  const canCheckPhoto = (canPerform && status === 'IN_PROGRESS') || canReview ||
+    (isCskh && status === 'WAITING_ACCEPTANCE' && workOrder.assigned_to_id !== account.accountId);
   const assignmentPending = workOrder.assignment_pending === true;
   const unfinished = workOrder.checklist.filter(item => item.is_required && !item.is_completed).length;
   const needsPhoto = !workOrder.maintenance_occurrence_id && workOrder.evidence_count === 0;
@@ -619,7 +619,13 @@ export function WorkOrderCard({ account, client, workOrder, busy, setBusy, setEr
             setPhotoId(photoId === item.id ? null : item.id);
           }} aria-expanded={photoId === item.id}>{copyText(photoId === item.id ? 'Ẩn ảnh' : 'Xem ảnh')}</button></div>)}
         {photoId && photo?.id !== photoId && <p role="status">{copyText('Đang tải ảnh…')}</p>}
-        {photoId && photo?.id === photoId && <img className="workflow-evidence-preview" src={photo.url} alt={copyText('Ảnh kết quả công việc')} />}
+        {photoId && photo?.id === photoId && (photo.error
+          ? <p role="alert">{copyText('Chưa mở được ảnh xem trước. Hãy đóng và mở lại ảnh để thử lại.')}</p>
+          : <img className="workflow-evidence-preview" src={photo.url} alt={copyText('Ảnh kết quả công việc')}
+              onError={() => setPhoto(current => current === photo ? { id: photoId, error: true } : current)} />)}
+        {canCheckPhoto && photoId && <WorkOrderPhotoCheck
+          key={`${workOrder.id}:${workOrder.version}:${photoId}`} client={client} orderId={workOrder.id}
+          version={workOrder.version} photoId={photoId} evidence={evidence} disabled={Boolean(busy)} />}
         {canPerform && status === 'IN_PROGRESS' && <label className="workflow-file-button"><Upload size={15} />{copyText("Tải ảnh")}<input ref={fileRef} type="file" accept="image/png,image/jpeg" onChange={uploadEvidence} disabled={Boolean(busy)} /></label>}
       </section>
     </div>

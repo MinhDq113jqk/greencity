@@ -88,6 +88,22 @@ Chọn gợi ý để điền ô chọn, sau đó xác nhận bằng nút **Gắ
 năng gợi ý đối chiếu bằng quy tắc trên máy chủ và dùng cùng quy trình phân bổ
 hiện có sau khi nhân viên gắn khoản thu.
 
+**Đọc chỉ số công tơ từ ảnh và kiểm tra ảnh nghiệm thu (AI-09)**
+
+Để đọc chỉ số từ ảnh, đặt `AI_METER_OCR_ENABLED=true` trong `backend/.env`
+và chạy máy chủ mô hình nhận ảnh có điểm cuối tương thích OpenAI trên
+`127.0.0.1`. Cổng, tên mô hình và thời gian chờ dùng các biến
+`ASSISTANT_VISION_PORT`, `ASSISTANT_VISION_MODEL` và
+`ASSISTANT_VISION_TIMEOUT_SECONDS`. Khởi động lại backend sau khi cấu hình.
+Trong **Vận hành và nguồn lực → Chỉ số**, chọn công tơ và ngày ghi, tải ảnh
+JPEG hoặc PNG tối đa 5 MB, rồi chọn **Đọc ảnh công tơ**. Đối chiếu gợi ý
+trước khi điền. Lưu hồ sơ và xác minh chỉ số theo nghiệp vụ hiện hành.
+
+Để kiểm tra ảnh trên phiếu kỹ thuật, đặt `AI_EVIDENCE_PHOTO_CHECK_ENABLED=true`
+và khởi động lại backend. Mở **Bằng chứng ảnh → Xem ảnh → Kiểm tra chất
+lượng ảnh**. Cảnh báo ảnh tối, thiếu chi tiết hoặc lặp hỗ trợ người thực
+hiện và người nghiệm thu. Bước này xử lý ảnh cục bộ trên bộ xử lý trung tâm.
+
 Để thử **Đánh giá mức tiêu thụ**, đặt `AI_ANOMALY_ENABLED=true` trong
 `backend\.env` và khởi động lại máy chủ ứng dụng. Vào **Dịch vụ cư dân →
 Vận hành và nguồn lực → Chỉ số** rồi lọc theo tòa nhà hoặc căn hộ. Dùng mã công

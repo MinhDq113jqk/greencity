@@ -32,6 +32,11 @@ class Settings(BaseSettings):
     # Provider use is held off until quota, budget, and retention policy is approved.
     assistant_enabled: bool = False
     assistant_triage_enabled: bool = False
+    ai_meter_ocr_enabled: bool = False
+    ai_evidence_photo_check_enabled: bool = False
+    assistant_vision_port: int = Field(default=9932, ge=1, le=65535)
+    assistant_vision_model: str = Field(default="greencity-vision", min_length=1, max_length=100)
+    assistant_vision_timeout_seconds: int = Field(default=35, ge=5, le=60)
     ai_payment_match_enabled: bool = False
     ai_anomaly_enabled: bool = False
     ai_anomaly_min_water_m3_per_30_days: Decimal = Field(default=Decimal('1'), gt=0, max_digits=18, decimal_places=4)

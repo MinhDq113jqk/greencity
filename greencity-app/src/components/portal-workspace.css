@@ -87,6 +87,14 @@
 .portal-history li strong, .portal-history li span { display: block; line-height: 1.6; overflow-wrap: anywhere; }
 .portal-history li strong { color: var(--primary); font-size: 13px; }
 .portal-detail, .portal-conversation { border-top: 1px solid var(--line); margin-top: 16px; padding-top: 16px; }
+.meter-photo-panel { min-inline-size: 0; }
+.meter-photo-preview {
+  display: block;
+  max-inline-size: min(100%, 28rem);
+  max-block-size: 16rem;
+  object-fit: contain;
+  margin-block: 12px;
+}
 .portal-permissions { border: 1px solid var(--line); border-radius: 11px; padding: 14px; background: var(--surface-subtle); }
 .portal-permissions label { display: flex; align-items: center; gap: 8px; min-height: 44px; }
 .portal-terms { padding: 14px 16px; background: var(--badge-blue-bg); border: 1px solid var(--badge-blue-line); border-radius: 10px; color: var(--badge-blue-ink); }

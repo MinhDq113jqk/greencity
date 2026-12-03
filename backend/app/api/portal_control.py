@@ -18,13 +18,14 @@ from app.schemas.resident_portal import PortalAction, VehicleInput
 from app.schemas.portal_control import AccessCardInput
 from app.services.r2 import require_version, utc_now
 from app.services.resident_portal import command, scoped, scope_values, staff_conditions, unit_for, view, resident
-from app.services.operational_control import building_scope, load, event, state, data_model, as_uuid, MANAGEMENT, SECURITY
+from app.services.operational_control import building_scope, load, event, state, data_model, as_uuid, MANAGEMENT, SECURITY, TECHNICAL
 
 router = APIRouter(prefix='/portal/control', tags=['Operational control'])
 
 
 @router.get('/catalog')
 def control_catalog(request: Request, context: UserContext = Depends(get_current_user_context)):
+    can_enter_meter_readings = any(role in TECHNICAL for role in context.roles)
     from app.schemas.operational_control import MeterInput, ReadingInput, StockInput, StockCommand, TreasuryInput, ExpenseInput
     from app.schemas.sad_work import MeterAssignmentInput
     from app.schemas.portal_control import InvitationInput
@@ -35,9 +36,11 @@ def control_catalog(request: Request, context: UserContext = Depends(get_current
     from app.schemas.resident_portal import PortalInput
     specs.append(('commercial-ledgers', PortalInput, ('admin', 'director', 'accountant')))
     return {'items': [{'kind': name, 'schema': schema.model_json_schema(),
-        'can_create': name != 'commercial-ledgers' and (name not in ('meters', 'readings') or any(r in context.roles for r in ('admin', 'director', 'technical_lead'))),
+        'can_create': name != 'commercial-ledgers' and (name not in ('meters', 'readings') or can_enter_meter_readings),
         'can_bill': name == 'readings' and any(r in context.roles for r in ('admin', 'director', 'accountant')),
-        **({'can_assess_consumption': request.app.state.settings.ai_anomaly_enabled} if name == 'readings' else {})}
+        **({'can_assess_consumption': request.app.state.settings.ai_anomaly_enabled,
+            'can_read_meter_photo': can_enter_meter_readings and request.app.state.settings.ai_meter_ocr_enabled}
+           if name == 'readings' else {})}
         for name, schema, roles in specs if any(r in context.roles for r in roles)]}
 
 
