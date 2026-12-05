@@ -24,6 +24,7 @@ let incidents = [];
 const errors = [];
 const checks = [];
 const callMethods = [];
+let draftMode = 'MODEL';
 const respond = (payload, status = 200) => ({
   status,
   headers: { 'Content-Type': 'application/json', 'X-Correlation-ID': correlationId },
@@ -51,8 +52,19 @@ async function openAs(browser, role) {
     if (url.pathname.endsWith('/service-requests')) return route.fulfill(respond({ items: [], page: 1, page_size: 20, total: 0 }));
     if (url.pathname.endsWith('/notifications')) return route.fulfill(respond({ items: [] }));
     if (url.pathname.endsWith('/security/patrol-points')) return route.fulfill(respond([point]));
-    if (url.pathname.endsWith('/security/assignees')) return route.fulfill(respond([{ id: securityId, full_name: 'Nhân viên an ninh A' }]));
-    if (url.pathname.endsWith('/security/dashboard')) return route.fulfill(respond({ shifts: shift ? [shift] : [], exceptions: [], incidents }));
+    if (url.pathname.endsWith('/security/assignees')) {
+      if (role === 'security') assert.equal(url.searchParams.get('shift_id'), shiftId);
+      return route.fulfill(respond([{ id: securityId, full_name: 'Nhân viên an ninh A' }]));
+    }
+    if (url.pathname.endsWith('/security/dashboard')) return route.fulfill(respond({ shifts: shift ? [shift] : [], exceptions: [], incidents, handoff_draft_enabled: true }));
+    if (url.pathname.endsWith('/ai/security/shift-handoff-summary')) {
+      assert.deepEqual(body, { shift_id: shiftId, expected_version: shift.version });
+      return route.fulfill(respond({ shift_id: shiftId, shift_version: shift.version, as_of: '2026-09-27T01:10:00Z',
+        mode: draftMode, summary: 'Tuần tra: 1 lượt chờ ghi nhận.', sources: [
+          { kind: 'patrol', count: 1, items: [{ id: windowId, reference: point.code, occurred_at: window.window_start_at }] },
+          { kind: 'visitor', count: 0, items: [] }, { kind: 'incident', count: 0, items: [] },
+        ] }));
+    }
     if (url.pathname.endsWith('/security/shifts') && request.method() === 'POST') {
       check('shift creation sends the server-issued point and assignee ids', body.building_id === buildingId && body.assignee_id === securityId && body.patrol_windows[0].patrol_point_id === pointId);
       const patrol = body.patrol_windows[0];
@@ -157,6 +169,33 @@ async function openAs(browser, role) {
     await operator.page.getByRole('button', { name: 'Bắt đầu ca', exact: true }).click();
     await operator.page.getByText('Đang trực', { exact: true }).waitFor();
     check('assigned security worker starts the shift', shift.status === 'IN_PROGRESS');
+    const drafts = operator.page.getByRole('region', { name: 'Bản nháp bàn giao' });
+    const summary = operator.page.getByLabel('Tóm tắt bàn giao');
+    const generate = drafts.getByRole('button', { name: 'Tạo bản nháp bàn giao' });
+    const apply = drafts.getByRole('button', { name: 'Chèn vào tóm tắt bàn giao' });
+    await summary.fill('Đang viết nội dung của tôi.');
+    await generate.click();
+    await apply.waitFor();
+    check('a draft is scoped to the shift and leaves existing text and history alone',
+      await apply.isDisabled() && await summary.inputValue() === 'Đang viết nội dung của tôi.' && !shift.handoffs.length);
+    await drafts.getByText(/Lượt tuần tra.*1 bản ghi nguồn/).click();
+    await drafts.getByRole('button', { name: point.code, exact: true }).click();
+    check('the patrol source opens the actual patrol record',
+      await operator.page.evaluate(() => document.activeElement?.id) === `security-patrol-${windowId}`);
+    draftMode = 'RULES';
+    await generate.click();
+    await drafts.getByRole('status').getByText(/Tổng hợp theo mẫu/).waitFor();
+    await summary.fill('');
+    await apply.click();
+    check('rule fallback can be inserted without storing the handoff',
+      await summary.inputValue() === 'Tuần tra: 1 lượt chờ ghi nhận.' && !shift.handoffs.length);
+    await summary.fill('Đã xem lại bản nháp bàn giao.');
+    await operator.page.getByLabel('Người nhận').focus();
+    await operator.page.getByLabel('Người nhận').selectOption(securityId);
+    await operator.page.getByRole('button', { name: 'Bàn giao', exact: true }).click();
+    await operator.page.getByText('Đã thêm bản ghi bàn giao.', { exact: true }).waitFor();
+    check('the assigned operator saves only the explicitly reviewed summary',
+      shift.handoffs.length === 1 && shift.handoffs[0].summary === 'Đã xem lại bản nháp bàn giao.');
     await operator.context.close();
     await director.page.getByRole('button', { name: 'Làm mới', exact: true }).click();
     await director.page.getByText('Đang trực', { exact: true }).waitFor();
@@ -174,7 +213,7 @@ async function openAs(browser, role) {
     await director.page.getByText('Đã ghi nhận đến điểm tuần tra.', { exact: true }).waitFor();
     await director.page.getByRole('button', { name: 'Hoàn thành', exact: true }).click();
     await director.page.getByText('Đã tuần tra', { exact: true }).waitFor();
-    check('handoff, visitor and patrol results persist through the dashboard refresh', shift.handoffs.length === 1 && shift.visitors.length === 1 && window.logs.length === 1 && window.status === 'COMPLETED');
+    check('handoff, visitor and patrol results persist through the dashboard refresh', shift.handoffs.length === 2 && shift.visitors.length === 1 && window.logs.length === 1 && window.status === 'COMPLETED');
 
     await director.page.getByText('Báo sự cố hoặc PCCC', { exact: true }).click();
     await director.page.getByLabel('Tiêu đề').fill('Phát hiện người lạ tại tầng hầm');

@@ -87,11 +87,14 @@ def scoped(session, context, model, identifier, permission="profile", *, lock=Fa
     return row
 
 
-def unit_for(session, context, identifier, permission="profile", *, roles=MANAGERS, owner=False):
-    row = session.scalar(select(Unit).join(Building, Unit.building_id == Building.id).join(Site, Site.id == Building.site_id).where(
+def unit_for(session, context, identifier, permission="profile", *, roles=MANAGERS, owner=False, lock=False):
+    statement = select(Unit).join(Building, Unit.building_id == Building.id).join(Site, Site.id == Building.site_id).where(
         Unit.id == identifier, Building.site_id == context.assert_active_site(),
         Site.tenant_id == context.tenant_id,
-    ).with_for_update(of=Unit))
+    )
+    if lock:
+        statement = statement.with_for_update(of=Unit)
+    row = session.scalar(statement)
     if row is None:
         raise scope_not_found()
     if resident(context):
@@ -122,7 +125,8 @@ def scope_values(context, unit=None, *, account_id=None, building_id=None):
 
 def view(row):
     hidden = {"storage_key", "token_hash", "verification_reference", "pin_hash", "hashed_password",
-              "vietqr_bank_account", "vietqr_payload"}
+              "vietqr_bank_account", "vietqr_payload", "identity_hash",
+              "phone_normalized", "email_normalized", "full_name_normalized", "unit_number_normalized", "survey_comment"}
     if isinstance(row, Person):
         hidden.update(("phone", "email"))
     return {column.name: getattr(row, column.name) for column in row.__table__.columns
@@ -175,14 +179,26 @@ def require_transition(status, action, transitions):
 
 
 def retire_content_predecessor(session, context, row):
-    if not row.previous_id:
-        return
-    previous = session.scalar(select(PortalContent).where(PortalContent.id == row.previous_id).with_for_update())
-    if previous is not None and previous.status != "WITHDRAWN":
-        from app.services.operational_control import event
-        previous.status = "WITHDRAWN"
-        previous.version += 1
-        event(session, context, previous, "REPLACED", row.change_reason)
+    from app.services.operational_control import event
+
+    previous_id = row.previous_id
+    seen = {row.id}
+    while previous_id is not None and previous_id not in seen:
+        previous = session.scalar(select(PortalContent).where(
+            PortalContent.id == previous_id,
+            *context.scope_conditions(PortalContent),
+            PortalContent.kind == row.kind,
+            PortalContent.building_id == row.building_id,
+            PortalContent.unit_id == row.unit_id,
+        ).with_for_update())
+        if previous is None:
+            break
+        if previous.status != "WITHDRAWN":
+            previous.status = "WITHDRAWN"
+            previous.version += 1
+            event(session, context, previous, "REPLACED", row.change_reason)
+        seen.add(previous_id)
+        previous_id = previous.previous_id if row.kind == "GUIDE" else None
 
 
 def available_booking_capacity(capacity, reservations, starts_at, ends_at):

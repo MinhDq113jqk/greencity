@@ -70,11 +70,15 @@ def revision(identifier: UUID, body: ContentRevision, request: Request, context:
             doc = _document(session, context, body.content.document_id)
             if not doc.published or doc.revoked_at or doc.quarantined or (doc.building_id and doc.building_id != row.building_id) or (doc.unit_id and doc.unit_id != row.unit_id):
                 raise AppError('ERR-DOCUMENT-AUDIENCE', 'Tài liệu không phù hợp đối tượng công bố.', 409)
-        if row.status in ('DRAFT','REJECTED'):
+        guide = row.kind == 'GUIDE'
+        if row.status in ('DRAFT','REJECTED') or (guide and row.status == 'APPROVED'):
             for k,v in values.items(): setattr(row,k,v)
             row.status = 'DRAFT'; row.approved_by_id = None; row.change_reason = body.reason; row.version += 1
+            if guide:
+                row.account_id = context.account_id
         else:
-            state(row, ('PUBLISHED','CLOSED'))
+            revisable_states = ('PUBLISHED', 'CLOSED', 'WITHDRAWN') if guide else ('PUBLISHED', 'CLOSED')
+            state(row, revisable_states)
             if session.scalar(select(PortalContent.id).where(PortalContent.previous_id == row.id)):
                 raise AppError('ERR-CONTENT-SUCCESSOR', 'Đã có bản thay thế; tiếp tục sửa bản đó.', 409)
             row = PortalContent(**{k:getattr(row,k) for k in ('tenant_id','site_id','building_id','unit_id')},

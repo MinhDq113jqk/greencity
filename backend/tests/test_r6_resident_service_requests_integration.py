@@ -1,14 +1,18 @@
 """Resident Service Request acceptance tests for the disposable PostgreSQL cluster."""
 from base64 import b64encode
-from datetime import UTC, date, datetime
+from datetime import UTC, date, datetime, timedelta
 from decimal import Decimal
 from hashlib import sha256
 import os
 import secrets
+import json
+from io import BytesIO
+from types import SimpleNamespace
 from uuid import UUID, uuid4
 
 import pytest
 from fastapi.testclient import TestClient
+from PIL import Image
 from sqlalchemy import func, select, text
 from sqlalchemy.exc import DBAPIError
 from sqlalchemy.orm import sessionmaker
@@ -26,6 +30,7 @@ from app.models.site import Site
 from app.models.building import Building
 from app.models.unit import Unit
 from app.services.private_storage import write_private_bytes
+from app.services.sad_completion import sla_deadline, sla_is_paused
 from auth_test_support import mint_session_token
 
 
@@ -372,6 +377,309 @@ def test_resident_evidence_timeline_download_and_immutable_audit(resident_reques
                                 {"id": audit_event.id})
 
 
+def test_image_triage_uses_report_evidence_and_category_requires_staff_save(resident_request_case, monkeypatch):
+    case = resident_request_case
+    client = case["client"]
+    staff = _headers(case, "cskh")
+    created, _ = _create(case, key="vision-triage-report-01")
+    other, _ = _create(case, key="vision-triage-other-01")
+    assert created.status_code == other.status_code == 201
+    report, other_report = created.json(), other.json()
+    for record, key in ((report, "vision-triage-image-01"), (other_report, "vision-triage-other-image")):
+        image = BytesIO()
+        Image.new("RGB", (64, 40), "blue").save(image, "PNG")
+        uploaded = client.post(f"/api/v1/resident/service-requests/{record['id']}/evidence",
+            headers=_headers(case, "resident", key) | {"Content-Type": "image/png", "X-File-Name": "synthetic.png"},
+            content=image.getvalue())
+        assert uploaded.status_code == 201, uploaded.text
+
+    with case["database"].get_session() as session:
+        active = ServiceCategory(tenant_id=case["tenant"].id, site_id=case["site"].id, building_id=case["building"].id,
+                                 code="R6-VISION", name="Rò rỉ nước", sla_minutes=120)
+        inactive = ServiceCategory(tenant_id=case["tenant"].id, site_id=case["site"].id, building_id=case["building"].id,
+                                   code="R6-VISION-INACTIVE", name="Danh mục đã tắt", is_active=False, sla_minutes=120)
+        session.add_all([active, inactive])
+        session.commit()
+
+    calls = []
+
+    async def generate(prompt, **options):
+        choices = json.loads(prompt)
+        calls.append(choices)
+        if options.get("schema_name") == "triage_visual_findings":
+            assert len(options["images"]) == 1
+            assert choices == {"image_count": 1}
+            return json.dumps({
+                "visual_findings": [{"image_number": 1, "observation": "Thấy vết nước trên bề mặt."}],
+            })
+        assert options.get("schema_name") == "triage_decision"
+        assert "images" not in options or not options["images"]
+        names = {item["name"]: item["number"] for item in choices["categories"]}
+        assert active.name in names
+        assert inactive.name not in names and case["other_category"].name not in names
+        return json.dumps({
+            "summary": "Cư dân báo rò nước.",
+            "priority": "HIGH",
+            "evidence_number": 1,
+            "follow_up_question": None,
+            "category_number": names[active.name],
+            "suggested_checklist": ["Quan sát chân van", "Xác minh vị trí", "Ghi nhận tình trạng"],
+            "material_numbers": [],
+        })
+
+    monkeypatch.setattr(client.app.state.settings, "assistant_triage_enabled", True)
+    monkeypatch.setattr(client.app.state.settings, "ai_multimodal_triage_enabled", True)
+    monkeypatch.setattr(client.app.state, "local_assistant_client", SimpleNamespace(generate_content=generate), raising=False)
+    response = client.post(f"/api/v1/assistant/service-requests/{report['id']}/triage-suggestion",
+                           headers=staff, json={"expected_version": report["version"]})
+    assert response.status_code == 200, response.text
+    assert response.json()["suggested_category"]["id"] == str(active.id) and len(calls) == 2
+    staff_path = f"/api/v1/service-requests/{report['id']}"
+    still_pending = client.get(staff_path, headers=staff).json()
+    assert still_pending["category_id"] == report["category_id"] and still_pending["status"] == "NEW"
+    command = {"expected_version": report["version"], "owner_account_id": str(case["staff"].id), "priority": "HIGH"}
+    for invalid in (inactive, case["other_category"]):
+        _scope_error(client.post(f"{staff_path}/triage", headers=staff, json=command | {"category_id": str(invalid.id)}))
+    saved = client.post(f"{staff_path}/triage", headers=staff, json=command | {"category_id": str(active.id)})
+    assert saved.status_code == 200, saved.text
+    assert saved.json()["category_id"] == str(active.id) and saved.json()["status"] == "TRIAGED"
+    assert saved.json()["sla_duration_minutes"] == still_pending["sla_duration_minutes"]
+
+
+def test_staff_closes_duplicate_with_separate_resident_result(resident_request_case):
+    case = resident_request_case
+    client = case["client"]
+    staff = _headers(case, "cskh")
+    requests = "/api/v1/service-requests"
+    resident_requests = "/api/v1/resident/service-requests"
+    root_response, body = _create(
+        case, key="duplicate-root-create-01", title="Mất điện ở hành lang tầng 1",
+        description="Toàn bộ đèn trần dọc hành lang tầng 1 không sáng.",
+    )
+    assert root_response.status_code == 201, root_response.text
+    child_response = client.post(resident_requests, json=body, headers=_headers(case, "housemate", "duplicate-child-create-01"))
+    assert child_response.status_code == 201, child_response.text
+    root, child = root_response.json(), child_response.json()
+    path = f"{requests}/{child['id']}"
+
+    _scope_error(client.get(path, headers=_headers(case, "lead")))
+
+    def route_to_technical(report):
+        triage = client.post(f"{requests}/{report['id']}/triage", headers=staff, json={
+            "expected_version": report["version"], "priority": report["priority"],
+            "owner_account_id": str(case["staff"].id), "routing_department": "TECHNICAL",
+        })
+        assert triage.status_code == 200, triage.text
+        return triage.json()
+
+    root, child = map(route_to_technical, (root, child))
+
+    suggestions = client.get(f"{path}/duplicate-suggestions", headers=staff).json()["items"]
+    assert root["id"] in {item["id"] for item in suggestions}
+    linked = client.put(f"{path}/duplicate-link", headers=staff, json={
+        "linked_request_id": root["id"], "expected_linked_version": root["version"],
+        "expected_version": child["version"], "reason": "Cùng mất điện hành lang tầng 1.",
+    })
+    assert linked.status_code == 200, linked.text
+    close_body = {"expected_version": linked.json()["version"], "expected_linked_version": root["version"]}
+    pending = client.post(f"{path}/close", headers=staff, json=close_body)
+    assert pending.status_code == 409 and pending.json()["error"]["code"] == "ERR-DUPLICATE-ROOT-OPEN"
+    assert client.post(f"{path}/close", headers=_headers(case, "lead"), json=close_body).status_code == 403
+
+    with case["database"].get_session() as session:
+        root_record = session.get(ServiceRequest, UUID(root["id"]))
+        root_record.status = "RESOLVED"
+        root_record.resolved_at = datetime.now(UTC)
+        root_record.version += 1
+        root_version = root_record.version
+        child_record = session.get(ServiceRequest, UUID(child["id"]))
+        now = datetime.now(UTC)
+        child_record.sla_started_at = now - timedelta(hours=2)
+        prior_pause = {"started_at": (now - timedelta(minutes=90)).isoformat(),
+                       "ended_at": (now - timedelta(minutes=60)).isoformat()}
+        open_pause = {"started_at": (now - timedelta(minutes=30)).isoformat()}
+        child_record.sla_pauses = [prior_pause, open_pause]
+        session.commit()
+
+    root_summary = "Đã xử lý phản ánh gốc và liên hệ người gửi."
+    root_closed = client.post(f"{requests}/{root['id']}/close", headers=staff, json={
+        "expected_version": root_version, "resident_result": root_summary,
+    })
+    assert root_closed.status_code == 200, root_closed.text
+    stale = client.post(f"{path}/close", headers=staff, json=close_body)
+    assert stale.status_code == 409 and stale.json()["error"]["code"] == "ERR-CONFLICT"
+    detail = client.get(path, headers=staff).json()
+    assert detail["linked_request_code"] == root["code"]
+    assert detail["linked_request_status"] == "CLOSED" and detail["linked_request_result"] == root_summary
+    lead_view = client.get(path, headers=_headers(case, "lead"))
+    assert lead_view.status_code == 200, lead_view.text
+    assert lead_view.json()["linked_request_result"] is None
+    close_body["expected_linked_version"] = detail["linked_request_version"]
+    missing_result = client.post(f"{path}/close", headers=staff, json=close_body)
+    assert missing_result.status_code == 422 and missing_result.json()["error"]["code"] == "ERR-DUPLICATE-RESULT"
+
+    child_summary = "Đèn hành lang tầng 1 đã sáng trở lại."
+    close_body["resident_result"] = child_summary
+    invalid_photo = client.post(f"{path}/close", headers=staff, json=close_body | {"resident_photo_id": str(uuid4())})
+    assert invalid_photo.status_code == 422 and invalid_photo.json()["error"]["code"] == "ERR-RESULT-PHOTO"
+    closed = client.post(f"{path}/close", headers=staff, json=close_body)
+    assert closed.status_code == 200, closed.text
+    assert closed.json()["status"] == "CLOSED"
+    assert closed.json()["linked_request_id"] == root["id"] and closed.json()["resolved_at"]
+    assert client.post(f"{path}/close", headers=staff, json=close_body).status_code == 409
+    _scope_error(client.get(f"{resident_requests}/{root['id']}", headers=_headers(case, "housemate")))
+    visible = client.get(f"{resident_requests}/{child['id']}", headers=_headers(case, "housemate")).json()
+    assert visible["resident_result"] == {"summary": child_summary, "photo_id": None}
+    for recipient, report in (("resident", root), ("housemate", child)):
+        notifications = client.get("/api/v1/resident/notifications", headers=_headers(case, recipient)).json()["items"]
+        related = [item["template_snapshot"]["service_request_id"] for item in notifications
+                   if item["template_code"] == "RESIDENT_REQUEST_RESULT"
+                   and item["template_snapshot"].get("service_request_id") in {root["id"], child["id"]}]
+        assert related == [report["id"]]
+    with case["database"].get_session() as session:
+        event = session.scalar(select(AuditEvent).where(
+            AuditEvent.resource_id == UUID(child["id"]), AuditEvent.event_type == "ServiceRequestClosed",
+        ))
+        assert event.actor_account_id == case["staff"].id
+        assert event.before_data["status"] == child["status"]
+        assert event.after_data["linked_request_id"] == root["id"]
+        child_record = session.get(ServiceRequest, UUID(child["id"]))
+        assert child_record.sla_pauses == [prior_pause, {**open_pause, "ended_at": child_record.closed_at.isoformat()}]
+        assert not sla_is_paused(child_record)
+        later = child_record.closed_at + timedelta(hours=3)
+        expected_deadline = datetime.fromisoformat(closed.json()["sla_deadline"])
+        assert sla_deadline(child_record, as_of=later) == expected_deadline
+        child_record.sla_pauses = [prior_pause, open_pause]
+        assert sla_deadline(child_record, as_of=later) == expected_deadline
+
+
+def test_cleaning_request_images_follow_the_current_round_and_explicit_publication(resident_request_case, monkeypatch, tmp_path):
+    case = resident_request_case
+    client, database = case['client'], case['database']
+    monkeypatch.setattr(case['settings'], 'private_storage_path', tmp_path)
+    monkeypatch.setattr(case['settings'], 'ai_evidence_photo_check_enabled', True)
+    with database.get_session() as session:
+        cleaners = [Account(tenant_id=case['tenant'].id, username=f'r6_cleaner_{uuid4().hex}',
+                            full_name='Nhân viên Vệ sinh', hashed_password=hash_password(secrets.token_urlsafe(24)))
+                    for _ in range(2)]
+        session.add_all(cleaners)
+        session.flush()
+        for worker in cleaners:
+            session.add(AccountRole(account_id=worker.id, role='cleaning', site_id=case['site'].id,
+                                    building_id=case['building'].id))
+        session.commit()
+
+    def worker_headers(worker):
+        token = mint_session_token(database, worker.id, case['settings'].auth_secret(),
+                                   claims={'active_site_id': str(case['site'].id)})
+        return {'Authorization': f'Bearer {token}'}
+
+    worker, other_worker = map(worker_headers, cleaners)
+    reviewer = _headers(case, 'cskh')
+    resident = _headers(case, 'resident')
+
+    def checked(response, code=200):
+        assert response.status_code == code, response.text
+        return response.json()
+
+    response, _ = _create(case, key='cleaning-evidence-resident-create', title='Rác tồn đọng tại sảnh')
+    original = checked(response, 201)
+    base = f"/api/v1/service-requests/{original['id']}"
+    detail = f"/api/v1/resident/service-requests/{original['id']}"
+    evidence = f'{base}/cleaning-evidence'
+    routed = checked(client.post(f'{base}/triage', headers=reviewer, json={
+        'expected_version': original['version'], 'routing_department': 'CLEANING',
+        'routing_assignee_id': str(cleaners[0].id), 'owner_account_id': str(case['staff'].id), 'priority': 'HIGH',
+    }))
+
+    def act(record, headers, action, **fields):
+        return checked(client.post(f'{base}/department-action', headers=headers, json={
+            'action': action, 'expected_version': record['version'], **fields,
+        }))
+
+    with BytesIO() as file:
+        Image.new('L', (240, 160), 15).save(file, format='PNG')
+        image = file.getvalue()
+
+    def upload(record, name, key=None, headers=worker):
+        return client.post(evidence, params={'expected_version': record['version']},
+                           headers={**headers, 'Content-Type': 'image/png', 'X-File-Name': name,
+                                    'Idempotency-Key': key or str(uuid4())}, content=image)
+
+    def signed(photo, headers=resident):
+        return client.get(f"{detail}/evidence/{photo['id']}/signed-link", headers=headers)
+
+    def quality(record, photo, headers):
+        return client.post(f"{evidence}/{photo['id']}/quality", headers=headers,
+                           json={'expected_version': record['version']})
+
+    _scope_error(upload(routed, 'before-start.png'))
+    active = act(routed, worker, 'START')
+    _scope_error(upload(active, 'other-worker.png', headers=other_worker))
+    _scope_error(client.get(evidence, headers=resident))
+    key = str(uuid4())
+    first = checked(upload(active, 'first-round.png', key=key), 201)
+    assert checked(upload(active, 'first-round.png', key=key), 201) == first
+    assert 'TOO_DARK' in checked(quality(active, first, worker))['issues']
+    _scope_error(signed(first))
+    _scope_error(client.get(f"{evidence}/{first['id']}/content", headers=other_worker))
+    assert checked(client.get(f'{detail}/evidence', headers=resident))['items'] == []
+
+    resolved = act(active, worker, 'RESOLVE', result_summary='Đã dọn sảnh lần đầu.')
+    assert checked(client.get(evidence, headers=reviewer))['can_publish']
+    assert checked(client.get(f'{base}', headers=reviewer))['has_cleaning_evidence']
+    assert 'LOW_DETAIL' in checked(quality(resolved, first, reviewer))['issues']
+    rework = act(resolved, reviewer, 'REQUEST_REWORK', reason='Cần làm sạch khu vực sát cửa.')
+    history = checked(client.get(evidence, headers=reviewer))
+    assert history['items'] == [first | {'current_round': False}]
+    assert not history['can_publish']
+    second_round = act(rework, worker, 'START')
+    assert checked(client.get(evidence, headers=worker))['items'] == []
+    _scope_error(upload(second_round, 'first-round.png', key=key))
+    hidden = checked(upload(second_round, 'internal.png'), 201)
+    public = checked(upload(second_round, 'public.png'), 201)
+    reviewed = act(second_round, worker, 'RESOLVE', result_summary='Đã dọn lại toàn bộ sảnh.')
+    _scope_error(quality(reviewed, first, reviewer))
+    close = {'expected_version': reviewed['version'], 'resident_result': 'Đã dọn và kiểm tra toàn bộ sảnh.'}
+    checked(client.post(f'{base}/close', headers=reviewer, json=close | {'resident_photo_id': first['id']}), 422)
+    _scope_error(signed(public))
+    checked(client.post(f'{base}/close', headers=reviewer, json=close | {'resident_photo_id': public['id']}))
+    result = checked(client.get(detail, headers=resident))
+    assert result['resident_result'] == {'photo_id': public['id'], 'summary': close['resident_result']}
+    assert checked(client.get(f'{detail}/evidence', headers=resident))['items'] == []
+    _scope_error(signed(first))
+    _scope_error(signed(hidden))
+    _scope_error(signed(public, _headers(case, 'housemate')))
+    response = client.get(checked(signed(public))['url'], headers=resident)
+    assert response.status_code == 200 and response.content == image
+
+    response, _ = _create(case, key='cleaning-evidence-resident-transfer', title='Cần kiểm tra lại khu vực sảnh')
+    transfer = checked(response, 201)
+    base = f"/api/v1/service-requests/{transfer['id']}"
+    evidence = f'{base}/cleaning-evidence'
+    routed = checked(client.post(f'{base}/triage', headers=reviewer, json={
+        'expected_version': transfer['version'], 'routing_department': 'CLEANING',
+        'routing_assignee_id': str(cleaners[0].id), 'owner_account_id': str(case['staff'].id), 'priority': 'HIGH',
+    }))
+    active = act(routed, worker, 'START')
+    former = checked(upload(active, 'before-transfer.png'), 201)
+    messages = f"/api/v1/portal/requests/{transfer['id']}/messages"
+    checked(client.post(messages, headers={**reviewer, 'Idempotency-Key': str(uuid4())}, json={
+        'action': 'REQUEST_INFO', 'expected_version': active['version'], 'reason': 'Xin mô tả thêm khu vực.', 'data': {},
+    }))
+    waiting = checked(client.get(base, headers=reviewer))
+    checked(client.post(messages, headers={**resident, 'Idempotency-Key': str(uuid4())}, json={
+        'action': 'REPLY', 'expected_version': waiting['version'], 'reason': 'Gần cổng của tòa nhà.', 'data': {},
+    }))
+    waiting = checked(client.get(base, headers=reviewer))
+    checked(client.post(f'{base}/triage', headers=reviewer, json={
+        'expected_version': waiting['version'], 'routing_department': 'SECURITY',
+        'owner_account_id': str(case['staff'].id), 'priority': 'HIGH',
+    }))
+    _scope_error(client.get(f"{evidence}/{former['id']}/content", headers=worker))
+    assert checked(client.get(evidence, headers=reviewer))['items'] == [former | {'current_round': False}]
+
+
 def test_resident_opens_followup_and_only_explicitly_shared_result_photo(resident_request_case):
     case = resident_request_case
     client = case['client']
@@ -489,6 +797,13 @@ def test_resident_opens_followup_and_only_explicitly_shared_result_photo(residen
     queued = client.get(queue, headers=staff_headers)
     assert queued.status_code == 200, queued.text
     assert [item['target_id'] for item in queued.json()['items']] == [identifier]
+    attention = '/api/v1/staff/overview/queues/request_attention?role=cskh'
+    attention_item = client.get(attention, headers=staff_headers).json()['items'][0]
+    assert attention_item['target_id'] == identifier
+    assert attention_item['attention_signals'] == [{
+        'code': 'RECHECK_PENDING', 'since': recheck['requested_at'],
+        'source_id': recheck_id, 'reason': recheck_data['reason'],
+    }]
     overview = client.get('/api/v1/staff/overview?role=cskh', headers=staff_headers)
     assert overview.status_code == 200 and overview.json()['queues']['request_recheck'] == 1
     assert client.post(messages, json={'action': 'REOPEN', 'expected_version': waiting['version'],
@@ -505,6 +820,7 @@ def test_resident_opens_followup_and_only_explicitly_shared_result_photo(residen
     assert closed['status'] == 'CLOSED' and closed['resident_result'] == result['resident_result']
     assert closed['resident_recheck']['state'] == 'CLOSED' and closed['resident_recheck']['review_note'] == decision['reason']
     assert client.get(queue, headers=staff_headers).json()['total'] == 0
+    assert client.get(attention, headers=staff_headers).json()['total'] == 0
     assert notices('resident')[0]['template_code'] == 'RESIDENT_REQUEST_RECHECK_REVIEWED'
 
     response = client.post(recheck_path, json={**recheck_data, 'expected_version': closed['version'], 'reason': 'Van lại nhỏ nước.'},
@@ -614,9 +930,12 @@ def test_resident_opens_followup_and_only_explicitly_shared_result_photo(residen
     assert complaint['status'] == 'CLOSED' and complaint['complaint_open']
     complaints = client.get('/api/v1/staff/overview/queues/request_complaint?role=cskh', headers=staff_headers)
     assert complaints.status_code == 200 and complaints.json()['items'][0]['target_id'] == identifier
+    (signal,) = complaints.json()['items'][0]['attention_signals']
+    assert signal['code'] == 'COMPLAINT_OPEN' and signal['reason'] == 'Tôi cần phản ánh về cách tiếp nhận.'
     assert client.post(messages, json={'action': 'RESOLVE_COMPLAINT', 'expected_version': complaint['version'],
         'reason': 'Đã xác minh và phản hồi về cách tiếp nhận.'}, headers=_headers(case, 'cskh', 'staff-complaint-01')).status_code == 200
     assert client.get(detail, headers=resident_headers).json()['resident_result']['summary'] == updated_result
+    assert client.get(attention, headers=staff_headers).json()['total'] == 0
 
 
 def test_resident_scope_is_rechecked_after_relationship_revocation(resident_request_case):

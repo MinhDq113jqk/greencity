@@ -7,6 +7,9 @@ from uuid import UUID
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 
+ImportTargetKind = Literal["UNITS", "RESIDENTS"]
+
+
 class UnitCsvMapping(BaseModel):
     """Map fixed server-owned Unit fields to source CSV headers only."""
 
@@ -25,11 +28,40 @@ class UnitCsvMapping(BaseModel):
         return self
 
 
+class ResidentCsvMapping(BaseModel):
+    """Map server-owned resident/owner fields to source CSV headers."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    unit_number: str = Field(min_length=1, max_length=200)
+    full_name: str = Field(min_length=1, max_length=200)
+    relationship_type: str = Field(min_length=1, max_length=200)
+    phone: str = Field(min_length=1, max_length=200)
+    email: str | None = Field(default=None, min_length=1, max_length=200)
+    ownership_ratio: str | None = Field(default=None, min_length=1, max_length=200)
+    entity_type: str | None = Field(default=None, min_length=1, max_length=200)
+    birth_date: str | None = Field(default=None, min_length=1, max_length=200)
+    identity_type: str | None = Field(default=None, min_length=1, max_length=200)
+    identity_number: str | None = Field(default=None, min_length=1, max_length=200)
+    nationality: str | None = Field(default=None, min_length=1, max_length=200)
+    residency_type: str | None = Field(default=None, min_length=1, max_length=200)
+    emergency_contact: str | None = Field(default=None, min_length=1, max_length=200)
+    valid_from: str | None = Field(default=None, min_length=1, max_length=200)
+    open_billing_account: str | None = Field(default=None, min_length=1, max_length=200)
+
+    @model_validator(mode="after")
+    def source_headers_are_distinct(self):
+        values = [value.strip() for value in self.model_dump().values() if value is not None]
+        if len(set(values)) != len(values):
+            raise ValueError("Mỗi cột nguồn chỉ được map vào một trường hồ sơ cư dân.")
+        return self
+
+
 class ImportRunPreviewRequest(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     expected_version: int = Field(ge=1)
-    mapping: UnitCsvMapping
+    mapping: UnitCsvMapping | ResidentCsvMapping
 
 
 class ImportRunApplyRequest(BaseModel):
@@ -63,6 +95,7 @@ class ImportRunView(BaseModel):
     model_config = ConfigDict(from_attributes=True)
 
     id: UUID
+    target_kind: ImportTargetKind = "UNITS"
     mode: Literal["PARTIAL", "ALL_OR_NOTHING"]
     status: Literal["UPLOADED", "VALIDATING", "PREVIEWED", "APPLYING", "APPLIED", "FAILED"]
     source_filename: str

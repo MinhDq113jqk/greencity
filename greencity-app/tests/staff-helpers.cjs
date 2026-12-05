@@ -33,8 +33,9 @@ async function installAuthApiMocks(page, { role = 'cskh', items } = {}) {
     if (pathname.endsWith('/auth/login')) return route.fulfill({ status: 200, headers, body: JSON.stringify({ access_token: accessToken }) });
     if (pathname.endsWith('/auth/me')) return route.fulfill({ status: 200, headers, body: JSON.stringify(user) });
     if (pathname.endsWith('/auth/logout')) return route.fulfill({ status: 204, headers });
-    if (pathname.endsWith('/assistant/chat')) {
-      const message = route.request().postDataJSON()?.message;
+    if (pathname.endsWith('/assistant/chat') || pathname.endsWith('/portal/assistant/support')) {
+      const body = route.request().postDataJSON() || {};
+      const message = body.message ?? body.query;
       assistantAttempts += 1;
       if (message === 'hết hạn phiên') return route.fulfill({
         status: 401,
@@ -46,8 +47,17 @@ async function installAuthApiMocks(page, { role = 'cskh', items } = {}) {
         headers,
         body: JSON.stringify({ error: { code: 'ERR-GEMINI-UNAVAILABLE', message: 'Trợ lý tạm thời không khả dụng.', correlation_id: headers['X-Correlation-ID'] } }),
       });
-      await new Promise(resolve => setTimeout(resolve, 150));
-      return route.fulfill({ status: 200, headers, body: JSON.stringify({ reply: 'Backend đã xử lý câu hỏi. Trong phạm vi phiên có 1 công việc cần kiểm tra.' }) });
+      await new Promise(resolve => setTimeout(resolve, 200));
+      const replyText = 'Backend đã xử lý câu hỏi. Trong phạm vi phiên có 1 công việc cần kiểm tra.';
+      return route.fulfill({
+        status: 200,
+        headers,
+        body: JSON.stringify(
+          pathname.endsWith('/portal/assistant/support')
+            ? { messages: [{ reply: replyText }] }
+            : { reply: replyText },
+        ),
+      });
     }
     if (/\/service-requests\/[^/]+\/work-orders$/.test(pathname) && route.request().method() === 'GET') return route.fulfill({ status: 200, headers, body: JSON.stringify([]) });
     if (/\/service-requests\/[^/]+\/assignees$/.test(pathname)) return route.fulfill({ status: 200, headers, body: JSON.stringify([]) });

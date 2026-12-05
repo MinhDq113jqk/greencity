@@ -162,7 +162,15 @@ def test_sla_snapshot_pause_handoff_ack_and_escalation(remaining_case):
     replacement=create(c,'/sla-policies',{'building_id':str(c['building'].id),'category_id':str(cat.id),'definition':{**definition,'minutes':60}})
     act(c,f"/sla-policies/{replacement['id']}/actions",replacement,'PUBLISH','director')
     assert get(c,f"/requests/{row['id']}/control")['sla_policy_snapshot']['minutes']==480
-    scoped=c['client'].get('/api/v1/service-requests',params={'building_id':str(uuid4())},headers=c['auth']['cskh']);assert scoped.json()['items']==[]
+    scoped = c['client'].get('/api/v1/service-requests', params={'building_id': str(uuid4())}, headers=c['auth']['cskh'])
+    assert scoped.status_code == 200, scoped.text
+    assert scoped.json()['items'] == [] and scoped.json()['status_counts']['all'] == 0
+    filtered = c['client'].get('/api/v1/service-requests',
+        params={'building_id': str(c['building'].id), 'status': 'NEW'}, headers=c['auth']['cskh'])
+    assert filtered.status_code == 200, filtered.text
+    payload = filtered.json()
+    assert row['id'] in {item['id'] for item in payload['items']}
+    assert payload['total'] == payload['status_counts']['NEW']
     assert action(c,f"/requests/{row['id']}/control",row,'PAUSE',data={'pause_reason':'WAITING_INFO'}).status_code==409
     row=act(c,f"/requests/{row['id']}/control",row,'PAUSE',data={'pause_reason':'WAITING_CONFIRMED'})
     row=act(c,f"/requests/{row['id']}/control",row,'RESUME')

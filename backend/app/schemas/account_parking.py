@@ -11,6 +11,10 @@ class AccountProfileInput(PortalInput):
     expected_version: int = Field(ge=1)
 
 
+class AccountLanguageInput(PortalInput):
+    preferred_language: Literal['vi', 'en', 'ko', 'ja', 'zh', 'ru', 'fr']
+
+
 class EmailChangeInput(PortalInput):
     email: str = Field(max_length=254)
     current_password: str = Field(min_length=1, max_length=128, repr=False)

@@ -40,7 +40,7 @@ def import_usage(body: UsageBatchInput, request: Request, context: UserContext =
         if body.ends_at > utc_now():
             raise AppError('ERR-CONTROL-INPUT', 'Không xác nhận dữ liệu lượt sử dụng trong tương lai.', 422)
         for entry in body.entries:
-            if entry.unit_id and unit_for(session, context, entry.unit_id, roles=READERS).building_id != resource.building_id:
+            if entry.unit_id and unit_for(session, context, entry.unit_id, roles=READERS, lock=True).building_id != resource.building_id:
                 raise scope_not_found()
             if entry.holder_account_id and not session.scalar(select(Account.id).where(
                 Account.id == entry.holder_account_id, Account.tenant_id == context.tenant_id)):

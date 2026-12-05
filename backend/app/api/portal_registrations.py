@@ -152,7 +152,7 @@ def register_vehicle(body: VehicleInput, request: Request, context: UserContext 
                      key: str = Header(..., alias="Idempotency-Key")):
     def execute(session):
         context.assert_role("resident")
-        unit = unit_for(session, context, body.unit_id, "parking")
+        unit = unit_for(session, context, body.unit_id, "parking", lock=True)
         from app.services.property import renovation_permission
         renovation_permission(session,unit,'PARKING')
         resource = _resource(session, context, body.resource_id, unit, "PARKING")
@@ -175,7 +175,7 @@ def vehicle_action(identifier: UUID, body: PortalAction, request: Request,
                    context: UserContext = Depends(get_current_user_context), key: str = Header(..., alias="Idempotency-Key")):
     def execute(session):
         row = scoped(session, context, VehicleRegistration, identifier, "parking", roles=PORTAL_STAFF)
-        unit = unit_for(session, context, row.unit_id, "parking", roles=PORTAL_STAFF)
+        unit = unit_for(session, context, row.unit_id, "parking", roles=PORTAL_STAFF, lock=True)
         resource = session.scalar(select(PortalResource).where(PortalResource.id == row.resource_id).with_for_update())
         row = scoped(session, context, VehicleRegistration, identifier, "parking", lock=True, roles=PORTAL_STAFF)
         require_version(row.version, body.expected_version)
@@ -348,7 +348,7 @@ def book_facility(body: BookingInput, request: Request, context: UserContext = D
                   key: str = Header(..., alias="Idempotency-Key")):
     def execute(session):
         context.assert_role("resident")
-        unit = unit_for(session, context, body.unit_id, "booking")
+        unit = unit_for(session, context, body.unit_id, "booking", lock=True)
         from app.services.property import renovation_permission
         renovation_permission(session,unit,'BOOKING')
         resource = _resource(session, context, body.resource_id, unit, "FACILITY")
@@ -395,7 +395,7 @@ def booking_action(identifier: UUID, body: PortalAction, request: Request,
                    context: UserContext = Depends(get_current_user_context), key: str = Header(..., alias="Idempotency-Key")):
     def execute(session):
         row = scoped(session, context, FacilityBooking, identifier, "booking", roles=PORTAL_STAFF)
-        unit=unit_for(session,context,row.unit_id,'booking',roles=PORTAL_STAFF)
+        unit=unit_for(session,context,row.unit_id,'booking',roles=PORTAL_STAFF,lock=True)
         resource = session.scalar(select(PortalResource).where(PortalResource.id == row.resource_id).with_for_update())
         row = scoped(session, context, FacilityBooking, identifier, "booking", lock=True, roles=PORTAL_STAFF)
         require_version(row.version, body.expected_version)
@@ -485,7 +485,7 @@ def enroll_service(body: EnrollmentInput, request: Request, context: UserContext
                    key: str = Header(..., alias="Idempotency-Key")):
     def execute(session):
         context.assert_role("resident")
-        unit = unit_for(session, context, body.unit_id, "finance")
+        unit = unit_for(session, context, body.unit_id, "finance", lock=True)
         from app.services.property import renovation_permission
         renovation_permission(session,unit,'SERVICE')
         resource = _resource(session, context, body.resource_id, unit, "SERVICE")
@@ -505,7 +505,7 @@ def enrollment_action(identifier: UUID, body: PortalAction, request: Request,
                       context: UserContext = Depends(get_current_user_context), key: str = Header(..., alias="Idempotency-Key")):
     def execute(session):
         initial = scoped(session, context, ServiceEnrollment, identifier, "finance")
-        unit = unit_for(session, context, initial.unit_id, "finance")
+        unit = unit_for(session, context, initial.unit_id, "finance", lock=True)
         row = scoped(session, context, ServiceEnrollment, identifier, "finance", lock=True)
         require_version(row.version, body.expected_version)
         effective_on = fee_effective_date(body.data.get("effective_on"))

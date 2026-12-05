@@ -32,6 +32,7 @@ let allocationProposal;
   const paymentByIdempotencyKey = new Map();
   let loseFirstPaymentResponse = true;
   let loseFirstCounterResponse = true;
+  let suggestionAttempts = 0;
 const paymentView = (body, { unmatchedPayment = false } = {}) => ({ id: randomUUID(), billing_account_id: unmatchedPayment ? null : body.billing_account_id, accounting_period_id: body.accounting_period_id, building_id: unmatchedPayment ? body.building_id : buildingId, payment_source: body.payment_source, source_reference: body.source_reference, receipt_number: body.receipt_number, amount_vnd: body.amount_vnd, received_at: body.received_at, status: unmatchedPayment ? 'UNMATCHED' : 'RECEIVED', created_at: '2030-01-10T09:30:00Z', version: 1 });
 
 (async () => {
@@ -96,6 +97,20 @@ const paymentView = (body, { unmatchedPayment = false } = {}) => ({ id: randomUU
     if (url.pathname.endsWith('/billing/invoices') && request.method() === 'GET') return respond({ items: invoices });
     if (url.pathname.endsWith('/billing/payments') && request.method() === 'GET') return respond({ items: payments });
     if (url.pathname.endsWith('/billing/unmatched-payments') && request.method() === 'GET') return respond({ items: unmatched });
+    if (url.pathname.endsWith('/ai/finance/unmatched-payments/options')) return respond({ enabled: true });
+    if (url.pathname.endsWith('/suggest-matches')) {
+      const entry = unmatched.find(item => url.pathname.endsWith(`/${item.id}/suggest-matches`));
+      assert.ok(entry);
+      assert.deepEqual(body, { expected_version: entry.version });
+      assert.equal(requestIdempotencyKey, undefined);
+      suggestionAttempts += 1;
+      if (suggestionAttempts === 1) return respond({ error: { code: 'ERR-UNAVAILABLE', message: 'Thử lại sau.' } }, 503);
+      if (suggestionAttempts === 2) return respond({ status: 'CONFLICTING_EVIDENCE', candidates: [] });
+      return respond({ status: 'SUGGESTED', candidates: [{ billing_account_id: accountId,
+        account_number: billingAccount.account_number, unit_number: billingAccount.unit_number,
+        reasons: ['ACCOUNT_NUMBER'], invoice: { invoice_number: invoices[0].invoice_number, outstanding_vnd: 50000 },
+      }] });
+    }
     if (url.pathname.endsWith('/billing/overpayment-credits') && request.method() === 'GET') return respond({ items: credits });
     if (url.pathname.endsWith('/billing/payments') && request.method() === 'POST') {
       const replay = paymentByIdempotencyKey.get(requestIdempotencyKey);
@@ -128,7 +143,7 @@ const paymentView = (body, { unmatchedPayment = false } = {}) => ({ id: randomUU
   try {
     await page.goto(process.env.UX_BASE_URL || 'http://127.0.0.1:3000/');
     await page.getByLabel('Tên đăng nhập').fill(user.username);
-    await page.getByLabel('Mật khẩu').fill('browser-only-password');
+    await page.getByLabel('Mật khẩu', { exact: true }).fill('browser-only-password');
     await page.getByRole('button', { name: 'Đăng nhập', exact: true }).click();
     await page.getByRole('navigation', { name: 'Điều hướng chính' }).getByRole('button', { name: 'Tài chính và công nợ', exact: true }).click();
     const navigation = page.getByRole('navigation', { name: 'Phân hệ tài chính và công nợ' });
@@ -194,7 +209,23 @@ const paymentView = (body, { unmatchedPayment = false } = {}) => ({ id: randomUU
     const unmatchedPanel = page.getByLabel('Khoản thu chờ xác định tài khoản phí');
     await unmatchedPanel.getByText('RCPT-MISSING-001', { exact: true }).waitFor();
     await unmatchedPanel.getByText('Khoản thu chưa có mã tài khoản phí.', { exact: true }).waitFor();
-    await unmatchedPanel.getByLabel('Tài khoản phí cho biên lai RCPT-MISSING-001').selectOption(accountId);
+    const matchSelect = unmatchedPanel.getByLabel('Tài khoản phí cho biên lai RCPT-MISSING-001');
+    const suggestAccount = unmatchedPanel.getByRole('button', { name: 'Gợi ý tài khoản phí', exact: true });
+    await suggestAccount.click();
+    await unmatchedPanel.getByRole('alert').getByText('Chưa lấy được gợi ý. Bạn vẫn có thể đối chiếu thủ công.').waitFor();
+    await matchSelect.selectOption(accountId);
+    await suggestAccount.click();
+    await unmatchedPanel.getByText('Các mã tham chiếu mâu thuẫn. Vui lòng kiểm tra chứng từ.').waitFor();
+    assert.equal(await matchSelect.inputValue(), accountId);
+    await matchSelect.selectOption('');
+    await suggestAccount.click();
+    const suggested = unmatchedPanel.getByRole('button', { name: 'Chọn tài khoản phí BA-PAY-01', exact: true });
+    await suggested.waitFor();
+    assert.equal(await matchSelect.inputValue(), '');
+    await suggested.click();
+    assert.equal(await matchSelect.inputValue(), accountId);
+    assert.equal(requests.filter(item => item.path.endsWith('/match')).length, 0);
+    assert.equal(requests.filter(item => item.path.endsWith('/suggest-matches')).length, 3);
     await unmatchedPanel.getByRole('button', { name: 'Gắn tài khoản phí', exact: true }).click();
     await page.getByLabel('Khoản thu đã ghi nhận').getByRole('button', { name: 'Phân bổ', exact: true }).last().click();
     await page.getByRole('button', { name: 'Hồ sơ tài chính', exact: true }).click();

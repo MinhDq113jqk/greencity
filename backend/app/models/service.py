@@ -32,6 +32,23 @@ class ServiceCategory(IdentityTimestampMixin, Base):
     version: Mapped[int] = mapped_column(Integer, nullable=False, default=1)
 
 
+class ServiceCategorySkillRule(IdentityTimestampMixin, Base):
+    __tablename__ = "service_category_skill_rules"
+    __table_args__ = scope_args() + (
+        UniqueConstraint("building_id", "category_id", name="uq_service_category_skill_rules_category"),
+        CheckConstraint("version > 0", name="service_category_skill_rules_version"),
+        CheckConstraint("(skill_code IS NULL) = (skill_name IS NULL)", name="service_category_skill_rules_skill"),
+    )
+
+    tenant_id: Mapped[UUID] = mapped_column(Uuid, nullable=False)
+    site_id: Mapped[UUID] = mapped_column(Uuid, nullable=False)
+    building_id: Mapped[UUID] = mapped_column(Uuid, nullable=False)
+    category_id: Mapped[UUID] = mapped_column(ForeignKey("greencity.service_categories.id", ondelete="CASCADE"))
+    skill_code: Mapped[str | None] = mapped_column(String(80))
+    skill_name: Mapped[str | None] = mapped_column(String(200))
+    version: Mapped[int] = mapped_column(Integer, nullable=False)
+
+
 class ServiceRequest(IdentityTimestampMixin, Base):
     __tablename__ = "service_requests"
     __table_args__ = scope_args() + (

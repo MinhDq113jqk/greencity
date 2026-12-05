@@ -31,6 +31,7 @@ class ResidentRegistration(IdentityTimestampMixin, Base):
                         name="resident_registration_status"),
         CheckConstraint("relationship_type IN ('owner','tenant','family_member')", name="resident_registration_relation"),
         CheckConstraint("residency_type IN ('TEMPORARY','PERMANENT','UNSPECIFIED')", name="resident_registration_residency"),
+        CheckConstraint("identity_type IN ('CCCD','PASSPORT','TAX_ID')", name="resident_registration_identity_type"),
     )
 
     tenant_id: Mapped[UUID] = mapped_column(Uuid)
@@ -39,6 +40,7 @@ class ResidentRegistration(IdentityTimestampMixin, Base):
     unit_id: Mapped[UUID] = mapped_column(Uuid)
     full_name: Mapped[str] = mapped_column(String(200))
     birth_date: Mapped[date | None] = mapped_column(Date)
+    identity_type: Mapped[str] = mapped_column(String(24), default="CCCD", server_default="CCCD")
     identity_hash: Mapped[str | None] = mapped_column(String(64))
     identity_suffix: Mapped[str | None] = mapped_column(String(4))
     phone: Mapped[str | None] = mapped_column(String(30))

@@ -49,6 +49,12 @@ const isUuid = value => typeof value === 'string' && /^[\da-f]{8}(?:-[\da-f]{4})
 
 function financeNotice(item) {
   const { template_code: code, template_snapshot: snapshot } = item;
+  if (code === 'UTILITY_BILL_INCREASE' && isUuid(snapshot?.utility_bill_alert_id)) return {
+    id: snapshot.utility_bill_alert_id, section: 'utility-alerts',
+    action: 'Đối chiếu hóa đơn', title: 'Đối chiếu hóa đơn',
+    amount: snapshot.amount_vnd, amountLabel: 'Số tiền kỳ này: {0}',
+    reference: snapshot.reference_vnd, increase: snapshot.increase_vnd,
+  };
   if (Object.hasOwn(billingTemplates, code) && isUuid(snapshot?.billing_review_id)) return {
     id: snapshot.billing_review_id, section: 'reviews', action: billingTemplates[code],
     title: 'Xem bản tính phí', amount: snapshot.total_vnd, amountLabel: 'Tổng số tiền dự kiến: {0}',
@@ -574,6 +580,8 @@ export function NotificationsDesktopView({
                     </div>
                     <p>{detail}</p>
                     {finance && Number.isSafeInteger(finance.amount) && <p>{phrase(finance.amountLabel, money(finance.amount))}</p>}
+                    {finance && Number.isSafeInteger(finance.reference) && Number.isSafeInteger(finance.increase) &&
+                      <p>{phrase('Mức tham chiếu {0} · Tăng {1}', money(finance.reference), money(finance.increase))}</p>}
                     {item.template_snapshot?.requires_ack && <NotificationAcknowledgement key={item.id} client={client} row={item} onDone={() => loadData()} />}
                     {item.last_error && (
                       <div className="notification-error-box">

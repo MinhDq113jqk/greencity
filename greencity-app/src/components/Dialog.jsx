@@ -3,7 +3,7 @@ import { LanguageSelect } from '../preferences/Preferences.jsx';
 import React, { useEffect, useId, useRef } from 'react';
 import { X } from 'lucide-react';
 
-export function Dialog({ open, onClose, title, children, busy = false, wide = false, initialFocusId }) {
+export function Dialog({ open, onClose, title, children, busy = false, wide = false, extraWide = false, initialFocusId }) {
   const ref = useRef(null);
   const titleId = useId();
   const containTab = event => {
@@ -29,7 +29,7 @@ export function Dialog({ open, onClose, title, children, busy = false, wide = fa
   }, [open, initialFocusId]);
   return (
     <dialog ref={ref} aria-labelledby={titleId} aria-busy={busy || undefined} onKeyDown={containTab}
-      className={`app-dialog ${wide ? 'app-dialog-wide' : ''}`}
+      className={`app-dialog ${extraWide ? 'app-dialog-xl' : wide ? 'app-dialog-wide' : ''}`}
       onCancel={event => { event.preventDefault(); if (!busy) onClose(); }}>
       <div className="dialog-heading">
         <h2 id={titleId}>{copyText(title)}</h2>

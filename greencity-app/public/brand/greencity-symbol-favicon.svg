@@ -1,0 +1,10 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 256" width="256" height="256"><title>GreenCity</title><g transform="translate(-9.86 -12.58) scale(1.077)">
+  <title id="title">GreenCity logo (small)</title>
+  <g id="symbol">
+    <path fill="#12B877" d="M 34 116 A 42 42 0 0 1 76 74 A 6 6 0 0 1 82 80 V 174.54 A 418 418 0 0 0 34 182.71 Z"/>
+    <path fill="#0B5D56" d="M 104 32 A 6 6 0 0 1 110 26 A 42 42 0 0 1 152 68 V 172.69 A 418 418 0 0 0 104 172.69 Z"/>
+    <path fill="#12B877" d="M 174 112 A 6 6 0 0 1 180 106 A 42 42 0 0 1 222 148 V 182.71 A 418 418 0 0 0 174 174.54 Z"/>
+    <circle fill="#EB8C00" cx="198" cy="60" r="21"/>
+    <path fill="#0284C7" d="M 24.99 205.56 A 398 398 0 0 1 231.01 205.56 A 15 15 0 0 1 223.25 234.54 A 368 368 0 0 0 32.75 234.54 A 15 15 0 0 1 24.99 205.56 Z"/>
+  </g>
+</g></svg>

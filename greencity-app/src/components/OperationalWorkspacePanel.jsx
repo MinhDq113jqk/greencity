@@ -1,12 +1,13 @@
-import { codeLabel, message as copyText, phrase } from "../preferences/messages.js";
+import { codeLabel, message as copyText, messageLocale, phrase } from "../preferences/messages.js";
 import { SourceLinks } from './SadCompletionPanels';
 import { FeeImpact, BudgetComparison, StructuredDetails, AssignmentCandidates, StockReplenishment, ContractProgress } from './SadWorkDetails';
-import React, { useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import { Action, Badge, Field, Page, Records, State, usePortalCommand, usePortalData } from './PortalPanels';
 import { fieldLabels, fieldShape, operationKinds, referenceSources, serializeFields } from '../data/operationalForms';
 
 import { SchemaFields as InputFields } from './SchemaFields';
 import { ExtensionProgress, ClaimOutcome, ExchangePanel, DeliveryPackage } from './SadExtensionPanels';
+import { MeterPhotoPanel } from './MeterPhotoPanel';
 
 const enumLabels = { PROFILE: 'Cập nhật hồ sơ tài sản', WATER: 'Nước', ELECTRICITY: 'Điện', BUDGET: 'Ngân sách', FUND: 'Quỹ', EXPENSE: 'Chi phí', ADVANCE: 'Tạm ứng', AP: 'Công nợ nhà cung cấp', RECEIVE: 'Nhập kho', RESERVE: 'Giữ trước', RELEASE: 'Giải phóng phần giữ', ISSUE: 'Xuất kho', RETURN: 'Trả vật tư', TRANSFER: 'Điều chuyển', COUNT: 'Kiểm kê', DAMAGE: 'Hư hỏng', ACCESS: 'Kiểm soát ra vào', PARKING: 'Bãi xe', METER: 'Đồng hồ', ACCOUNTING: 'Kế toán', BANK: 'Ngân hàng', LIFECYCLE: 'Hiệu lực nghiệp vụ', DOCUMENT_EXPIRY: 'Hết hạn tài liệu', MOVE: 'Điều chuyển', RETIRE: 'Ngừng sử dụng', REPLACE: 'Thay thế', WARRANTY: 'Bảo hành', INSPECTION: 'Kiểm định', OUTAGE: 'Lịch ngừng thiết bị', LABOR: 'Giờ công & chi phí', admin: 'Quản trị', director: 'Giám đốc', cskh: 'CSKH', accountant: 'Kế toán', technical_lead: 'Trưởng kỹ thuật', technician: 'Kỹ thuật viên', cleaning: 'Vệ sinh', security: 'An ninh', resident: 'Cư dân' };
 const actionSchema = fields => ({ properties: Object.fromEntries(fields.map(([key, type]) => [key, { type: ['date-time', 'date'].includes(type) ? 'string' : type, ...(['date-time', 'date'].includes(type) ? { format: type } : {}), ...(key === 'role' ? { enum: ['admin', 'director', 'cskh', 'accountant', 'technical_lead', 'technician', 'cleaning', 'security', 'resident'] } : {}) }])), required: fields.filter(([, , required = true]) => required).map(([key]) => key) });
@@ -65,7 +66,41 @@ function MeterFeeForm({ client, row, options, onDone }) {
   return <form className="portal-action-form" onSubmit={e => { e.preventDefault(); command.run(`/operations/readings/${row.id}/billing`, { expected_version: row.version, tariff_version_id: tariff }); }}><State state={command} /><Field label={copyText("Biểu phí tiêu thụ đã công bố")}><select required value={tariff} onChange={e => setTariff(e.target.value)}><option value="">{copyText("Chọn biểu phí")}</option>{options?.billing_fee_policy_versions?.filter(r => r.building_id === row.building_id).map(r => <option key={r.id} value={r.id}>{copyText(r.label)}</option>)}</select></Field><button className="button-secondary" disabled={command.busy}>{copyText("Lập nguồn phí tiêu thụ")}</button><p>{copyText("Vào Tài chính và công nợ → Nguồn phí và thanh toán để xem trước số tiền và lập hóa đơn.")}</p></form>;
 }
 
-function DomainActions({ client, row, path, name, command, options, buildingId }) {
+const assessmentReasons = {
+  NO_PREVIOUS_READING: 'Chưa có chỉ số trước đã xác minh.',
+  ASSIGNMENT_BOUNDARY: 'Khoảng đo đi qua mốc đổi vị trí hoặc chưa có lịch gắn đồng hồ đầy đủ.',
+  TOO_FEW_PERIODS: 'Chưa đủ sáu kỳ đo tương đương đã xác minh.',
+  ZERO_BASELINE: 'Mức tiêu thụ điển hình bằng không, chưa tính được tỷ lệ tăng.',
+};
+
+function ConsumptionAssessment({ client, row }) {
+  const [open, setOpen] = useState(false);
+  const state = usePortalData(client, `/operations/readings/${row.id}/consumption-assessment`, {}, open);
+  const result = state.data;
+  const unit = result?.commodity === 'WATER' ? 'm³' : 'kWh';
+  const format = new Intl.NumberFormat(messageLocale(), { maximumFractionDigits: 4 });
+  return <section className="portal-inline-action">
+    <button type="button" className="button-secondary" aria-expanded={open} onClick={() => setOpen(value => !value)}>
+      {copyText('Đánh giá mức tiêu thụ')}
+    </button>
+    {open && <><State state={state} />{result && <div role="status" className="portal-detail">
+      {result.status === 'INSUFFICIENT_HISTORY' ? <p>{copyText(assessmentReasons[result.reason])}</p> : <>
+        <p>{copyText(result.status === 'HIGH_CONSUMPTION' ? 'Phát hiện mức tiêu thụ tăng bất thường.' : 'Không phát hiện mức tăng bất thường.')}</p>
+        <p>{phrase('Kỳ này {0} {1} trong {2} ngày. Mức điển hình {3} {1} từ {4} kỳ so sánh.',
+          format.format(result.consumption), unit, result.period_days, format.format(result.typical_consumption), result.compared_periods)}</p>
+        {result.increase_percent == null && result.minimum_increase_per_30_days != null && <p>
+          {phrase('Mức điển hình bằng không. Ngưỡng tăng tối thiểu là {0} {1} quy đổi theo 30 ngày.',
+            format.format(result.minimum_increase_per_30_days), unit)}
+        </p>}
+        {result.status === 'HIGH_CONSUMPTION' && <p>{result.increase_percent == null
+          ? copyText('Kiểm tra lại chỉ số và chứng từ.')
+          : phrase('Cao hơn mức điển hình {0}%. Kiểm tra lại chỉ số và chứng từ.', format.format(result.increase_percent))}</p>}
+      </>}
+    </div>}</>}
+  </section>;
+}
+
+function DomainActions({ client, row, path, name, command, options, buildingId, canAssessConsumption }) {
   const simple = (verb, label) => <Action key={verb} row={row} action={verb} label={copyText(label)} path={`${path}/${row.id}/actions`} command={command} />;
   const param = (verb, label, fields, customPath) => <ParameterAction key={verb} row={row} verb={verb} label={copyText(label)} command={command} path={customPath || `${path}/${row.id}/actions`} fields={fields} options={options} buildingId={buildingId} />;
   if (name === 'meter-assignments') return row.valid_to ? null : param('DETACH', 'Tháo đồng hồ tại mốc đã xác minh', [['valid_to', 'date']]);
@@ -97,6 +132,7 @@ function DomainActions({ client, row, path, name, command, options, buildingId }
     {name === 'treasury' && row.kind === 'FUND' && row.status === 'ACTIVE' && param('RECONCILE', 'Đối chiếu số dư quỹ', [['statement_balance_vnd', 'integer'], ['statement_reference', 'string']])}
     {name === 'invitations' && ['PENDING', 'SENT'].includes(row.status) && param('SEND', 'Gửi lời mời qua SMTP', [], `${path}/${row.id}/send`)}
     {name === 'accounts' && <>{param('REVOKE_SESSIONS', 'Kết thúc phiên truy cập', [])}{param(row.is_active ? 'LOCK' : 'UNLOCK', row.is_active ? 'Khóa tài khoản' : 'Mở lại tài khoản', [])}{param('SET_ROLE', 'Cập nhật vai trò theo tòa', [['role', 'string'], ['building_id', 'string', false], ['valid_from', 'date-time'], ['valid_to', 'date-time']])}{param('END', 'Kết thúc tài khoản', [])}</>}
+    {name === 'readings' && canAssessConsumption && ['SUBMITTED', 'VERIFIED'].includes(row.status) && <ConsumptionAssessment key={`${row.id}:${row.version}`} client={client} row={row} />}
     {name === 'readings' && ['SUBMITTED', 'REJECTED'].includes(row.status) && <>{param('VERIFY', 'Xác minh độc lập', [['anomaly_resolution', 'string', !!row.anomaly]])}{simple('REJECT', 'Yêu cầu xác minh lại')}</>}
     {name === 'stock-movements' && row.status === 'SUBMITTED' && <>{simple('APPROVE', 'Duyệt phiếu kiểm kê / hỏng')}{simple('REJECT', 'Từ chối')}</>}
     {['treasury', 'expenses'].includes(name) && <>{['DRAFT', 'REJECTED'].includes(row.status) && simple('SUBMIT', 'Trình duyệt')}{row.status === 'SUBMITTED' && <>{simple('APPROVE', 'Duyệt độc lập')}{simple('REJECT', 'Từ chối')}</>}{name === 'treasury' && row.status === 'ACTIVE' && row.kind === 'FUND' && param('RECEIPT', 'Ghi thu quỹ', [['amount_vnd', 'integer'], ['reference', 'string'], ['evidence_reference', 'string']])}{name === 'expenses' && ['APPROVED', 'PART_PAID'].includes(row.status) && param('PAY', 'Ghi chứng từ chi', [['amount_vnd', 'integer'], ['reference', 'string']])}</>}
@@ -105,27 +141,120 @@ function DomainActions({ client, row, path, name, command, options, buildingId }
 
 const operationalTables = new Set(['meter-assignments', 'meters', 'readings', 'stock', 'stock-movements', 'treasury', 'expenses', 'commercial-ledgers']);
 
+function readingFormOptions(options, meters) {
+  const unitNames = new Map((options?.units ?? []).map(unit => [unit.id, unit.label]));
+  return {
+    ...options,
+    operational_meters: meters.map(meter => ({
+      ...meter,
+      label: [meter.label, unitNames.get(meter.unit_id), meter.serial && phrase('Số sê-ri {0}', meter.serial)]
+        .filter(Boolean).join(' · '),
+    })),
+  };
+}
+
 function WorkspaceSection({ client, descriptor, buildingId, unitId, options, refreshOptions, heading, onChange, initialRecordId }) {
   const { name, schema, recordKind } = descriptor;
   const path = recordKind ? '/operations/records' : `/${operationalTables.has(name) ? 'operations' : 'control'}/${name}`;
   const [recordId, setRecordId] = useState(initialRecordId);
-  const state = usePortalData(client, path, recordKind ? { kind: recordKind, identifier: recordId } : {});
+  const [page, setPage] = useState(1);
+  const isReadingList = name === 'readings';
+  const canEnterReading = isReadingList && descriptor.canCreate !== false && Boolean(buildingId);
+  const [meterPage, setMeterPage] = useState(1);
+  const [meterSearch, setMeterSearch] = useState('');
+  const meterChoices = usePortalData(client, '/operations/meters/reading-options', {
+    building_id: buildingId, unit_id: unitId, page: meterPage, q: meterSearch,
+  }, canEnterReading);
+  const readingQuery = isReadingList ? { building_id: buildingId, unit_id: unitId, page, page_size: 25 } : {};
+  const state = usePortalData(client, path, recordKind ? { kind: recordKind, identifier: recordId } : readingQuery);
   const command = usePortalCommand(client, () => { state.refresh(); refreshOptions(); onChange?.(); });
   const [form, setForm] = useState({}); const [title, setTitle] = useState(''); const [related, setRelated] = useState(''); const [error, setError] = useState(null);
+  const meterItems = meterChoices.data?.items ?? [];
+  const selectedMeter = form.meterSelection;
+  const selectableMeters = selectedMeter && !meterItems.some(meter => meter.id === selectedMeter.id)
+    ? [selectedMeter, ...meterItems] : meterItems;
+  const formOptions = isReadingList ? readingFormOptions(options, selectableMeters) : options;
+  const inputSchema = isReadingList && schema ? {
+    ...schema, properties: Object.fromEntries(Object.entries(schema.properties || {}).filter(([key]) => key !== 'expected_meter_version')),
+  } : schema;
+  const editReadingFields = update => setForm(current => {
+    const next = update(current);
+    if (next.meter_id !== current.meter_id) {
+      const meterSelection = selectableMeters.find(meter => meter.id === next.meter_id);
+      return { ...next, meterSelection, value: '', evidence_reference: '', anomaly_threshold: '', valueFromPhoto: false };
+    }
+    if (current.valueFromPhoto && next.read_on !== current.read_on) {
+      return { ...next, value: '', evidence_reference: '', valueFromPhoto: false };
+    }
+    return next;
+  });
+  const clearPhotoValue = () => setForm(current => current.valueFromPhoto
+    ? { ...current, value: '', evidence_reference: '', valueFromPhoto: false } : current);
   const submit = async e => {
     e.preventDefault(); setError(null);
     try {
-      const data = serializeFields(schema, form);
+      if (isReadingList && (!selectedMeter || selectedMeter.id !== form.meter_id
+        || !Number.isInteger(selectedMeter.version) || selectedMeter.version < 1)) {
+        throw new Error(copyText('Chọn công tơ đang hoạt động trong phạm vi đang xem.'));
+      }
+      const data = serializeFields(inputSchema, form);
+      if (isReadingList) data.expected_meter_version = selectedMeter.version;
       if (schema.properties?.expected_version && form.item_id) data.expected_version = options?.operational_stock_items?.find(r => r.id === form.item_id)?.version;
       const body = recordKind ? { building_id: buildingId, unit_id: unitId || null, kind: recordKind, title, related_id: related || null, data } : { ...data, ...(schema.properties?.building_id ? { building_id: buildingId } : {}), ...(schema.properties?.unit_id ? { unit_id: unitId || null } : {}) };
-      if (await command.run(path, body)) { setForm({}); setTitle(''); setRelated(''); }
+      if (await command.run(path, body)) { setForm({}); setTitle(''); setRelated(''); setPage(1); }
     } catch (failure) { setError(failure); }
   };
-  const rows = state.data?.items?.filter(r => name === 'accounts' || !buildingId || r.building_id === buildingId).map(r => name === 'accounts' ? { ...r, version: r.session_version, status: r.is_active ? 'ACTIVE' : 'LOCKED' } : r);
+  const rows = state.data?.items?.filter(r => name === 'accounts' || (
+    (!buildingId || r.building_id === buildingId) && (!isReadingList || !unitId || r.unit_id === unitId)
+  )).map(r => name === 'accounts' ? { ...r, version: r.session_version, status: r.is_active ? 'ACTIVE' : 'LOCKED' } : r);
   return <Page heading={heading} title={operationKinds[recordKind || name] || name} description={copyText("Hồ sơ, chứng từ và lịch sử được lưu theo phạm vi được giao.")} onRefresh={state.refresh}><State state={state} /><State state={command} /><State state={{ error }} />
     {recordId && <button className="button-secondary" type="button" onClick={() => setRecordId(undefined)}>{copyText('Xem tất cả hồ sơ của nhóm')}</button>}
-    {schema && descriptor.canCreate !== false && <form className="surface portal-form" onSubmit={submit}>{recordKind && <div className="portal-grid"><Field label={copyText("Tên hồ sơ")} minLength={3} maxLength={200} value={title} onChange={e => setTitle(e.target.value)} required /><Field label={copyText("Hồ sơ nghiệp vụ liên quan")}><select value={related} onChange={e => setRelated(e.target.value)}><option value="">{copyText("Không liên kết")}</option>{options?.operations_records?.filter(r => r.building_id === buildingId).map(r => <option key={r.id} value={r.id}>{copyText(r.label)}</option>)}</select></Field></div>}<InputFields schema={schema} form={form} setForm={setForm} options={options} buildingId={buildingId} />{recordKind === 'WORK_ASSIGNMENT' && <AssignmentCandidates client={client} buildingId={buildingId} form={form} onChoose={roster_id => setForm(v => ({ ...v, roster_id }))} />}<button className="resident-primary" disabled={command.busy || !buildingId}>{copyText("Lưu hồ sơ")}</button>{!buildingId && <p>{copyText("Chọn tòa nhà để thêm hồ sơ.")}</p>}</form>}
-    {!state.loading && !state.error && <Records items={rows}>{r => <><div className="portal-record-head"><h2>{r.title || r.name || r.full_name || r.code || r.reference || r.plate || operationKinds[recordKind || name]}</h2><Badge status={r.status || r.delivery_status} /></div><dl className="portal-grid">{Object.entries(r.data || r).filter(([key, value]) => fieldLabels[key] && !key.endsWith('_id') && key !== 'id' && value != null && typeof value !== 'object').map(([key, value]) => <div key={key}><dt>{copyText(fieldLabels[key])}</dt><dd>{String(value)}</dd></div>)}</dl>{r.quantity != null && Number(r.quantity) - Number(r.reserved || 0) < Number(r.minimum || 0) && <><p role="status">{copyText("Tồn khả dụng thấp hơn mức tối thiểu.")}</p><StockReplenishment client={client} row={r} options={options} onDone={refreshOptions} /></>}{r.expires_on && <p>{phrase("Hạn sử dụng: {0}", r.expires_on)}</p>}{r.quantity != null && <p>{phrase("Tồn: {0} · Hỏng: ", r.quantity)}{r.damaged_quantity || 0}{copyText(" · Giữ trước: ")}{r.reserved || 0}{copyText(" · Tồn tối thiểu: ")}{r.minimum || 0}</p>}{r.balance_vnd != null && <p>{phrase("Số dư: {0} VND · Chi: {1} · Cam kết: {2}", r.balance_vnd, r.spent_vnd, r.reserved_vnd)}</p>}{r.sync_status && <p>{phrase("Đồng bộ: {0}", codeLabel(r.sync_status))}</p>}{recordKind && ['DRAFT', 'REJECTED'].includes(r.status) && <DossierEditor key={`${r.id}:${r.version}`} row={r} schema={schema} command={command} path={path} options={options} buildingId={buildingId} />}<DomainActions client={client} row={r} path={path} name={recordKind ? 'records' : name} command={command} options={options} buildingId={buildingId} />{name === 'meters' && descriptor.canCreate !== false && <MeterReconciliation client={client} row={r} options={options} />}{r.data && <details><summary>{copyText("Chi tiết nghiệp vụ & các liên kết")}</summary><StructuredDetails value={r.data} /></details>}{r.kind === 'FEE_PUBLICATION' && <FeeImpact row={r} />}{r.kind === 'CONTRACT' && <ContractProgress client={client} row={r} />}{name === 'treasury' && r.kind === 'BUDGET' && <BudgetComparison client={client} row={r} />}{['PROJECT','COMMERCIAL_LEASE','ENERGY_REPORT','ENERGY_RESULT','INSURANCE_CLAIM'].includes(r.kind) && <ExtensionProgress client={client} row={r} />}{name === 'deliveries' && <DeliveryPackage client={client} row={r} />}{r.kind === 'METER_CYCLE' && <MeterCycleProgress client={client} row={r} />}{r.kind === 'ASSET_CHANGE' && <AssetCostSummary client={client} row={r} />}{name === 'accounts' && <AccountSessions client={client} row={r} />}{descriptor.canBill && r.status === 'VERIFIED' && <MeterFeeForm client={client} row={r} options={options} onDone={state.refresh} />}{name === 'templates' && <TemplateMessageForm client={client} row={r} options={options} onDone={state.refresh} />}{name === 'job-runs' && <section className="portal-detail"><p>{copyText("Mốc xử lý: ")}{r.result?.cutoff || r.scheduled_at} · {r.result?.succeeded ?? 0}{copyText(" đạt · ")}{r.result?.failed ?? 0}{copyText(" lỗi")}</p><Records items={r.result?.items?.map(item => ({ ...item, id: item.effect_key }))}>{item => <><p>{item.source_type} · {item.source_id} · {item.moment}</p><Badge status={item.status} /><p>{item.error_code || (item.result?.replayed ? copyText("Đã có tác động tại cùng mốc") : copyText("Đã ghi nhận kết quả"))}</p></>}</Records></section>}{(recordKind || ['expenses', 'stock-movements', 'meters', 'treasury'].includes(name)) && <SourceLinks client={client} source={recordKind ? 'operations_records' : tableNames[name]} id={r.id} />}<History client={client} row={{ ...r, parentType: recordKind ? 'operations_records' : tableNames[name] }} /></>}</Records>}
+    {schema && descriptor.canCreate !== false && <form className="surface portal-form" onSubmit={submit}>
+      {recordKind && <div className="portal-grid"><Field label={copyText("Tên hồ sơ")} minLength={3} maxLength={200} value={title} onChange={e => setTitle(e.target.value)} required /><Field label={copyText("Hồ sơ nghiệp vụ liên quan")}><select value={related} onChange={e => setRelated(e.target.value)}><option value="">{copyText("Không liên kết")}</option>{options?.operations_records?.filter(r => r.building_id === buildingId).map(r => <option key={r.id} value={r.id}>{copyText(r.label)}</option>)}</select></Field></div>}
+      {canEnterReading && <section className="portal-detail" aria-label={copyText('Danh sách công tơ để ghi chỉ số')}>
+        <Field label={copyText('Tìm theo mã công tơ hoặc số sê-ri')} type="search" maxLength={100} value={meterSearch}
+          onChange={event => { setMeterSearch(event.target.value); setMeterPage(1); }}
+          onKeyDown={event => { if (event.key === 'Enter') event.preventDefault(); }} />
+        <State state={meterChoices} />
+        {meterChoices.data && !meterItems.length && <p>{copyText('Không tìm thấy công tơ đang hoạt động trong phạm vi này.')}</p>}
+        {(meterPage > 1 || meterChoices.data?.has_more) && <nav className="portal-actions" aria-label={copyText('Phân trang công tơ')}>
+          <button type="button" className="button-secondary" disabled={meterPage === 1 || meterChoices.loading}
+            onClick={() => setMeterPage(value => value - 1)}>{copyText('Trang trước')}</button>
+          <span>{phrase('Trang {0}', meterPage)}</span>
+          <button type="button" className="button-secondary" disabled={!meterChoices.data?.has_more || meterChoices.loading}
+            onClick={() => setMeterPage(value => value + 1)}>{copyText('Trang sau')}</button>
+        </nav>}
+        <button type="button" className="button-secondary" disabled={command.busy} onClick={() => {
+          setForm(current => ({ read_on: current.read_on }));
+          command.clearFeedback();
+          setError(null);
+          setMeterPage(1);
+          meterChoices.refresh();
+        }}>{copyText('Tải lại danh sách và chọn lại công tơ')}</button>
+      </section>}
+      <InputFields schema={inputSchema} form={form} setForm={isReadingList ? editReadingFields : setForm}
+        options={formOptions} buildingId={buildingId} />
+      {isReadingList && descriptor.canReadMeterPhoto && buildingId && <MeterPhotoPanel
+        key={`${form.meter_id || ''}:${form.read_on || ''}`} client={client} buildingId={buildingId}
+        unitId={unitId} meterId={selectedMeter?.id} meterVersion={selectedMeter?.version}
+        readOn={form.read_on} disabled={command.busy} onDiscard={clearPhotoValue}
+        onApply={value => setForm(current => current.meter_id === form.meter_id && current.read_on === form.read_on
+          ? { ...current, value, valueFromPhoto: true } : current)} />}
+      {recordKind === 'WORK_ASSIGNMENT' && <AssignmentCandidates client={client} buildingId={buildingId} form={form} onChoose={roster_id => setForm(v => ({ ...v, roster_id }))} />}
+      <button className="resident-primary" disabled={command.busy || !buildingId}>{copyText("Lưu hồ sơ")}</button>
+      {!buildingId && <p>{copyText("Chọn tòa nhà để thêm hồ sơ.")}</p>}
+    </form>}
+    {!state.loading && !state.error && <Records items={rows}>{r => <><div className="portal-record-head"><h2>{isReadingList && r.meter_code ? phrase('Công tơ {0}', r.meter_code) : r.title || r.name || r.full_name || r.code || r.reference || r.plate || operationKinds[recordKind || name]}</h2><Badge status={r.status || r.delivery_status} /></div><dl className="portal-grid">
+      {isReadingList && <div><dt>{copyText('Vị trí lắp')}</dt><dd>
+        {[r.building_name, r.unit_number && phrase('Căn hộ {0}', r.unit_number), r.meter_point].filter(Boolean).join(' · ')
+          || copyText('Chưa ghi nhận vị trí lắp.')}
+      </dd></div>}
+      {Object.entries(r.data || r).filter(([key, value]) => fieldLabels[key] && !key.endsWith('_id') && key !== 'id' && value != null && typeof value !== 'object' && !(isReadingList && key === 'unit_number')).map(([key, value]) => <div key={key}><dt>{copyText(fieldLabels[key])}</dt><dd>{String(value)}</dd></div>)}</dl>{r.quantity != null && Number(r.quantity) - Number(r.reserved || 0) < Number(r.minimum || 0) && <><p role="status">{copyText("Tồn khả dụng thấp hơn mức tối thiểu.")}</p><StockReplenishment client={client} row={r} options={options} onDone={refreshOptions} /></>}{r.expires_on && <p>{phrase("Hạn sử dụng: {0}", r.expires_on)}</p>}{r.quantity != null && <p>{phrase("Tồn: {0} · Hỏng: ", r.quantity)}{r.damaged_quantity || 0}{copyText(" · Giữ trước: ")}{r.reserved || 0}{copyText(" · Tồn tối thiểu: ")}{r.minimum || 0}</p>}{r.balance_vnd != null && <p>{phrase("Số dư: {0} VND · Chi: {1} · Cam kết: {2}", r.balance_vnd, r.spent_vnd, r.reserved_vnd)}</p>}{r.sync_status && <p>{phrase("Đồng bộ: {0}", codeLabel(r.sync_status))}</p>}{recordKind && ['DRAFT', 'REJECTED'].includes(r.status) && <DossierEditor key={`${r.id}:${r.version}`} row={r} schema={schema} command={command} path={path} options={options} buildingId={buildingId} />}<DomainActions client={client} row={r} path={path} name={recordKind ? 'records' : name} command={command} options={options} buildingId={buildingId} canAssessConsumption={descriptor.canAssessConsumption} />{name === 'meters' && descriptor.canCreate !== false && <MeterReconciliation client={client} row={r} options={options} />}{r.data && <details><summary>{copyText("Chi tiết nghiệp vụ & các liên kết")}</summary><StructuredDetails value={r.data} /></details>}{r.kind === 'FEE_PUBLICATION' && <FeeImpact row={r} />}{r.kind === 'CONTRACT' && <ContractProgress client={client} row={r} />}{name === 'treasury' && r.kind === 'BUDGET' && <BudgetComparison client={client} row={r} />}{['PROJECT','COMMERCIAL_LEASE','ENERGY_REPORT','ENERGY_RESULT','INSURANCE_CLAIM'].includes(r.kind) && <ExtensionProgress client={client} row={r} />}{name === 'deliveries' && <DeliveryPackage client={client} row={r} />}{r.kind === 'METER_CYCLE' && <MeterCycleProgress client={client} row={r} />}{r.kind === 'ASSET_CHANGE' && <AssetCostSummary client={client} row={r} />}{name === 'accounts' && <AccountSessions client={client} row={r} />}{descriptor.canBill && r.status === 'VERIFIED' && <MeterFeeForm client={client} row={r} options={options} onDone={state.refresh} />}{name === 'templates' && <TemplateMessageForm client={client} row={r} options={options} onDone={state.refresh} />}{name === 'job-runs' && <section className="portal-detail"><p>{copyText("Mốc xử lý: ")}{r.result?.cutoff || r.scheduled_at} · {r.result?.succeeded ?? 0}{copyText(" đạt · ")}{r.result?.failed ?? 0}{copyText(" lỗi")}</p><Records items={r.result?.items?.map(item => ({ ...item, id: item.effect_key }))}>{item => <><p>{item.source_type} · {item.source_id} · {item.moment}</p><Badge status={item.status} /><p>{item.error_code || (item.result?.replayed ? copyText("Đã có tác động tại cùng mốc") : copyText("Đã ghi nhận kết quả"))}</p></>}</Records></section>}{(recordKind || ['expenses', 'stock-movements', 'meters', 'treasury'].includes(name)) && <SourceLinks client={client} source={recordKind ? 'operations_records' : tableNames[name]} id={r.id} />}<History client={client} row={{ ...r, parentType: recordKind ? 'operations_records' : tableNames[name] }} /></>}</Records>}
+    {isReadingList && state.data && (page > 1 || state.data.has_more) && <nav className="portal-actions" aria-label={copyText('Phân trang chỉ số')}>
+      <button type="button" className="button-secondary" disabled={page === 1} onClick={() => setPage(value => value - 1)}>{copyText('Trang trước')}</button>
+      <span>{phrase('Trang {0} / {1}', page, Math.max(1, Math.ceil(state.data.total / state.data.page_size)))}</span>
+      <button type="button" className="button-secondary" disabled={!state.data.has_more} onClick={() => setPage(value => value + 1)}>{copyText('Trang sau')}</button>
+    </nav>}
   </Page>;
 }
 
@@ -134,7 +263,7 @@ const tableNames = { 'meter-assignments': 'meter_assignments', 'access-cards': '
 export function OperationalWorkspacePanel({ client, buildingId, unitId, initialOperation = '', initialRecordId }) {
   const records = usePortalData(client, '/operations/catalog'); const controls = usePortalData(client, '/control/catalog'); const options = usePortalData(client, '/operations/options'); const [selected, setSelected] = useState(initialOperation);
   const recordChoices = (records.data?.items || []).filter(item => item.kind !== 'FEE_PUBLICATION');
-  const choices = [...(controls.data?.items || []).map(item => ({ name: item.kind, schema: item.schema, canCreate: item.can_create, canBill: item.can_bill })), ...recordChoices.map(item => ({ name: 'records', recordKind: item.kind, schema: item.schema })), ...(controls.data?.items?.some(i => i.kind === 'integrations') ? [{ name: 'deliveries' }, { name: 'job-runs' }] : []), ...(controls.data?.items?.some(i => i.kind === 'invitations') ? [{ name: 'accounts' }] : []), ...(controls.data?.items?.some(i => i.kind === 'templates') ? [{ name: 'notification-deliveries' }] : [])];
+  const choices = [...(controls.data?.items || []).map(item => ({ name: item.kind, schema: item.schema, canCreate: item.can_create, canBill: item.can_bill, canAssessConsumption: item.can_assess_consumption, canReadMeterPhoto: item.can_read_meter_photo })), ...recordChoices.map(item => ({ name: 'records', recordKind: item.kind, schema: item.schema })), ...(controls.data?.items?.some(i => i.kind === 'integrations') ? [{ name: 'deliveries' }, { name: 'job-runs' }] : []), ...(controls.data?.items?.some(i => i.kind === 'invitations') ? [{ name: 'accounts' }] : []), ...(controls.data?.items?.some(i => i.kind === 'templates') ? [{ name: 'notification-deliveries' }] : [])];
   const choice = choices.find(r => (r.recordKind || r.name) === selected) || choices[0];
   return <section><State state={records} /><State state={controls} /><State state={options} /><Field label={copyText("Nghiệp vụ")}><select value={choice?.recordKind || choice?.name || ''} onChange={e => setSelected(e.target.value)}>{choices.map(r => <option key={r.recordKind || r.name} value={r.recordKind || r.name}>{copyText(operationKinds[r.recordKind || r.name])}</option>)}</select></Field>{choice && <WorkspaceSection key={`${choice.recordKind || choice.name}:${buildingId}:${unitId}`} client={client} descriptor={choice} buildingId={buildingId} unitId={unitId} options={options.data} refreshOptions={options.refresh} initialRecordId={choice.recordKind === initialOperation ? initialRecordId : undefined} />}</section>;
 }
@@ -157,10 +286,81 @@ export function InvitationActivationForm({ client }) {
   return <form className="portal-form" onSubmit={async e => { e.preventDefault(); if (form.password !== form.confirm) { setState({ error: new Error('Mật khẩu nhập lại chưa khớp.') }); return; } setState({ loading: true }); try { await client.acceptInvitation(form.identifier, form.token, form.password); setForm({ identifier: '', token: '', password: '', confirm: '' }); setState({ notice: 'Đã kích hoạt. Bạn có thể đăng nhập.' }); } catch (error) { setState({ error }); } }}><h3>{copyText("Kích hoạt tài khoản được mời")}</h3><State state={state} /><Field label={copyText("Mã lời mời trong email")} value={form.identifier} onChange={set('identifier')} required /><Field label={copyText("Mã kích hoạt một lần")} type="password" autoComplete="off" value={form.token} onChange={set('token')} required /><Field label={copyText("Mật khẩu mới")} type="password" autoComplete="new-password" minLength={12} maxLength={128} value={form.password} onChange={set('password')} required /><Field label={copyText("Nhập lại mật khẩu")} type="password" autoComplete="new-password" value={form.confirm} onChange={set('confirm')} required /><button className="resident-primary" disabled={state.loading}>{copyText("Kích hoạt")}</button></form>;
 }
 
-export function CommunityParticipation({ client, row, unitId, manager }) {
-  const state = usePortalData(client, `/control/content/${row.id}/responses`, { unit_id: unitId }, manager || !!unitId);
-  const command = usePortalCommand(client, state.refresh); const [answer, setAnswer] = useState(''); const [quantity, setQuantity] = useState(1);
-  return <section className="portal-detail"><h3>{manager ? copyText("Đăng ký / phản hồi đã nhận") : copyText("Đăng ký / gửi ý kiến")}</h3><State state={state} /><State state={command} />{!manager && unitId && row.status === 'PUBLISHED' && !state.data?.items?.length && <form className="portal-action-form" onSubmit={e => { e.preventDefault(); command.run(`/control/content/${row.id}/responses`, { unit_id: unitId, answer: row.kind === 'EVENT' ? 'PARTICIPATE' : answer, quantity }); }}>{row.kind === 'EVENT' ? <Field label={copyText("Số người tham gia")} type="number" min="1" max="1000" value={quantity} onChange={e => setQuantity(Number(e.target.value))} required /> : <Field label={copyText("Ý kiến của căn hộ")}><select value={answer} onChange={e => setAnswer(e.target.value)} required><option value="">{copyText("Chọn ý kiến")}</option>{row.policy?.options?.map(value => <option key={value} value={value}>{value}</option>)}</select></Field>}<button className="resident-primary" disabled={command.busy}>{copyText("Gửi phản hồi")}</button></form>}<p>{Object.entries(state.data?.totals || {}).map(([key, count]) => `${key === 'PARTICIPATE' ? 'Người tham gia' : key}: ${count}`).join(' · ') || copyText("Chưa có phản hồi.")}</p></section>;
+const surveyTopics = { CLEANING: 'Vệ sinh', PARKING: 'Bãi xe', ELEVATOR: 'Thang máy', SERVICE: 'Chất lượng phục vụ',
+  SECURITY: 'An ninh', UTILITIES: 'Điện và nước', OTHER: 'Khác hoặc chưa rõ' };
+const surveyTones = { POSITIVE: 'Tích cực', NEUTRAL: 'Trung lập hoặc chưa rõ', NEGATIVE: 'Tiêu cực' };
+
+function CommunitySummary({ client, contentId, buildingId }) {
+  const [state, setState] = useState({});
+  const pending = useRef(null);
+  useEffect(() => () => pending.current?.abort(), [client]);
+  const generate = async () => {
+    if (pending.current) return;
+    const controller = new AbortController();
+    pending.current = controller;
+    setState({ loading: true });
+    try {
+      const data = await client.summarizeCommunitySurvey(contentId, buildingId, { signal: controller.signal });
+      if (!controller.signal.aborted) setState({ data });
+    } catch (error) {
+      if (!controller.signal.aborted) setState({ error });
+    } finally { pending.current = null; }
+  };
+  const report = state.data;
+  const percent = (count, total) => total ? new Intl.NumberFormat(messageLocale(), {
+    style: 'percent', maximumFractionDigits: 1,
+  }).format(count / total) : '—';
+  return <div className="portal-detail">
+    <button type="button" className="button-secondary" onClick={generate} disabled={state.loading}>{copyText('Tổng hợp ý kiến')}</button>
+    <State state={state} />
+    {report && <div aria-live="polite">
+      <p>{phrase('{0} phản hồi, trong đó {1} có ý kiến bổ sung.', report.responses, report.comments)}</p>
+      <h4>{copyText('Kết quả lựa chọn')}</h4>
+      <ul>{report.options.map(item => <li key={item.label}>{item.label} · {item.count} · {percent(item.count, report.responses)}</li>)}</ul>
+      {report.mode === 'INSUFFICIENT' ? <p>{copyText('Chưa đủ ý kiến bổ sung để phân tích chủ đề và sắc thái.')}</p> : <>
+        {report.mode === 'RULES' && <p>{copyText('Chủ đề và sắc thái được tổng hợp theo quy tắc.')}</p>}
+        <h4>{copyText('Chủ đề')}</h4>
+        <ul>{report.topics.map(item => <li key={item.topic}>{copyText(surveyTopics[item.topic])} · {item.count}</li>)}</ul>
+        <h4>{copyText('Sắc thái trong ý kiến bổ sung')}</h4>
+        <ul>{Object.entries(report.tones).map(([key, count]) => <li key={key}>{copyText(surveyTones[key])} · {percent(count, report.comments)}</li>)}</ul>
+        {report.representatives.length > 0 && <><h4>{copyText('Các ý kiến thường gặp đã diễn giải')}</h4>
+          <ul>{report.representatives.map(value => <li key={value}>{value}</li>)}</ul></>}
+      </>}
+    </div>}
+  </div>;
+}
+
+export function CommunityParticipation({ client, row, unitId, buildingId, manager }) {
+  const path = `/control/content/${row.id}/responses`;
+  const state = usePortalData(client, path, manager ? { building_id: buildingId } : { unit_id: unitId }, manager || !!unitId);
+  const command = usePortalCommand(client, state.refresh);
+  const [answer, setAnswer] = useState('');
+  const [quantity, setQuantity] = useState(1);
+  const [comment, setComment] = useState('');
+  return <section className="portal-detail">
+    <h3>{copyText(manager ? 'Đăng ký / phản hồi đã nhận' : 'Đăng ký / gửi ý kiến')}</h3>
+    <State state={state} /><State state={command} />
+    {!manager && unitId && row.status === 'PUBLISHED' && state.data && !state.data.items?.length &&
+      <form className="portal-action-form" onSubmit={event => {
+        event.preventDefault();
+        command.run(path, { unit_id: unitId, answer: row.kind === 'EVENT' ? 'PARTICIPATE' : answer, quantity,
+          ...(row.kind === 'SURVEY' && comment.trim() ? { survey_comment: comment.trim() } : {}) });
+      }}>
+        {row.kind === 'EVENT' ? <Field label={copyText('Số người tham gia')} type="number" min="1" max="1000"
+          value={quantity} onChange={event => setQuantity(Number(event.target.value))} required /> :
+          <Field label={copyText('Ý kiến của căn hộ')}><select value={answer} onChange={event => setAnswer(event.target.value)} required>
+            <option value="">{copyText('Chọn ý kiến')}</option>
+            {row.policy?.options?.map(value => <option key={value} value={value}>{value}</option>)}
+          </select></Field>}
+        {row.kind === 'SURVEY' && <Field label={copyText('Ý kiến bổ sung (tùy chọn)')}>
+          <textarea rows={3} maxLength={1000} value={comment} onChange={event => setComment(event.target.value)} />
+        </Field>}
+        <button className="resident-primary" disabled={command.busy}>{copyText('Gửi phản hồi')}</button>
+      </form>}
+    <p>{Object.entries(state.data?.totals || {}).map(([key, count]) => `${key === 'PARTICIPATE' ? copyText('Người tham gia') : key} · ${count}`).join(' · ') || copyText('Chưa có phản hồi.')}</p>
+    {manager && state.data?.can_summarize && <CommunitySummary key={`${row.id}:${buildingId || ''}`}
+      client={client} contentId={row.id} buildingId={buildingId} />}
+  </section>;
 }
 
 function TemplateMessageForm({ client, row, options, onDone }) {

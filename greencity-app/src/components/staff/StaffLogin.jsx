@@ -1,8 +1,8 @@
 import { errorMessage, message as copyText, phrase } from "../../preferences/messages.js";
 import { LanguageSelect, ThemeToggle } from '../../preferences/Preferences.jsx';
 import React, { useEffect, useState } from 'react';
-import { AlertCircle, ArrowRight, Building2, ShieldCheck, LockKeyhole, LoaderCircle, Monitor, Info } from 'lucide-react';
-import { GreenCityLogo } from '../GreenCityLogo';
+import { AlertCircle, ArrowRight, Building2, Eye, EyeOff, ShieldCheck, LockKeyhole, LoaderCircle, Monitor, Info } from 'lucide-react';
+import { GreenCityMark } from '../GreenCityLogo';
 import { clearApartmentLink, initialApartmentLink, initialRegistrationActivation, ResidentRegistrationActivation, ResidentRegistrationForm, ResidentRegistrationTracking } from '../ResidentRegistration';
 import { initialStaffActivation, StaffInvitationActivation } from '../StaffProvisioningPanel';
 import './staff.css';
@@ -12,6 +12,7 @@ const InvitationActivationForm = React.lazy(() => import('../OperationalWorkspac
 export function StaffLogin({ client, onLogin, notice = '', error = null, isLoading = false }) {
   const [username, setUsername] = useState('');
   const [password, setPassword] = useState('');
+  const [showPassword, setShowPassword] = useState(false);
   const [help, setHelp] = useState(false);
   const [activation, setActivation] = useState(initialRegistrationActivation);
   const [staffActivation, setStaffActivation] = useState(initialStaffActivation);
@@ -49,12 +50,22 @@ export function StaffLogin({ client, onLogin, notice = '', error = null, isLoadi
   };
 
   return <main className="staff-login">
+    <div className="staff-login-backdrop" aria-hidden="true">
+      <img src="/images/greencity-login-hero.jpg" alt="" width={1024} height={571} loading="eager" decoding="async" />
+    </div>
     <section className="staff-login-story" aria-label={copyText("GreenCity dành cho người dùng đã được cấp quyền")}>
-      <GreenCityLogo />
-      <div className="staff-story-content"><h1>{copyText("Quản lý khu đô thị GreenCity")}</h1><p>{copyText("Kết nối cư dân, Ban quản lý và các đội vận hành trên cùng một ứng dụng.")}</p>
-        <div className="staff-building-scene" aria-hidden="true"><div className="scene-orbit" /><div className="scene-tower tower-a"><i /><i /><i /><i /><i /><i /></div><div className="scene-tower tower-b"><i /><i /><i /><i /><i /><i /><i /><i /></div><div className="scene-tower tower-c"><i /><i /><i /><i /></div><div className="scene-path" /><span className="scene-label"><Building2 size={15} />GreenCity Central</span></div>
-        <div className="staff-story-points"><div><ShieldCheck size={19} /><span>{copyText("Menu theo quyền máy chủ cấp")}</span></div><div><Monitor size={19} /><span>{copyText("Yêu cầu dịch vụ đúng phạm vi dữ liệu")}</span></div></div>
-      </div><p className="staff-story-footer">{copyText("Dành cho cư dân, nhân viên & Ban quản lý · Vai trò do máy chủ xác minh")}</p>
+      <div className="staff-login-brand">
+        <span className="staff-login-brand-mark" aria-hidden="true"><GreenCityMark size={22} className="w-[22px] h-[22px]" /></span>
+        <strong>Green<span>City</span></strong>
+        <small>{copyText("Quản trị Vận hành Đô thị ")}</small>
+      </div>
+      <div className="staff-story-content">
+        <span className="staff-story-location"><Building2 size={14} aria-hidden="true" />GreenCity Central</span>
+        <h1>{copyText("Quản lý khu đô thị GreenCity")}</h1>
+        <p>{copyText("Kết nối cư dân, Ban quản lý và các đội vận hành trên cùng một ứng dụng.")}</p>
+        <div className="staff-story-points"><div><ShieldCheck size={18} aria-hidden="true" /><span>{copyText("Menu theo quyền máy chủ cấp")}</span></div><div><Monitor size={18} aria-hidden="true" /><span>{copyText("Yêu cầu dịch vụ đúng phạm vi dữ liệu")}</span></div></div>
+      </div>
+      <p className="staff-story-footer">{copyText("Dành cho cư dân, nhân viên & Ban quản lý · Vai trò do máy chủ xác minh")}</p>
     </section>
     <section className="staff-login-form-side"><div className={`staff-login-card${screen === 'login' ? '' : ' registration-login-card'}`}>
       <div className="login-preferences"><LanguageSelect /><ThemeToggle /></div>
@@ -67,7 +78,13 @@ export function StaffLogin({ client, onLogin, notice = '', error = null, isLoadi
         <label className="field-label" htmlFor="staff-username">{copyText("Tên đăng nhập")}</label>
         <input id="staff-username" name="username" autoComplete="username" value={username} onChange={event => setUsername(event.target.value)} disabled={isLoading} required autoFocus />
         <label className="field-label" htmlFor="staff-password">{copyText("Mật khẩu")}</label>
-        <div className="staff-password-input"><LockKeyhole size={16} aria-hidden="true" /><input id="staff-password" name="password" type="password" autoComplete="current-password" value={password} onChange={event => setPassword(event.target.value)} disabled={isLoading} required /></div>
+        <div className="staff-password-input">
+          <LockKeyhole size={16} aria-hidden="true" />
+          <input id="staff-password" name="password" type={showPassword ? 'text' : 'password'} autoComplete="current-password" value={password} onChange={event => setPassword(event.target.value)} disabled={isLoading} required />
+          <button type="button" className="button-text staff-password-toggle" onClick={() => setShowPassword(prev => !prev)} aria-label={copyText(showPassword ? 'Ẩn ký tự đã nhập' : 'Hiện ký tự đã nhập')} title={copyText(showPassword ? 'Ẩn ký tự đã nhập' : 'Hiện ký tự đã nhập')} aria-pressed={showPassword}>
+            {showPassword ? <EyeOff size={16} aria-hidden="true" /> : <Eye size={16} aria-hidden="true" />}
+          </button>
+        </div>
         <button className="button-primary staff-login-submit" type="submit" aria-busy={isLoading} disabled={isLoading || !username.trim() || !password}>
           <span>{isLoading ? copyText("Đang xác minh…") : copyText("Đăng nhập")}</span>{isLoading ? <LoaderCircle className="request-spinner" size={18} aria-hidden="true" /> : <ArrowRight size={18} aria-hidden="true" />}
         </button>

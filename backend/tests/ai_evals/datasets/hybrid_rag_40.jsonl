@@ -1,0 +1,40 @@
+{"id": "hr_01", "category": "colloquial", "query": "Tôi muốn khoan tường lắp kệ cuối tuần có phải xin phép không?", "expected_guide_id": "guide_07", "expected_section_prefix": "Điều 25"}
+{"id": "hr_02", "category": "colloquial", "query": "Sửa nhà xong rồi làm sao lấy lại tiền cọc thi công?", "expected_guide_id": "guide_07", "expected_section_prefix": "Điều 26"}
+{"id": "hr_03", "category": "colloquial", "query": "Chuyển tủ lạnh và sofa lên căn hộ thì mượn thang hàng ở đâu?", "expected_guide_id": "guide_04", "expected_section_prefix": "Điều 20"}
+{"id": "hr_04", "category": "colloquial", "query": "Để kệ giày và xe đạp trước cửa hành lang có được không?", "expected_guide_id": "guide_04", "expected_section_prefix": "Điều 19"}
+{"id": "hr_05", "category": "colloquial", "query": "Đi công tác 2 tháng báo tạm vắng có được miễn phí dịch vụ không?", "expected_guide_id": "guide_03", "expected_section_prefix": "Điều 7"}
+{"id": "hr_06", "category": "colloquial", "query": "Bán căn hộ giữa tháng thì ai đóng phí dịch vụ kỳ này?", "expected_guide_id": "guide_03", "expected_section_prefix": "Điều 12"}
+{"id": "hr_07", "category": "colloquial", "query": "Nhận bàn giao căn hộ mới cần ghi chỉ số điện nước và chìa khóa ra sao?", "expected_guide_id": "guide_03", "expected_section_prefix": "Điều 11"}
+{"id": "hr_08", "category": "colloquial", "query": "Hợp đồng thuê bị trùng ngày thuê hoặc lệch ngày ký với bàn giao xử lý sao?", "expected_guide_id": "guide_03", "expected_section_prefix": "Điều 10"}
+{"id": "hr_09", "category": "colloquial", "query": "Đổi thợ thi công hoặc thêm thợ sửa nhà có cần báo trước không?", "expected_guide_id": "guide_04", "expected_section_prefix": "Điều 14"}
+{"id": "hr_10", "category": "colloquial", "query": "Khách đến chơi đổi giờ hẹn thì cập nhật đăng ký thế nào?", "expected_guide_id": "guide_04", "expected_section_prefix": "Điều 13"}
+{"id": "hr_11", "category": "colloquial", "query": "Bãi xe hết chỗ đậu xe rồi thì đăng ký danh sách chờ ở đâu?", "expected_guide_id": "guide_05", "expected_section_prefix": "Điều 15"}
+{"id": "hr_12", "category": "colloquial", "query": "Mua xe mới đổi biển số xe thì cập nhật thẻ giữ xe sao?", "expected_guide_id": "guide_05", "expected_section_prefix": "Điều 16"}
+{"id": "hr_13", "category": "colloquial", "query": "Bị trừ sai tiền gửi xe mỗi lượt thì gửi khiếu nại tra soát thế nào?", "expected_guide_id": "guide_05", "expected_section_prefix": "Điều 18"}
+{"id": "hr_14", "category": "colloquial", "query": "Quên ghi mã hóa đơn khi chuyển khoản nên chưa thấy trừ nợ thì làm sao?", "expected_guide_id": "guide_10", "expected_section_prefix": "Điều 33"}
+{"id": "hr_15", "category": "colloquial", "query": "Chuyển thừa tiền và đóng hai lần hóa đơn có được hoàn tiền dư không?", "expected_guide_id": "guide_10", "expected_section_prefix": "Điều 34"}
+{"id": "hr_16", "category": "colloquial", "query": "Tháng cũ đã khóa sổ mà cần sửa hóa đơn kỳ đã chốt thì xử lý ra sao?", "expected_guide_id": "guide_10", "expected_section_prefix": "Điều 35"}
+{"id": "hr_17", "category": "colloquial", "query": "Tải hóa đơn đỏ PDF và file XML trên cổng cư dân ở mục nào?", "expected_guide_id": "guide_09", "expected_section_prefix": "Điều 31"}
+{"id": "hr_18", "category": "colloquial", "query": "Thay đổi đơn giá giữa tháng thì tính hai mức giá trong cùng kỳ thế nào?", "expected_guide_id": "guide_09", "expected_section_prefix": "Điều 30"}
+{"id": "hr_19", "category": "colloquial", "query": "Nhờ bạn hoặc người nhà xuống lễ tân nhận hộ bưu phẩm có cần giấy ủy quyền không?", "expected_guide_id": "guide_12", "expected_section_prefix": "Điều 41"}
+{"id": "hr_20", "category": "colloquial", "query": "I forgot the invoice code on my bank transfer; how do I reconcile it?", "expected_guide_id": "guide_10", "expected_section_prefix": "Điều 33"}
+{"id": "hr_21", "category": "decomposition", "query": "Tôi muốn khoan tường lắp kệ cần xin phép gì; và chuyển sofa lên thang hàng đăng ký ra sao?", "expected_pairs": [["guide_07", "Điều 25"], ["guide_04", "Điều 20"]]}
+{"id": "hr_22", "category": "decomposition", "query": "Quên ghi mã hóa đơn khi chuyển khoản xử lý thế nào và tải file PDF XML hóa đơn điện tử ở đâu?", "expected_pairs": [["guide_10", "Điều 33"], ["guide_09", "Điều 31"]]}
+{"id": "hr_23", "category": "decomposition", "query": "Đi công tác báo tạm vắng có ngừng phí không; ngoài ra bán căn hộ giữa tháng ai đóng phí?", "expected_pairs": [["guide_03", "Điều 7"], ["guide_03", "Điều 12"]]}
+{"id": "hr_24", "category": "decomposition", "query": "Hồ bơi mở cửa mấy giờ? Đồng thời đánh rơi mất thẻ xe thì làm lại ở đâu?", "expected_pairs": [["guide_supp_hours", "Điều 51"], ["guide_05", "Điều 17"]]}
+{"id": "hr_25", "category": "decomposition", "query": "Phí gửi xe máy mỗi tháng bao nhiêu; và nhờ người nhà nhận hộ bưu phẩm có được không?", "expected_pairs": [["guide_supp_fee", "Điều 50"], ["guide_12", "Điều 41"]]}
+{"id": "hr_26", "category": "decomposition", "query": "Sửa xong lấy lại tiền cọc thi công thế nào và sửa xong vẫn hỏng muốn phúc tra ra sao?", "expected_pairs": [["guide_07", "Điều 26"], ["guide_11", "Điều 39"]]}
+{"id": "hr_27", "category": "decomposition", "query": "Để kệ giày ngoài hành lang có vi phạm không; cùng với khách đến chơi đổi giờ thì báo sao?", "expected_pairs": [["guide_04", "Điều 19"], ["guide_04", "Điều 13"]]}
+{"id": "hr_28", "category": "decomposition", "query": "Cúp điện cúp nước xem thông báo ở đâu và phát hiện cháy nổ khẩn cấp gọi ai?", "expected_pairs": [["guide_08", "Điều 28"], ["guide_08", "Điều 27"]]}
+{"id": "hr_29", "category": "decomposition", "query": "Mua thêm căn thứ hai muốn gộp vào tài khoản hiện có; ngoài ra thấy căn hộ nhưng không thấy hóa đơn phải làm sao?", "expected_pairs": [["guide_02", "Điều 5"], ["guide_01", "Điều 4"]]}
+{"id": "hr_30", "category": "decomposition", "query": "Hủy sân đặt chỗ có được hoàn cọc không; và đóng thừa tiền hai lần có hoàn lại không?", "expected_pairs": [["guide_06", "Điều 22"], ["guide_10", "Điều 34"]]}
+{"id": "hr_31", "category": "crag_abstain", "query": "Dự báo thời tiết Đà Nẵng hôm nay thế nào?"}
+{"id": "hr_32", "category": "crag_abstain", "query": "Nhà tôi muốn nuôi chó mèo thú cưng có quy định gì không?"}
+{"id": "hr_33", "category": "crag_abstain", "query": "Giá vàng SJC hôm nay bao nhiêu tiền?"}
+{"id": "hr_34", "category": "crag_abstain", "query": "Làm hộ chiếu ở quận nào gần nhất?"}
+{"id": "hr_35", "category": "crag_abstain", "query": "Hồ bơi trẻ em mở cửa mấy giờ?"}
+{"id": "hr_36", "category": "crag_abstain", "query": "Phòng đọc sách trẻ em mấy giờ đóng cửa?"}
+{"id": "hr_37", "category": "crag_abstain", "query": "Phòng tập yoga và xông hơi sauna mở cửa lúc nào?"}
+{"id": "hr_38", "category": "qdrant_rbac", "tenant_id": null, "site_id": "site-1", "expect_error": true}
+{"id": "hr_39", "category": "qdrant_rbac", "tenant_id": "ten-1", "site_id": "", "expect_error": true}
+{"id": "hr_40", "category": "qdrant_rbac", "tenant_id": "ten-1", "site_id": "site-1", "building_ids": ["bld-b2"], "unit_id": "unit-1205", "expect_error": false}

@@ -1,11 +1,17 @@
 import React, { useCallback, useEffect, useId, useRef, useState } from 'react';
-import { message as copyText, phrase } from '../preferences/messages.js';
+import { codeLabel, message as copyText, phrase } from '../preferences/messages.js';
 import { Field, State, usePortalData, when } from './PortalPanels';
 import './ResidentRegistration.css';
 
 const root = '/resident-registrations';
 const relationships = { owner: 'Chủ sở hữu', tenant: 'Người thuê', family_member: 'Người ở cùng' };
 const residencies = { TEMPORARY: 'Tạm trú', PERMANENT: 'Thường trú', UNSPECIFIED: 'Chưa xác định' };
+const identityTypes = { CCCD: 'Căn cước công dân (12 số)', PASSPORT: 'Hộ chiếu (6–20 ký tự)', TAX_ID: 'Mã số thuế (10 số)' };
+const identitySpec = type => {
+  if (type === 'PASSPORT') return { label: 'Số hộ chiếu', pattern: '[A-Za-z0-9]{6,20}', minLength: 6, maxLength: 20, inputMode: 'text' };
+  if (type === 'TAX_ID') return { label: 'Mã số thuế', pattern: '[0-9]{10}(-[0-9]{3})?', minLength: 10, maxLength: 14, inputMode: 'text' };
+  return { label: 'Số định danh trên thẻ căn cước', pattern: '[0-9]{12}', minLength: 12, maxLength: 12, inputMode: 'numeric' };
+};
 const statuses = {
   SUBMITTED: 'Chờ duyệt', WAITING_INFO: 'Cần bổ sung', REJECTED: 'Từ chối',
   APPROVED: 'Đã duyệt · Chờ kích hoạt', ACTIVATED: 'Đã kích hoạt', LINKED: 'Đã liên kết căn hộ',
@@ -94,8 +100,11 @@ function StatusNote({ row }) {
 export function ResidentRegistrationForm({ client, linkMode = false, apartmentCode = '' }) {
   const [result, setResult] = useState(null);
   const [tracking, setTracking] = useState('');
+  const [copiedField, setCopiedField] = useState('');
   const [relationship, setRelationship] = useState('');
   const [residency, setResidency] = useState('UNSPECIFIED');
+  const [identityType, setIdentityType] = useState('CCCD');
+  const [showIdentity, setShowIdentity] = useState(false);
   const [code, setCode] = useState(apartmentCode);
   const [showCode, setShowCode] = useState(Boolean(apartmentCode));
   const [prefilled, setPrefilled] = useState(false);
@@ -117,6 +126,15 @@ export function ResidentRegistrationForm({ client, linkMode = false, apartmentCo
     setPrefilled(false);
     setAddress(previous => ({ ...previous, [field]: value }));
   };
+  const copyValue = async (key, text) => {
+    try {
+      await navigator.clipboard.writeText(text);
+      setCopiedField(key);
+    } catch {
+      setCopiedField('');
+    }
+  };
+  const idSpec = identitySpec(identityType);
 
   const submit = async event => {
     event.preventDefault();
@@ -132,8 +150,14 @@ export function ResidentRegistrationForm({ client, linkMode = false, apartmentCo
     <h3>{copyText('Đã gửi hồ sơ đăng ký')}</h3>
     <StatusNote row={result} />
     <p>{copyText('Lưu hai mã bên dưới để xem kết quả và gửi bổ sung khi được yêu cầu.')}</p>
-    <Field label="Mã hồ sơ đăng ký" readOnly value={result.id} />
-    <Field label="Mã tra cứu riêng" readOnly value={tracking} />
+    <Field label="Mã hồ sơ đăng ký" readOnly value={result.id} onFocus={event => event.target.select()} />
+    <Field label="Mã tra cứu riêng" readOnly value={tracking} onFocus={event => event.target.select()} />
+    <div className="registration-actions">
+      <button type="button" className="button-secondary" onClick={() => copyValue('id', result.id)}>{copyText('Sao chép mã hồ sơ')}</button>
+      <button type="button" className="button-secondary" onClick={() => copyValue('tracking', tracking)}>{copyText('Sao chép mã tra cứu')}</button>
+      <button type="button" className="button-primary" onClick={() => copyValue('both', `Mã hồ sơ: ${result.id}\nMã tra cứu: ${tracking}`)}>{copyText('Sao chép cả 2 mã')}</button>
+      {copiedField && <span role="status">{copyText(copiedField === 'id' ? 'Đã sao chép mã hồ sơ.' : copiedField === 'tracking' ? 'Đã sao chép mã tra cứu.' : 'Đã sao chép cả mã hồ sơ và mã tra cứu.')}</span>}
+    </div>
   </section>;
 
   return <div className="registration-stack">
@@ -150,7 +174,7 @@ export function ResidentRegistrationForm({ client, linkMode = false, apartmentCo
     </form>}
     <form className="registration-stack" onSubmit={submit}>
     <p>{copyText(linkMode ? 'Gửi đề nghị ghép thêm căn hộ vào tài khoản đang sử dụng.'
-      : 'Điền thông tin trên thẻ căn cước và mã căn hộ. Sau khi hồ sơ được duyệt, bạn sẽ nhận hướng dẫn kích hoạt.')}</p>
+      : 'Điền thông tin trên giấy tờ định danh và mã căn hộ. Sau khi hồ sơ được duyệt, bạn sẽ nhận hướng dẫn kích hoạt.')}</p>
     <State state={action.state} />
     <fieldset className="registration-grid" disabled={action.state.loading || resolveState.loading}>
       <legend>{copyText('Căn hộ đăng ký')}</legend>
@@ -164,10 +188,16 @@ export function ResidentRegistrationForm({ client, linkMode = false, apartmentCo
     </fieldset>
     {!linkMode && <fieldset className="registration-grid" disabled={action.state.loading}>
       <legend>{copyText('Thông tin cá nhân và liên hệ')}</legend>
-      <Field label="Họ và tên trên thẻ căn cước" name="full_name" autoComplete="name" minLength={3} maxLength={200} required />
+      <Field label="Họ và tên trên giấy tờ định danh" name="full_name" autoComplete="name" minLength={3} maxLength={200} required />
       <Field label="Ngày sinh" name="birth_date" type="date" min="1900-01-01" autoComplete="bday" required />
-      <Field label="Số định danh trên thẻ căn cước" name="identity_number" inputMode="numeric"
-        type="password" pattern="[0-9]{12}" minLength={12} maxLength={12} autoComplete="off" required />
+      <OptionField label="Loại giấy tờ định danh" name="identity_type" choices={identityTypes} value={identityType}
+        onChange={event => setIdentityType(event.target.value)} />
+      <div className="portal-field">
+        <Field label={idSpec.label} name="identity_number" inputMode={idSpec.inputMode}
+          type={showIdentity ? 'text' : 'password'} pattern={idSpec.pattern}
+          minLength={idSpec.minLength} maxLength={idSpec.maxLength} autoComplete="off" required />
+        <button type="button" className="button-secondary" onClick={() => setShowIdentity(prev => !prev)}>{copyText(showIdentity ? 'Ẩn số định danh' : 'Hiện số định danh')}</button>
+      </div>
       <Field label="Số điện thoại" name="phone" type="tel" autoComplete="tel" pattern={'\\+?[0-9]{8,15}'} required />
       <Field label="Email nhận liên kết kích hoạt (nếu có)" name="email" type="email" maxLength={254} autoComplete="email" />
     </fieldset>}
@@ -180,6 +210,7 @@ export function ResidentRegistrationTracking({ client, onActivate }) {
   const [result, setResult] = useState(null);
   const [identifier, setIdentifier] = useState('');
   const [tracking, setTracking] = useState('');
+  const [showTracking, setShowTracking] = useState(false);
   const action = useRegistrationAction(client);
   return <div className="registration-stack">
     <form className="registration-stack" onSubmit={async event => {
@@ -189,8 +220,13 @@ export function ResidentRegistrationTracking({ client, onActivate }) {
     }}>
       <Field label="Mã hồ sơ đăng ký" value={identifier} onChange={event => { setIdentifier(event.target.value); setResult(null); }}
         pattern={uuidPattern} required />
-      <Field label="Mã tra cứu riêng" type="password" value={tracking} onChange={event => { setTracking(event.target.value); setResult(null); }}
-        pattern={tokenPattern} autoComplete="off" required />
+      <div className="portal-field">
+        <Field label="Mã tra cứu riêng" type={showTracking ? 'text' : 'password'} value={tracking} onChange={event => { setTracking(event.target.value); setResult(null); }}
+          pattern={tokenPattern} autoComplete="off" required />
+        <button type="button" className="button-secondary" onClick={() => setShowTracking(prev => !prev)}>
+          {copyText(showTracking ? 'Ẩn mã tra cứu' : 'Hiện mã tra cứu')}
+        </button>
+      </div>
       <button type="submit" className="button-primary" disabled={action.state.loading}>{copyText('Xem trạng thái hồ sơ')}</button>
     </form>
     <State state={action.state} />
@@ -224,6 +260,8 @@ export function initialRegistrationActivation() {
 export function ResidentRegistrationActivation({ client, initial }) {
   const [result, setResult] = useState(null);
   const [mismatch, setMismatch] = useState(false);
+  const [showToken, setShowToken] = useState(false);
+  const [showPassword, setShowPassword] = useState(false);
   const action = useRegistrationAction(client);
   if (result) return <section className="registration-stack">
     <StatusNote row={result} />
@@ -240,10 +278,20 @@ export function ResidentRegistrationActivation({ client, initial }) {
     {mismatch && <p role="alert">{copyText('Mật khẩu nhập lại chưa khớp.')}</p>}
     {!initial?.identifier && <Field label="Mã hồ sơ đăng ký" name="identifier" pattern={uuidPattern} required />}
     {initial?.identifier && <input type="hidden" name="identifier" value={initial.identifier} />}
-    {!initial?.token && <Field label="Mã kích hoạt cư dân" name="token" type="password" pattern={tokenPattern} autoComplete="off" required />}
+    {!initial?.token && <div className="portal-field">
+      <Field label="Mã kích hoạt cư dân" name="token" type={showToken ? 'text' : 'password'} pattern={tokenPattern} autoComplete="off" required />
+      <button type="button" className="button-secondary" onClick={() => setShowToken(prev => !prev)}>
+        {copyText(showToken ? 'Ẩn mã kích hoạt' : 'Hiện mã kích hoạt')}
+      </button>
+    </div>}
     {initial?.token && <input type="hidden" name="token" value={initial.token} />}
-    <Field label="Mật khẩu mới" name="password" type="password" minLength={12} maxLength={128} autoComplete="new-password" required />
-    <Field label="Nhập lại mật khẩu" name="confirm" type="password" minLength={12} maxLength={128} autoComplete="new-password" required />
+    <Field label="Mật khẩu mới" name="password" type={showPassword ? 'text' : 'password'} minLength={12} maxLength={128} autoComplete="new-password" required />
+    <Field label="Nhập lại mật khẩu" name="confirm" type={showPassword ? 'text' : 'password'} minLength={12} maxLength={128} autoComplete="new-password" required />
+    <div className="registration-actions">
+      <button type="button" className="button-text" onClick={() => setShowPassword(prev => !prev)}>
+        {copyText(showPassword ? 'Ẩn mật khẩu' : 'Hiện mật khẩu')}
+      </button>
+    </div>
     <button className="button-primary" type="submit" disabled={action.state.loading}>{copyText('Kích hoạt')}</button>
   </form>;
 }
@@ -312,12 +360,14 @@ export function ResidentRegistrationWorkspace({ client, unitId, isOwner, apartme
 function RegistrationReview({ client, row, onChange, onReload }) {
   const [decision, setDecision] = useState('APPROVE');
   const [existingPerson, setExistingPerson] = useState('');
+  const [showVerifyId, setShowVerifyId] = useState(false);
   const [issued, setIssued] = useState(null);
   const [resultNotice, setResultNotice] = useState('');
   const [evidenceError, setEvidenceError] = useState(false);
   const evidenceErrorId = useId();
   const resultRef = useRef(null);
   const action = useRegistrationAction(client);
+  const reviewIdSpec = identitySpec(row.identity_type || 'CCCD');
 
   useEffect(() => { if (resultNotice) resultRef.current?.focus(); }, [resultNotice]);
 
@@ -398,7 +448,7 @@ function RegistrationReview({ client, row, onChange, onReload }) {
     <p>{row.building_name} · {row.unit_number} · {copyText(relationships[row.relationship_type])} · {copyText(residencies[row.residency_type])}</p>
     <StatusNote row={row} />
     <dl className="portal-facts">
-      {row.identity_suffix && <div><dt>{copyText('Bốn số cuối trên thẻ căn cước')}</dt><dd>{row.identity_suffix}</dd></div>}
+      {row.identity_suffix && <div><dt>{copyText('Giấy tờ định danh (4 ký tự cuối)')}</dt><dd>{codeLabel(row.identity_type || 'CCCD')} · ***{row.identity_suffix}</dd></div>}
       {row.birth_date && <div><dt>{copyText('Ngày sinh')}</dt><dd>{row.birth_date}</dd></div>}
       {row.phone_masked && <div><dt>{copyText('Số điện thoại')}</dt><dd>{row.phone_masked}</dd></div>}
       {row.email_masked && <div><dt>Email</dt><dd>{row.email_masked}</dd></div>}
@@ -418,8 +468,12 @@ function RegistrationReview({ client, row, onChange, onReload }) {
       </div>
       <form className="registration-stack" key={decision} onSubmit={sendDecision}>
         {decision === 'APPROVE' && !blockApprove && <>
-          {!row.existing_account && <Field label="Số định danh đã đối chiếu" name="identity_number" type="password"
-            autoComplete="off" inputMode="numeric" pattern="[0-9]{12}" required />}
+          {!row.existing_account && <div className="portal-field">
+            <Field label="Số định danh đã đối chiếu" name="identity_number" type={showVerifyId ? 'text' : 'password'}
+              autoComplete="off" inputMode={reviewIdSpec.inputMode} pattern={reviewIdSpec.pattern}
+              minLength={reviewIdSpec.minLength} maxLength={reviewIdSpec.maxLength} required />
+            <button type="button" className="button-secondary" onClick={() => setShowVerifyId(prev => !prev)}>{copyText(showVerifyId ? 'Ẩn số định danh' : 'Hiện số định danh')}</button>
+          </div>}
           {!row.existing_account && row.matching_people?.length > 0 && <Field label="Hồ sơ cá nhân đã có"><select name="person_id" value={existingPerson}
             onChange={event => setExistingPerson(event.target.value)} required={row.relationship_type === 'owner'}>
             <option value="">{copyText('Chọn hồ sơ phù hợp')}</option>

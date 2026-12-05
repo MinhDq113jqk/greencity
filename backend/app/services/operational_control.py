@@ -60,6 +60,20 @@ def state(row, allowed):
         raise AppError('ERR-STATE-TRANSITION', 'Thao tác không phù hợp trạng thái hiện tại.', 409)
 
 
+def require_meter_unit(meter, unit_id: UUID | None) -> None:
+    if unit_id is not None and meter.unit_id != unit_id:
+        raise AppError('ERR-METER-UNIT', 'Công tơ không thuộc căn hộ đã chọn. Hãy tải lại danh sách công tơ.', 409)
+
+
+def require_meter_version(meter, expected_version: int | None) -> None:
+    if expected_version is not None and meter.version != expected_version:
+        raise AppError(
+            'ERR-METER-ASSIGNMENT-CHANGED',
+            'Thông tin gắn công tơ đã thay đổi. Hãy tải lại danh sách và chọn lại công tơ.',
+            409,
+        )
+
+
 def data_model(model, data):
     from pydantic import ValidationError
     try:

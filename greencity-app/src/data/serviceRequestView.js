@@ -21,6 +21,21 @@ const STATUS_PRESENTATION = {
   CANCELLED: ['Đã hủy', 'rose'],
 };
 
+export const ROUTING_DEPARTMENTS = [
+  { value: 'all', label: 'Tất cả bộ phận' },
+  { value: 'TECHNICAL', label: 'Kỹ thuật' },
+  { value: 'CSKH_DIRECT', label: 'CSKH trực tiếp' },
+  { value: 'CLEANING', label: 'Vệ sinh' },
+  { value: 'SECURITY', label: 'An ninh' },
+];
+
+export const ROUTING_DEPARTMENT_LABELS = {
+  TECHNICAL: 'Kỹ thuật',
+  CSKH_DIRECT: 'CSKH trực tiếp',
+  CLEANING: 'Vệ sinh',
+  SECURITY: 'An ninh',
+};
+
 const PRIORITY_LABELS = { LOW: 'Thấp', MEDIUM: 'Trung bình', HIGH: 'Cao', URGENT: 'Khẩn cấp' };
 const ACTIVE_STATUSES = new Set(['NEW', 'TRIAGED', 'IN_PROGRESS', 'WAITING_INFO']);
 
@@ -36,7 +51,8 @@ export function mapServiceRequest(item, now = new Date()) {
   const deadlineOrder = new Date(item.sla_deadline).getTime();
   const createdAtOrder = new Date(item.created_at).getTime();
   const [status, statusColor] = STATUS_PRESENTATION[item.status] || [item.status || 'Không xác định', 'amber'];
-  const isOverdue = ACTIVE_STATUSES.has(item.status) && Number.isFinite(deadlineOrder) && deadlineOrder < now.getTime();
+  const slaPaused = Boolean(item.sla_paused);
+  const isOverdue = ACTIVE_STATUSES.has(item.status) && !slaPaused && Number.isFinite(deadlineOrder) && deadlineOrder < now.getTime();
   const unit = item.unit_number ? `Căn ${item.unit_number}` : 'Khu vực chung';
   const building = item.building_name || item.building_code || 'Tòa nhà chưa xác định';
   return {
@@ -54,8 +70,28 @@ export function mapServiceRequest(item, now = new Date()) {
     priorityLabel: PRIORITY_LABELS[item.priority] || item.priority || 'Không xác định',
     deadline: formatRequestDate(item.sla_deadline),
     deadlineOrder: Number.isFinite(deadlineOrder) ? deadlineOrder : Number.MAX_SAFE_INTEGER,
+    slaDeadlineRaw: item.sla_deadline,
+    slaPaused,
     createdAt: formatRequestDate(item.created_at),
     createdAtOrder: Number.isFinite(createdAtOrder) ? createdAtOrder : 0,
     isOverdue,
+    ownerName: item.owner_name || null,
+    categoryCode: item.category_code || null,
+    categoryName: item.category_name || null,
+    workOrderCount: Number.isInteger(item.work_order_count) ? item.work_order_count : 0,
+    activeWorkOrderStatus: item.active_work_order_status || null,
+    activeWorkOrderAssignmentPending: Boolean(item.active_work_order_assignment_pending),
+    activeWorkOrderNeedsRedispatch: Boolean(item.active_work_order_needs_redispatch),
+    activeWorkOrderHasRework: Boolean(item.active_work_order_has_rework),
+    routingDepartment: item.routing_department || null,
+    isDuplicate: item.link_type === 'DUPLICATE',
+    routingDepartmentLabel: item.routing_department ? (ROUTING_DEPARTMENT_LABELS[item.routing_department] || item.routing_department) : null,
+    routingStatus: item.routing_status || null,
+    routingAssigneeName: item.routing_assignee_name || null,
+    isRoutingAssignee: item.is_routing_assignee === true,
+    routingNote: item.routing_note || null,
+    routingResultSummary: item.routing_result_summary || null,
+    routingReworkReason: item.routing_rework_reason || null,
+    version: item.version ?? null,
   };
 }

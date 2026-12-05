@@ -3,7 +3,7 @@ from datetime import datetime
 from typing import Literal
 from uuid import UUID
 
-from pydantic import BaseModel, Field, field_validator
+from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 from app.schemas.r2 import ApiModel, InputModel
 
@@ -32,6 +32,40 @@ class ParcelCreate(InputModel):
         if value is not None and value.tzinfo is None:
             raise ValueError("received_at must include a timezone")
         return value
+
+
+class ParcelLabelDraft(InputModel):
+    model_config = ConfigDict(extra="forbid")
+
+    carrier_name: str | None = Field(max_length=80)
+    carrier_reference: str | None = Field(max_length=120)
+    recipient_name: str | None = Field(max_length=200)
+    phone_digits: str | None = Field(max_length=32)
+    unit_hint: str | None = Field(max_length=60)
+
+
+class ParcelLabelBuilding(BaseModel):
+    id: UUID
+    code: str
+    name: str
+
+
+class ParcelLabelOptions(BaseModel):
+    enabled: bool
+    buildings: list[ParcelLabelBuilding]
+
+
+class ParcelLabelCandidate(BaseModel):
+    unit_id: UUID
+    unit_number: str
+    recipient_person_id: UUID | None
+    recipient_name: str | None
+    reasons: list[Literal["UNIT_CODE", "PHONE", "PHONE_SUFFIX", "NAME"]]
+
+
+class ParcelLabelResult(BaseModel):
+    label: ParcelLabelDraft
+    candidates: list[ParcelLabelCandidate]
 
 
 class ParcelReadyCommand(InputModel):

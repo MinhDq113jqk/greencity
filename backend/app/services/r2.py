@@ -5,7 +5,7 @@ from datetime import UTC, datetime, timedelta
 from uuid import UUID, uuid4
 
 from fastapi import Request
-from sqlalchemy import select
+from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
 from app.core.exceptions import AppError
@@ -18,6 +18,7 @@ from app.models.service import CaseRecord, ChargeReversal, CostLine, PendingChar
 MAX_SLA_MINUTES = 365 * 24 * 60
 MAX_MAINTENANCE_INTERVAL_DAYS = 3650
 MAX_EVIDENCE_BYTES = 10 * 1024 * 1024
+SERVICE_REQUEST_REOPENED = "ServiceRequestReopened"
 
 
 class ImageEvidenceError(ValueError):
@@ -79,6 +80,7 @@ def audit(
     before: dict | None = None,
     after: dict | None = None,
     reason: str | None = None,
+    occurred_at: datetime | None = None,
 ) -> None:
     session.add(AuditEvent(
         tenant_id=context.tenant_id,
@@ -93,6 +95,7 @@ def audit(
         after_data=after,
         reason=reason,
         correlation_id=request_correlation_id(request),
+        created_at=occurred_at,
     ))
 
 
@@ -127,6 +130,16 @@ def validate_idempotency_key(value: str | None) -> str:
     if value is None or not re.fullmatch(r"[A-Za-z0-9._:-]{8,128}", value):
         raise AppError("ERR-IDEMPOTENCY-KEY", "Idempotency-Key phải dài 8-128 ký tự an toàn.", 400)
     return value
+
+
+def lock_idempotency_key(session: Session, context: UserContext, *, operation: str, key: str | None) -> str:
+    """Serialize use of the same actor's key before side effects."""
+    safe_key = validate_idempotency_key(key)
+    material = ":".join((str(context.tenant_id), str(context.assert_active_site()),
+                         str(context.account_id), operation, safe_key))
+    lock_key = int.from_bytes(hashlib.sha256(material.encode("utf-8")).digest()[:8], "big", signed=True)
+    session.execute(select(func.pg_advisory_xact_lock(lock_key)))
+    return safe_key
 
 
 def idempotency_replay(
@@ -220,7 +233,20 @@ def lock_work_order_and_request(session: Session, context: UserContext, work_ord
     return scoped_work_order(session, context, work_order_id, lock=True), parent
 
 
-def recalculate_request_state(session: Session, service_request: ServiceRequest, context: UserContext) -> None:
+def reopen_service_request(session: Session, context: UserContext, request: Request, record: ServiceRequest) -> None:
+    inactive_since = min((date for date in (record.resolved_at, record.closed_at) if date is not None), default=None)
+    if inactive_since is not None:
+        audit(session, context, request, event_type=SERVICE_REQUEST_REOPENED, action="reopen",
+              resource_type="ServiceRequest", resource_id=record.id, building_id=record.building_id,
+              before={"status": record.status, "inactive_since": inactive_since.isoformat()},
+              after={"status": "IN_PROGRESS", "reopened_at": utc_now().isoformat()})
+    record.status = "IN_PROGRESS"
+    record.resolved_at = None
+    record.closed_at = None
+
+
+def recalculate_request_state(session: Session, service_request: ServiceRequest,
+                              context: UserContext, request: Request) -> None:
     from app.services.resident_request_followup import resident_recheck_view
 
     work_orders = session.scalars(select(WorkOrder).where(
@@ -237,9 +263,7 @@ def recalculate_request_state(session: Session, service_request: ServiceRequest,
             service_request.status = "RESOLVED"
             service_request.resolved_at = service_request.resolved_at or utc_now()
     elif work_orders or awaiting_work:
-        service_request.status = "IN_PROGRESS"
-        service_request.resolved_at = None
-        service_request.closed_at = None
+        reopen_service_request(session, context, request, service_request)
     service_request.updated_by_id = context.account_id
     service_request.version += 1
 

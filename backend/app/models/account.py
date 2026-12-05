@@ -20,6 +20,10 @@ class Account(IdentityTimestampMixin, Base):
         Index("ix_greencity_accounts_tenant_id", "tenant_id"),
         Index("ix_greencity_accounts_person_id", "person_id"),
         CheckConstraint("session_version >= 1", name="accounts_session_version_positive"),
+        CheckConstraint(
+            "preferred_language IN ('vi','en','ko','ja','zh','ru','fr')",
+            name="accounts_preferred_language",
+        ),
     )
 
     tenant_id: Mapped[UUID] = mapped_column(ForeignKey("greencity.tenants.id", ondelete="CASCADE"), nullable=False)
@@ -28,6 +32,7 @@ class Account(IdentityTimestampMixin, Base):
     full_name: Mapped[str] = mapped_column(String(200), nullable=False)
     email: Mapped[str | None] = mapped_column(String(254), nullable=True)
     email_verified_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    preferred_language: Mapped[str] = mapped_column(String(10), nullable=False, default="vi", server_default="vi")
     profile_version: Mapped[int] = mapped_column(Integer, nullable=False, default=1, server_default="1")
     is_active: Mapped[bool] = mapped_column(Boolean, nullable=False, default=True)
     session_version: Mapped[int] = mapped_column(Integer, nullable=False, default=1, server_default="1")

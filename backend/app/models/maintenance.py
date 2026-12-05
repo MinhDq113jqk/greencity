@@ -33,12 +33,30 @@ class Asset(IdentityTimestampMixin, Base):
     description: Mapped[str] = mapped_column(Text, nullable=False, default="")
     serial: Mapped[str | None] = mapped_column(String(100), nullable=True)
     location: Mapped[str | None] = mapped_column(String(200), nullable=True)
+    asset_type_code: Mapped[str | None] = mapped_column(String(80), nullable=True)
     warranty_until: Mapped[date | None] = mapped_column(Date, nullable=True)
     inspection_due_on: Mapped[date | None] = mapped_column(Date, nullable=True)
     status: Mapped[str] = mapped_column(String(20), nullable=False, default="ACTIVE")
     created_by_id: Mapped[UUID] = mapped_column(ForeignKey("greencity.accounts.id", ondelete="RESTRICT"), nullable=False)
     updated_by_id: Mapped[UUID] = mapped_column(ForeignKey("greencity.accounts.id", ondelete="RESTRICT"), nullable=False)
     version: Mapped[int] = mapped_column(Integer, nullable=False, default=1)
+
+
+class AssetTypeSkillRule(IdentityTimestampMixin, Base):
+    __tablename__ = "asset_type_skill_rules"
+    __table_args__ = scope_args() + (
+        UniqueConstraint("building_id", "asset_type_code", name="uq_asset_type_skill_rules_type"),
+        CheckConstraint("version > 0", name="asset_type_skill_rules_version"),
+        CheckConstraint("(skill_code IS NULL) = (skill_name IS NULL)", name="asset_type_skill_rules_skill"),
+    )
+
+    tenant_id: Mapped[UUID] = mapped_column(Uuid, nullable=False)
+    site_id: Mapped[UUID] = mapped_column(Uuid, nullable=False)
+    building_id: Mapped[UUID] = mapped_column(Uuid, nullable=False)
+    asset_type_code: Mapped[str] = mapped_column(String(80), nullable=False)
+    skill_code: Mapped[str | None] = mapped_column(String(80))
+    skill_name: Mapped[str | None] = mapped_column(String(200))
+    version: Mapped[int] = mapped_column(Integer, nullable=False)
 
 
 class MaintenancePlan(IdentityTimestampMixin, Base):

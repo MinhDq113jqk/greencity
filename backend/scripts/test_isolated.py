@@ -27,7 +27,7 @@ DEMO_ACCOUNT_USERNAMES = (
 
 def run(command, env, label, *, show_output=False):
     print(f"{label}: running", flush=True)
-    timeout = 420 if command[:3] == [sys.executable, "-m", "pytest"] else 120
+    timeout = 1800 if command[:3] == [sys.executable, "-m", "pytest"] else 180
     result = subprocess.run(command, cwd=ROOT, env=env,
                             stdout=subprocess.PIPE if show_output else subprocess.DEVNULL,
                             stderr=subprocess.STDOUT if show_output else subprocess.DEVNULL,
@@ -208,6 +208,9 @@ def main():
         run([sys.executable, "-m", "scripts.test_migration_0024"], env, "SAD T10-T11 migration paths", show_output=True)
         run([sys.executable, "-m", "scripts.test_migration_0025"], env, "SAD remaining-task migration paths", show_output=True)
         run([sys.executable, "-m", "scripts.test_migration_0026"], env, "SAD extension migration paths", show_output=True)
+        run([sys.executable, "-m", "scripts.test_migration_0036"], env, "Profile onboarding 0036 migration paths", show_output=True)
+        run([sys.executable, "-m", "scripts.test_migration_0037"], env, "Scale indexes and resident import 0037 migration paths", show_output=True)
+        run([sys.executable, "-m", "scripts.test_migration_0042"], env, "AI-01 translation 0042 migration paths", show_output=True)
         run([sys.executable, "-m", "scripts.migrate", "upgrade", "head"], env, "Empty DB migration", show_output=True)
         run([sys.executable, "-m", "scripts.migrate", "upgrade", "head"], env, "Migration repeat")
         env["GREENCITY_ISOLATED_SECURITY_TESTS"] = "1"

@@ -13,6 +13,7 @@ from app.schemas.resident_notifications import (
 )
 from app.services.r2 import audit
 from app.services.resident_request_followup import FOLLOWUP_CODES, resident_request_ownership
+from app.services.utility_bill_alerts import UTILITY_ALERT_NOTICE
 
 
 router = APIRouter(tags=["R6 resident notifications"])
@@ -35,6 +36,7 @@ def _notification_conditions(context: UserContext, unit_id: UUID | None = None):
         NotificationReadModel.tenant_id == context.tenant_id,
         NotificationReadModel.site_id == context.assert_active_site(),
         NotificationReadModel.recipient_account_id == context.account_id,
+        NotificationReadModel.template_code != UTILITY_ALERT_NOTICE,
         # A notification projection may never escape its source event's scope.
         DomainEvent.tenant_id == context.tenant_id,
         DomainEvent.site_id == context.assert_active_site(),

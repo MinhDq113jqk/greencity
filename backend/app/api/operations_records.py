@@ -82,6 +82,9 @@ def options(request: Request, context: UserContext = Depends(get_current_user_co
                 continue
             rows = session.scalars(select(model).where(*context.scope_conditions(model), *staff_conditions(context, model, roles)).order_by(model.created_at.desc()).limit(500)).all()
             result[model.__tablename__] = [{'id': r.id, 'label': getattr(r, 'name', None) or getattr(r, 'title', None) or getattr(r, 'code', None) or getattr(r, 'plate', None) or getattr(r, 'reference', None) or str(r.id), 'kind': getattr(r, 'kind', None), 'version': getattr(r, 'version', None), 'building_id': r.building_id} for r in rows]
+            if model is Meter:
+                for option, meter in zip(result[model.__tablename__], rows, strict=True):
+                    option.update(unit_id=meter.unit_id, status=meter.status, serial=meter.serial)
             if model is FeePolicyVersion:
                 result['all_fee_versions'] = [{'id': r.id, 'label': f'{session.get(FeePolicy, r.fee_policy_id).name} · v{r.version_number} · {r.basis}', 'building_id': r.building_id} for r in rows if not r.published_at]
                 from app.models.billing import FeePolicy
@@ -177,7 +180,7 @@ def create_record(body: RecordInput, request: Request, context: UserContext = De
     def execute(session):
         financial_lock(session, context)
         model, roles = definition(body.kind); building_scope(session, context, body.building_id, roles)
-        unit = unit_for(session, context, body.unit_id, roles=roles) if body.unit_id else None
+        unit = unit_for(session, context, body.unit_id, roles=roles, lock=True) if body.unit_id else None
         if unit and unit.building_id != body.building_id:
             raise scope_not_found()
         data = data_model(model, body.data).model_dump(mode='json')

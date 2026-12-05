@@ -1,10 +1,12 @@
 import React, { useEffect, useState } from 'react';
 import { ArrowRight, ChevronLeft, ChevronRight, ListChecks } from 'lucide-react';
 import { codeLabel, errorMessage, message as copyText, messageLocale, phrase } from '../../preferences/messages.js';
+import { RequestAttention } from '../RequestAttention';
 
 const recordStatus = {
   RECHECK_PENDING: 'Chờ xem lại',
   RECHECK_TO_DISPATCH: 'Chờ chuyển kỹ thuật',
+  RECHECK_WITH_DEPARTMENT: 'Đang gửi bộ phận xử lý lại',
   RECHECK_REDISPATCH: 'Chờ điều phối lại',
   COMPLAINT_OPEN: 'Chờ giải quyết khiếu nại',
   NEW: 'Mới tiếp nhận', WAITING_INFO: 'Chờ bổ sung', SUBMITTED: 'Đã trình',
@@ -64,13 +66,14 @@ export function OverviewQueue({ client, role, queues, counts, activeKey, onSelec
   const amount = new Intl.NumberFormat(messageLocale(), { style: 'currency', currency: 'VND' });
   const data = current?.data;
   const hasPagination = data && (page > 1 || data.items.length < data.total);
-  const statusesWithDeadline = ['new_requests', 'request_followup', 'cleaning_active', 'cleaning_assigned', 'patrol_waiting'];
+  const statusesWithDeadline = ['cleaning_active', 'cleaning_assigned', 'patrol_waiting'];
 
   return <section className="surface overview-worklist" aria-labelledby="overview-worklist-heading" aria-busy={!current}>
     <div className="overview-section-heading">
       <div>
-        <h2 id="overview-worklist-heading">{copyText('Hồ sơ cần theo dõi')}</h2>
-        <p>{activeKey === 'new_requests' ? copyText('Phản ánh khẩn cấp được xếp trước trong nhóm này.')
+        <h2 id="overview-worklist-heading" tabIndex={-1}>{copyText('Hồ sơ cần theo dõi')}</h2>
+        <p>{activeKey === 'request_attention' ? copyText('Xếp theo mức ưu tiên, sau đó theo thời điểm cần theo dõi.')
+          : activeKey === 'new_requests' ? copyText('Phản ánh khẩn cấp được xếp trước trong nhóm này.')
           : activeKey === 'patrol_waiting' || activeKey.startsWith('cleaning_') ? copyText('Sắp theo mốc kết thúc ca hoặc lượt tuần tra.')
             : activeKey.startsWith('security_') ? copyText('Sắp theo giờ bắt đầu ca trực.')
               : activeKey === 'request_recheck' ? copyText('Chọn phản ánh để xem nội dung và lịch sử xử lý.')
@@ -93,7 +96,8 @@ export function OverviewQueue({ client, role, queues, counts, activeKey, onSelec
       {data.items.map(item => {
         const overdue = item.due_at && Date.parse(item.due_at) < Date.parse(asOf) && statusesWithDeadline.includes(activeKey);
         const priority = item.priority === 'URGENT' ? 'Khẩn cấp' : item.priority === 'HIGH' ? 'Ưu tiên cao' : '';
-        const timing = item.starts_at ? phrase('{0} – {1}', dateTime.format(new Date(item.starts_at)), dateTime.format(new Date(item.due_at)))
+        const timing = activeKey === 'request_attention' ? null
+          : item.starts_at ? phrase('{0} – {1}', dateTime.format(new Date(item.starts_at)), dateTime.format(new Date(item.due_at)))
           : activeKey === 'request_recheck' ? phrase('Chờ từ {0}', dateTime.format(new Date(item.since)))
             : item.due_at ? phrase('Hạn xử lý {0}', dateTime.format(new Date(item.due_at))) : phrase('Tạo ngày {0}', dateTime.format(new Date(item.since)));
         return <li key={item.id}>
@@ -101,6 +105,7 @@ export function OverviewQueue({ client, role, queues, counts, activeKey, onSelec
             <span className="overview-record-main">
               <strong>{itemName(item, activeKey)}</strong>
               <span className="overview-record-meta">{[item.building, item.assignee, timing].filter(Boolean).join(' · ')}</span>
+              <RequestAttention signals={item.attention_signals} />
             </span>
             <span className="overview-record-info">
               {item.amount_vnd != null && <strong>{amount.format(item.amount_vnd)}</strong>}

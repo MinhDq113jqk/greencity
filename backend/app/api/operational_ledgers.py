@@ -2,15 +2,20 @@
 from datetime import date
 from decimal import Decimal
 from uuid import UUID
-from fastapi import APIRouter, Depends, Header, Request
-from sqlalchemy import func, select
+from fastapi import APIRouter, Depends, Header, Query, Request, Response
+from sqlalchemy import func, or_, select
 from app.core.exceptions import AppError
 from app.core.policy import UserContext, get_current_user_context, scope_not_found
 from app.models.account import Account
-from app.models.operational_control import Meter, MeterReading, StockItem, StockMovement, TreasuryAccount, TreasuryMovement, Expense, OperationsRecord
-from app.schemas.operational_control import MeterInput, ReadingInput, MeterBillingInput, StockInput, StockCommand, TreasuryInput, ExpenseInput
+from app.models.building import Building
+from app.models.operational_control import Meter, MeterAssignment, MeterReading, StockItem, StockMovement, TreasuryAccount, TreasuryMovement, Expense, OperationsRecord
+from app.models.unit import Unit
+from app.schemas.operational_control import MeterInput, ReadingInput, MeterBillingInput, MeterConsumptionAssessment, StockInput, StockCommand, TreasuryInput, ExpenseInput
 from app.schemas.resident_portal import PortalAction
-from app.services.operational_control import building_scope, load, event, state, independent, data_model, as_uuid, TECHNICAL, FINANCIAL, financial_lock
+from app.services.operational_control import (
+    building_scope, load, event, state, independent, data_model, as_uuid, TECHNICAL, FINANCIAL,
+    financial_lock, require_meter_unit, require_meter_version,
+)
 from app.services.resident_portal import command, scope_values, unit_for, view, staff_conditions
 from app.services.r2 import require_version, utc_now
 from app.api.portal_control import listing
@@ -23,9 +28,36 @@ def meters(request: Request, context: UserContext = Depends(get_current_user_con
     return listing(request, context, Meter, (*TECHNICAL, 'accountant'))
 
 
+@router.get('/meters/reading-options')
+def meter_reading_options(
+    request: Request, building_id: UUID, unit_id: UUID | None = None,
+    q: str = Query(default='', max_length=100), page: int = Query(default=1, ge=1, le=10000),
+    page_size: int = Query(default=25, ge=1, le=100),
+    context: UserContext = Depends(get_current_user_context),
+):
+    with request.app.state.database.get_session() as session:
+        building_scope(session, context, building_id, TECHNICAL)
+        criteria = [*context.scope_conditions(Meter), Meter.building_id == building_id, Meter.status == 'ACTIVE']
+        if unit_id is not None:
+            unit = unit_for(session, context, unit_id, roles=TECHNICAL)
+            if unit.building_id != building_id:
+                raise scope_not_found()
+            criteria.append(Meter.unit_id == unit_id)
+        if keyword := q.strip():
+            criteria.append(or_(Meter.code.icontains(keyword, autoescape=True),
+                                Meter.serial.icontains(keyword, autoescape=True)))
+        rows = session.scalars(select(Meter).where(*criteria).order_by(Meter.code, Meter.id)
+                               .offset((page - 1) * page_size).limit(page_size + 1)).all()
+        return {
+            'items': [{'id': meter.id, 'label': meter.code, 'serial': meter.serial, 'unit_id': meter.unit_id,
+                       'building_id': meter.building_id, 'version': meter.version} for meter in rows[:page_size]],
+            'has_more': page < 10000 and len(rows) > page_size,
+        }
+
+
 def new_meter(session, context, body, replaces_id=None):
     building_scope(session, context, body.building_id, TECHNICAL)
-    unit = unit_for(session, context, body.unit_id, roles=TECHNICAL) if body.unit_id else None
+    unit = unit_for(session, context, body.unit_id, roles=TECHNICAL, lock=True) if body.unit_id else None
     if unit and unit.building_id != body.building_id:
         raise scope_not_found()
     if body.upstream_id:
@@ -33,7 +65,6 @@ def new_meter(session, context, body, replaces_id=None):
         if parent.commodity != body.commodity or parent.status != 'ACTIVE' or parent.building_id != body.building_id:
             raise AppError('ERR-METER-RELATION', 'Đồng hồ đầu nguồn không phù hợp.', 422)
     from app.services.sad_work import next_code
-    from app.models.operational_control import MeterAssignment
     row = Meter(**scope_values(context, unit, building_id=body.building_id), **body.model_dump(exclude={'unit_id', 'building_id', 'code'}), code=next_code(session, context.assert_active_site(), 'MTR-' + body.commodity), replaces_id=replaces_id)
     session.add(row); session.flush()
     session.add(MeterAssignment(**scope_values(context, unit, building_id=body.building_id), meter_id=row.id, point=body.code,
@@ -50,8 +81,69 @@ def meter_create(body: MeterInput, request: Request, context: UserContext = Depe
 
 
 @router.get('/readings')
-def readings(request: Request, context: UserContext = Depends(get_current_user_context)):
-    return listing(request, context, MeterReading, (*TECHNICAL, 'accountant'))
+def readings(request: Request, building_id: UUID | None = None, unit_id: UUID | None = None,
+             page: int = Query(default=1, ge=1, le=10000), page_size: int = Query(default=200, ge=1, le=200),
+             context: UserContext = Depends(get_current_user_context)):
+    roles = (*TECHNICAL, 'accountant')
+    with request.app.state.database.get_session() as session:
+        conditions = [*context.scope_conditions(MeterReading), *staff_conditions(context, MeterReading, roles)]
+        if building_id is not None:
+            building_scope(session, context, building_id, roles)
+            conditions.append(MeterReading.building_id == building_id)
+        if unit_id is not None:
+            unit_for(session, context, unit_id, roles=roles)
+            conditions.append(MeterReading.unit_id == unit_id)
+
+        # At a handover on the same date, the verified reading belongs to the closing assignment.
+        point = select(MeterAssignment.point).where(
+            MeterAssignment.meter_id == MeterReading.meter_id,
+            MeterAssignment.tenant_id == MeterReading.tenant_id,
+            MeterAssignment.site_id == MeterReading.site_id,
+            MeterAssignment.building_id.is_not_distinct_from(MeterReading.building_id),
+            MeterAssignment.unit_id.is_not_distinct_from(MeterReading.unit_id),
+            MeterAssignment.valid_from <= MeterReading.read_on,
+            or_(MeterAssignment.valid_to.is_(None), MeterAssignment.valid_to >= MeterReading.read_on),
+        ).order_by(MeterAssignment.valid_from, MeterAssignment.id).limit(1).correlate(MeterReading).scalar_subquery()
+        total = session.scalar(select(func.count(MeterReading.id)).where(*conditions))
+        rows = session.execute(
+            select(MeterReading, Meter.code, Building.name, Unit.unit_number, point)
+            .outerjoin(Meter, (Meter.id == MeterReading.meter_id) & (Meter.tenant_id == MeterReading.tenant_id)
+                       & (Meter.site_id == MeterReading.site_id)
+                       & Meter.building_id.is_not_distinct_from(MeterReading.building_id))
+            .outerjoin(Building, (Building.id == MeterReading.building_id) & (Building.site_id == MeterReading.site_id))
+            .outerjoin(Unit, (Unit.id == MeterReading.unit_id) & (Unit.building_id == MeterReading.building_id))
+            .where(*conditions)
+            .order_by(MeterReading.created_at.desc(), MeterReading.id)
+            .offset((page - 1) * page_size)
+            .limit(page_size)
+        ).all()
+        return {
+            'items': [{**view(row), 'meter_code': code, 'building_name': building_name,
+                       'unit_number': unit_number, 'meter_point': meter_point}
+                      for row, code, building_name, unit_number, meter_point in rows],
+            'page': page, 'page_size': page_size, 'total': total, 'has_more': page < 10000 and page * page_size < total,
+        }
+
+
+@router.get('/readings/{identifier}/consumption-assessment', response_model=MeterConsumptionAssessment)
+def reading_consumption_assessment(identifier: UUID, request: Request, response: Response,
+                                   context: UserContext = Depends(get_current_user_context)):
+    from app.services.meter_anomaly import assess_reading
+
+    roles = (*TECHNICAL, 'accountant')
+    settings = request.app.state.settings
+    with request.app.state.database.get_session() as session:
+        reading = load(session, context, MeterReading, identifier, roles)
+        if not settings.ai_anomaly_enabled:
+            raise AppError('ERR-METER-ASSESSMENT-DISABLED', 'Tính năng đánh giá tiêu thụ chưa được bật.', 503)
+        state(reading, ('SUBMITTED', 'VERIFIED'))
+        meter = load(session, context, Meter, reading.meter_id, roles)
+        if meter.building_id != reading.building_id:
+            raise scope_not_found()
+        minimum = (settings.ai_anomaly_min_water_m3_per_30_days if meter.commodity == 'WATER'
+                   else settings.ai_anomaly_min_electricity_kwh_per_30_days)
+        response.headers['Cache-Control'] = 'private, no-store'
+        return assess_reading(session, meter, reading, minimum_increase_per_30_days=minimum)
 
 
 @router.post('/readings', status_code=201)
@@ -59,20 +151,25 @@ def reading_create(body: ReadingInput, request: Request, context: UserContext = 
     def execute(session):
         meter = load(session, context, Meter, body.meter_id, TECHNICAL, lock=True)
         state(meter, ('ACTIVE',))
-        previous = session.scalar(select(MeterReading).where(MeterReading.meter_id == meter.id).order_by(MeterReading.read_on.desc()).limit(1))
-        if body.read_on < meter.valid_from or body.read_on > utc_now().date() or previous and (body.read_on <= previous.read_on or previous.status != 'VERIFIED'):
+        require_meter_version(meter, body.expected_meter_version)
+        require_meter_unit(meter, body.unit_id)
+        from app.services.meter_billing import MAX_METER_CONSUMPTION, effective_reading, latest_meter_reading, meter_sequence_issue
+        previous = latest_meter_reading(session, meter)
+        if meter_sequence_issue(meter, previous, body.read_on, utc_now().date()):
             raise AppError('ERR-METER-SEQUENCE', 'Kỳ ghi không hợp lệ hoặc chỉ số trước chưa xác minh.', 409)
-        from app.services.meter_billing import effective_reading
         base = effective_reading(session, previous).value if previous else meter.baseline
         if body.value < base:
             raise AppError('ERR-METER-DECREASE', 'Chỉ số giảm cần hồ sơ thay đồng hồ hoặc hiệu chỉnh.', 422)
         consumption = (body.value - base) * meter.multiplier
-        if consumption > Decimal('99999999999999.9999'):
+        if consumption > MAX_METER_CONSUMPTION:
             raise AppError('ERR-METER-RANGE', 'Sản lượng vượt giới hạn.', 422)
         row = MeterReading(**scope_values(context, building_id=meter.building_id), meter_id=meter.id, read_on=body.read_on, value=body.value, consumption=consumption, evidence_reference=body.evidence_reference, anomaly=bool(body.anomaly_threshold and consumption > body.anomaly_threshold))
         row.unit_id = meter.unit_id; session.add(row); event(session, context, row, 'READ', body.evidence_reference)
         return row, 'profile'
-    return command(request, context, key, 'meter.read', body.model_dump(mode='json'), execute, roles=TECHNICAL)
+    payload = body.model_dump(mode='json')
+    if body.expected_meter_version is None:
+        payload.pop('expected_meter_version')
+    return command(request, context, key, 'meter.read', payload, execute, roles=TECHNICAL)
 
 
 @router.post('/readings/{identifier}/actions')

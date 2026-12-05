@@ -20,11 +20,12 @@ const { installAuthApiMocks, loginAs } = require('./staff-helpers.cjs');
     check('assistant opens only after authenticated workspace mounts', await panel.isVisible());
 
     await input.fill('Công việc quá hạn');
-    const firstAssistantRequest = page.waitForRequest(request => request.url().endsWith('/api/v1/assistant/chat') && request.method() === 'POST');
+    const firstAssistantRequest = page.waitForRequest(request => (request.url().endsWith('/api/v1/portal/assistant/support') || request.url().endsWith('/api/v1/assistant/chat')) && request.method() === 'POST');
     await panel.getByRole('button', { name: 'Gửi tin nhắn', exact: true }).click();
     check('assistant shows loading while backend request is pending', await panel.getByText('GreenAssistant đang trả lời...', { exact: true }).isVisible());
-    const firstRequestBody = await (await firstAssistantRequest).postDataJSON();
-    check('assistant sends only the question body without client scope', JSON.stringify(firstRequestBody) === JSON.stringify({ message: 'Công việc quá hạn' }) && !JSON.stringify(firstRequestBody).match(/tenant_id|site_id|building_id|role/));
+    const firstRequest = await firstAssistantRequest;
+    const firstRequestBody = firstRequest.postDataJSON();
+    check('assistant sends only the question body without client scope', JSON.stringify(firstRequestBody) === JSON.stringify({ mode: 'SEARCH', query: 'Công việc quá hạn' }) && Boolean(firstRequest.headers()['idempotency-key']) && !JSON.stringify(firstRequestBody).match(/tenant_id|site_id|building_id|role/));
     await page.waitForFunction(() => !document.querySelector('.assistant-message.is-pending'));
     check('assistant renders the backend reply', await panel.locator('.assistant-message-assistant').innerText().then(text => text.includes('Backend đã xử lý')));
 

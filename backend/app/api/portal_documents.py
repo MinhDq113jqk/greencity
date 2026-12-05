@@ -96,7 +96,7 @@ async def upload_document(request: Request, unit_id: UUID | None = None,
     digest = hashlib.sha256(content).hexdigest()
     written = []
     def execute(session):
-        unit = unit_for(session, context, unit_id, "documents") if unit_id else None
+        unit = unit_for(session, context, unit_id, "documents", lock=True) if unit_id else None
         if resident(context) and unit is None:
             raise scope_not_found()
         if not resident(context) and unit is None:
@@ -239,7 +239,7 @@ def content_list(request: Request, unit_id: UUID | None = None, context: UserCon
 def create_content(body: ContentInput, request: Request, context: UserContext = Depends(get_current_user_context),
                    key: str = Header(..., alias="Idempotency-Key")):
     def execute(session):
-        unit = unit_for(session, context, body.unit_id) if body.unit_id else None
+        unit = unit_for(session, context, body.unit_id, lock=True) if body.unit_id else None
         context.assert_role(*MANAGERS)
         if unit is None:
             if body.building_id:
@@ -285,8 +285,10 @@ def content_action(identifier: UUID, body: PortalAction, request: Request,
             if not checker or not checker.is_active:
                 raise AppError('ERR-APPROVAL-STALE', 'Người duyệt không còn hoạt động.', 409)
             independent(context_for_account(session, checker, row.site_id), row)
-            row.status = "PUBLISHED"
             now = utc_now()
+            if row.kind == 'GUIDE' and row.ends_at is not None and row.ends_at <= max(now, row.publish_at):
+                raise AppError('ERR-CONTENT-EFFECTIVE-PERIOD', 'Cẩm nang cần còn hiệu lực sau thời điểm công bố.', 409)
+            row.status = "PUBLISHED"
             if row.publish_at <= now and (
                 row.kind != 'GUIDE' or row.starts_at is None or row.starts_at <= now
             ):

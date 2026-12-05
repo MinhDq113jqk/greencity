@@ -1,7 +1,7 @@
 from datetime import UTC, datetime
 from uuid import UUID
 
-from fastapi import APIRouter, Depends, Header, Request
+from fastapi import APIRouter, Depends, Header, Request, Response
 from sqlalchemy import and_, func, or_, select
 from sqlalchemy.exc import IntegrityError
 
@@ -50,6 +50,9 @@ from app.schemas.r4 import (
     OverpaymentCreditView,
     PaymentAllocationResult,
     PaymentAllocationView,
+    PaymentMatchOptions,
+    PaymentMatchRequest,
+    PaymentMatchSuggestions,
     UnmatchedPaymentListResponse,
     UnmatchedPaymentMatch,
     UnmatchedPaymentView,
@@ -62,6 +65,7 @@ from app.services.billing import (
 )
 from app.services.r2 import audit, emit, idempotency_replay, remember_idempotency, require_version
 from app.services.financial_control import prepare_run_review
+from app.services.payment_match import suggest_payment_matches
 
 
 router = APIRouter(tags=["R4 billing foundation"])
@@ -380,6 +384,37 @@ def list_unmatched_payments(
         ])
 
 
+@router.get("/ai/finance/unmatched-payments/options", response_model=PaymentMatchOptions)
+def payment_match_options(request: Request, response: Response,
+                          current_user: UserContext = Depends(get_current_user_context)):
+    current_user.assert_role(*BILLING_ROLES)
+    response.headers["Cache-Control"] = "private, no-store"
+    return PaymentMatchOptions(enabled=request.app.state.settings.ai_payment_match_enabled)
+
+
+@router.post("/ai/finance/unmatched-payments/{unmatched_payment_id}/suggest-matches",
+             response_model=PaymentMatchSuggestions)
+def suggest_unmatched_payment(request: Request, response: Response, unmatched_payment_id: UUID,
+                              body: PaymentMatchRequest,
+                              current_user: UserContext = Depends(get_current_user_context)):
+    with request.app.state.database.get_session() as session:
+        unmatched = _scoped_record(session, current_user, UnmatchedPayment, unmatched_payment_id)
+        if not request.app.state.settings.ai_payment_match_enabled:
+            raise AppError("ERR-PAYMENT-SUGGESTIONS-DISABLED", "Tính năng gợi ý tài khoản phí chưa được bật.", 503)
+        require_version(unmatched.version, body.expected_version)
+        if unmatched.status != "OPEN":
+            raise AppError("ERR-STATE-TRANSITION", "Khoản thu này đã rời danh sách chờ đối soát.", 409)
+        payment = _scoped_record(session, current_user, Payment, unmatched.payment_id)
+        if (payment.status != "UNMATCHED" or payment.billing_account_id is not None
+                or payment.building_id != unmatched.building_id or payment.amount_vnd != unmatched.amount_vnd):
+            raise AppError("ERR-PAYMENT-INTEGRITY", "Khoản thu đang chờ đối soát không nhất quán.", 409)
+        period = _scoped_record(session, current_user, AccountingPeriod, payment.accounting_period_id)
+        if period.status not in {"OPEN", "CLOSING"}:
+            raise AppError("ERR-ACCOUNTING-PERIOD-CLOSED", "Kỳ kế toán đã đóng.", 409)
+        response.headers["Cache-Control"] = "private, no-store"
+        return suggest_payment_matches(session, payment)
+
+
 @router.post("/billing/unmatched-payments/{unmatched_payment_id}/match", response_model=BillingPaymentView)
 def match_unmatched_payment(
     request: Request,
@@ -686,6 +721,9 @@ def transition_accounting_period(
                 raise AppError('ERR-PERIOD-PENDING','Còn bản tính/hồ sơ tài chính chờ xử lý trước khi chốt kỳ.',409)
         period.status = body.status
         period.version += 1
+        if period.status == "CLOSED":
+            from app.services.utility_bill_alerts import evaluate_closed_period
+            evaluate_closed_period(session, current_user, request, period)
         audit(session, current_user, request, event_type="PeriodStateChanged", action="transition",
               resource_type="AccountingPeriod", resource_id=period.id, building_id=period.building_id,
               before={"status": before}, after={"status": period.status})

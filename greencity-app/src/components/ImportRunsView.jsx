@@ -3,11 +3,29 @@ import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { Download, FileSpreadsheet, RefreshCw, Upload } from 'lucide-react';
 import './ImportRunsView.css';
 
-const IMPORT_FIELDS = [
-  ['unit_number', 'Số căn'],
-  ['floor', 'Tầng'],
-  ['area_m2', 'Diện tích (m²)'],
-  ['status', 'Trạng thái'],
+const UNIT_IMPORT_FIELDS = [
+  ['unit_number', 'Số căn', true],
+  ['floor', 'Tầng', true],
+  ['area_m2', 'Diện tích (m²)', true],
+  ['status', 'Trạng thái', true],
+];
+
+const RESIDENT_IMPORT_FIELDS = [
+  ['unit_number', 'Số căn', true],
+  ['full_name', 'Họ và tên', true],
+  ['relationship_type', 'Quan hệ (owner/tenant/family_member)', true],
+  ['phone', 'Số điện thoại', true],
+  ['email', 'Email (tùy chọn)', false],
+  ['ownership_ratio', 'Tỷ lệ sở hữu (tùy chọn)', false],
+  ['entity_type', 'Loại chủ thể (tùy chọn)', false],
+  ['birth_date', 'Ngày sinh (tùy chọn)', false],
+  ['identity_type', 'Loại giấy tờ (tùy chọn)', false],
+  ['identity_number', 'Số giấy tờ định danh (tùy chọn)', false],
+  ['nationality', 'Quốc tịch (tùy chọn)', false],
+  ['residency_type', 'Tình trạng cư trú (tùy chọn)', false],
+  ['emergency_contact', 'Liên hệ khẩn cấp (tùy chọn)', false],
+  ['valid_from', 'Ngày hiệu lực (tùy chọn)', false],
+  ['open_billing_account', 'Mở tài khoản phí (tùy chọn)', false],
 ];
 
 
@@ -53,6 +71,7 @@ const runStatusLabels = {
 };
 
 export function ImportRunsView({ account, client }) {
+  const [targetKind, setTargetKind] = useState('UNITS');
   const [buildingCode, setBuildingCode] = useState('');
   const [mode, setMode] = useState('PARTIAL');
   const [file, setFile] = useState(null);
@@ -67,9 +86,24 @@ export function ImportRunsView({ account, client }) {
   const actionKeys = useRef(new Map());
   const fileRevision = useRef(0); const running = useRef(false); const mounted = useRef(true);
   useEffect(() => { mounted.current = true; return () => { mounted.current = false; fileRevision.current += 1; }; }, []);
-  const selectedMappings = Object.values(mapping);
-  const mappingReady = IMPORT_FIELDS.every(([field]) => typeof mapping[field] === 'string' && mapping[field].length > 0)
-    && new Set(selectedMappings).size === IMPORT_FIELDS.length;
+  const activeFields = targetKind === 'RESIDENTS' ? RESIDENT_IMPORT_FIELDS : UNIT_IMPORT_FIELDS;
+  const requiredFields = activeFields.filter(([, , required]) => required);
+  const nonEmptyMappings = Object.values(mapping).filter(value => typeof value === 'string' && value.length > 0);
+  const mappingReady = requiredFields.every(([field]) => typeof mapping[field] === 'string' && mapping[field].length > 0)
+    && new Set(nonEmptyMappings).size === nonEmptyMappings.length;
+
+  const changeTargetKind = nextKind => {
+    if (nextKind === targetKind || busy) return;
+    setTargetKind(nextKind);
+    setRun(null);
+    setLookupRunId('');
+    setRows({ items: [], page: 1, page_size: 100, total: 0 });
+    actionKeys.current.clear();
+    const nextFields = nextKind === 'RESIDENTS' ? RESIDENT_IMPORT_FIELDS : UNIT_IMPORT_FIELDS;
+    setMapping(headers.length ? Object.fromEntries(nextFields.map(([field]) => [field, headers.includes(field) ? field : ''])) : {});
+    setError(null);
+    setNotice('');
+  };
 
   const getActionKey = (action, payload = {}) => {
     const fingerprint = JSON.stringify(payload);
@@ -123,14 +157,14 @@ export function ImportRunsView({ account, client }) {
       if (revision !== fileRevision.current) return;
       const parsed = parseCsvHeader(firstLine);
       setHeaders(parsed);
-      setMapping(Object.fromEntries(IMPORT_FIELDS.map(([field]) => [field, parsed.includes(field) ? field : ''])));
+      setMapping(Object.fromEntries(activeFields.map(([field]) => [field, parsed.includes(field) ? field : ''])));
     } catch (caught) {
       if (revision === fileRevision.current) setError(caught);
     }
   };
 
   const downloadTemplate = async () => {
-    const result = await runAction('template', () => client.downloadUnitImportTemplate());
+    const result = await runAction('template', () => client.downloadUnitImportTemplate({ targetKind }));
     if (result) saveDownload(result);
   };
 
@@ -142,7 +176,7 @@ export function ImportRunsView({ account, client }) {
   const upload = async () => {
     if (!file || !buildingCode.trim()) return;
     const result = await runAction('upload', () => client.uploadUnitCsvImport(file, {
-      buildingCode, mode, idempotencyKey: getActionKey('upload', { buildingCode, mode, filename: file.name, size: file.size, lastModified: file.lastModified }),
+      buildingCode, mode, targetKind, idempotencyKey: getActionKey('upload', { buildingCode, mode, targetKind, filename: file.name, size: file.size, lastModified: file.lastModified }),
     }));
     if (result) {
       setRun(result);
@@ -154,8 +188,11 @@ export function ImportRunsView({ account, client }) {
 
   const preview = async () => {
     if (!run || !mappingReady) return;
-    const result = await runAction(`preview:${run.id}`, () => client.previewUnitCsvImport(run.id, run.version, mapping, {
-      idempotencyKey: getActionKey(`preview:${run.id}`, { version: run.version, mapping }),
+    const cleanedMapping = Object.fromEntries(
+      Object.entries(mapping).filter(([, value]) => typeof value === 'string' && value.trim().length > 0)
+    );
+    const result = await runAction(`preview:${run.id}`, () => client.previewUnitCsvImport(run.id, run.version, cleanedMapping, {
+      idempotencyKey: getActionKey(`preview:${run.id}`, { version: run.version, mapping: cleanedMapping }),
     }));
     if (result) {
       setRun(result);
@@ -185,6 +222,7 @@ export function ImportRunsView({ account, client }) {
     if (!lookupRunId.trim()) return;
     const result = await runAction('load-run', () => client.getUnitCsvImport(lookupRunId.trim()));
     if (result) {
+      if (result.target_kind) setTargetKind(result.target_kind);
       setRun(result);
       setLookupRunId(result.id);
       setRows({ items: [], page: 1, page_size: 100, total: result.total_rows });
@@ -214,6 +252,11 @@ export function ImportRunsView({ account, client }) {
     <div className="import-layout">
       <section className="surface import-panel" aria-labelledby="import-upload-heading">
         <div className="import-panel-heading"><FileSpreadsheet size={21} aria-hidden="true" /><div><h2 id="import-upload-heading">{copyText("Chọn tòa nhà và tệp")}</h2><p>{copyText("Quyền với tòa nhà được máy chủ kiểm tra từ phiên đăng nhập.")}</p></div></div>
+        <fieldset disabled={Boolean(busy)} className="import-mode">
+          <legend>{copyText("Loại dữ liệu nhập")}</legend>
+          <label><input type="radio" name="import-target-kind" value="UNITS" checked={targetKind === 'UNITS'} onChange={() => changeTargetKind('UNITS')} />{codeLabel('UNITS')}</label>
+          <label><input type="radio" name="import-target-kind" value="RESIDENTS" checked={targetKind === 'RESIDENTS'} onChange={() => changeTargetKind('RESIDENTS')} />{codeLabel('RESIDENTS')}</label>
+        </fieldset>
         <label className="field-label" htmlFor="import-building-code">{copyText("Mã tòa nhà")}</label>
         <input id="import-building-code" disabled={Boolean(busy)} className="import-input" value={buildingCode} onChange={event => setBuildingCode(event.target.value)} maxLength={50} autoComplete="off" />
         <p className="helper-text">{copyText("Nhập mã tòa trong site đang hoạt động. Không nhập tenant, site ID hoặc role.")}</p>
@@ -222,10 +265,10 @@ export function ImportRunsView({ account, client }) {
         {file && <div className="import-file-summary"><strong>{file.name}</strong><span>{Math.ceil(file.size / 1024)} KB · {phrase("{0} cột", headers.length)}</span></div>}
         {headers.length > 0 && <div className="import-mapping">
           <div className="import-panel-heading"><div><h3>{copyText("Ánh xạ cột CSV")}</h3><p>{copyText("Mỗi cột nguồn chỉ dùng cho một trường.")}</p></div></div>
-          {IMPORT_FIELDS.map(([field, label]) => <label className="import-map-row" key={field}>
-            <span>{copyText(label)}</span><select disabled={Boolean(busy)} className="import-input" aria-label={phrase("Cột CSV cho {0}", label)} value={mapping[field] || ''}
+          {activeFields.map(([field, label, required]) => <label className="import-map-row" key={field}>
+            <span>{copyText(label)}{required ? ' *' : ''}</span><select disabled={Boolean(busy)} className="import-input" aria-label={phrase("Cột CSV cho {0}", label)} value={mapping[field] || ''}
               onChange={event => setMapping(previous => ({ ...previous, [field]: event.target.value }))}>
-              <option value="">{copyText("Chọn cột")}</option>{headers.map(header => <option value={header} key={header}>{header}</option>)}
+              <option value="">{copyText(required ? "Chọn cột" : "Bỏ qua cột này")}</option>{headers.map(header => <option value={header} key={header}>{header}</option>)}
             </select>
           </label>)}
         </div>}
@@ -249,6 +292,7 @@ export function ImportRunsView({ account, client }) {
         {run && <>
           <p className="import-run-id"><span>{copyText("Mã phiên")}</span><code>{run.id}</code></p>
           <dl className="import-run-summary">
+            <div><dt>{copyText("Loại dữ liệu")}</dt><dd>{codeLabel(run.target_kind || 'UNITS')}</dd></div>
             <div><dt>{copyText("Chế độ")}</dt><dd>{run.mode === 'PARTIAL' ? copyText("Nhập dòng hợp lệ") : copyText("Tất cả hoặc không dòng nào")}</dd></div>
             <div><dt>{copyText("Tệp")}</dt><dd>{run.source_filename}</dd></div>
             <div><dt>{copyText("Dòng hợp lệ")}</dt><dd>{run.valid_rows}</dd></div>

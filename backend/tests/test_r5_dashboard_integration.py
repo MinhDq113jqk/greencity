@@ -19,12 +19,12 @@ from app.models.operations import (
     SecurityIncident,
 )
 from app.models.platform import AuditEvent
-from app.models.service import ServiceRequest
+from app.models.service import CaseRecord, ServiceRequest
 from app.models.unit import Unit
 from auth_test_support import mint_session_token
 from app.services.staff_overview import build_staff_overview, personal_productivity
 from app.core.policy import context_for_account
-from test_r2_integration import create_request, create_work_order, r2_case
+from test_r2_integration import create_request, create_work_order, insert_request, r2_case
 
 
 pytestmark = [pytest.mark.integration, pytest.mark.skipif(
@@ -100,7 +100,7 @@ def _seed_fixed_oracle(case):
             tenant_id=tenant.id, site_id=site.id, building_id=building.id, asset_id=asset.id,
             code=f"R5-PLAN-{uuid4().hex[:8]}", title="Pump maintenance", interval_days=30,
             next_due_at=AS_OF + timedelta(days=30), checklist_template=[],
-            created_by_id=actor.id, updated_by_id=actor.id,
+            created_by_id=actor.id, updated_by_id=actor.id, created_at=AS_OF - timedelta(days=4),
         )
         session.add(plan)
         session.flush()
@@ -400,3 +400,70 @@ def test_staff_queue_prioritizes_urgent_requests_and_does_not_mix_sites(r2_case)
         assert response.json()["items"][0]["due_at"]
     other_site = case["client"].get(endpoint, params={"role": "cskh"}, headers=case["auth"]["cskh_other"])
     assert other_site.status_code == 200 and other_site.json()["items"] == []
+
+
+def test_attention_queue_uses_actual_deadlines_and_groups_signals(r2_case):
+    case = r2_case
+    now = datetime.now(UTC).replace(microsecond=0)
+    records = {name: create_request(case, f"attention-{name}") for name in (
+        "older", "urgent", "paused", "resumed", "calendar", "closed",
+    )}
+    with case["database"].get_session() as session:
+        rows = {name: session.get(ServiceRequest, UUID(item["id"])) for name, item in records.items()}
+        for row in rows.values():
+            row.status = "IN_PROGRESS"
+            row.sla_started_at = now - timedelta(hours=2)
+            row.sla_duration_minutes = 60
+            row.sla_policy_snapshot = {}
+        rows["older"].sla_started_at = now - timedelta(hours=4)
+        rows["urgent"].priority = "URGENT"
+        rows["urgent"].sla_pauses = [{
+            "started_at": (now - timedelta(minutes=105)).isoformat(),
+            "ended_at": (now - timedelta(minutes=75)).isoformat(),
+        }]
+        rows["paused"].sla_pauses = [{"started_at": (now - timedelta(minutes=20)).isoformat()}]
+        rows["resumed"].sla_pauses = [{
+            "started_at": (now - timedelta(minutes=110)).isoformat(),
+            "ended_at": (now - timedelta(minutes=20)).isoformat(),
+        }]
+        rows["calendar"].sla_policy_snapshot = {
+            "weekdays": [(now.isoweekday() + 3) % 7 + 1], "opens_minute": 480, "closes_minute": 1020,
+        }
+        rows["closed"].status = "CLOSED"
+        urgent = rows["urgent"]
+        complaint = CaseRecord(
+            tenant_id=urgent.tenant_id, site_id=urgent.site_id, building_id=urgent.building_id,
+            source_service_request_id=urgent.id, reason="Cần xác minh cách tiếp nhận.",
+            created_by_id=urgent.created_by_id, updated_by_id=urgent.updated_by_id,
+        )
+        outside = Building(site_id=urgent.site_id, name="Tòa ngoài phạm vi", code="QA-OTHER")
+        session.add_all([complaint, outside])
+        session.flush()
+        outside_request = insert_request(
+            session, tenant=case["tenant"], site=case["sites"][0], building=outside, unit=None,
+            category=case["categories"][0], actor=case["accounts"]["director"], suffix="attention-outside",
+            created_at=now - timedelta(days=2),
+        )
+        outside_id, complaint_id = str(outside_request.id), str(complaint.id)
+        session.commit()
+
+    client, headers = case["client"], case["auth"]["cskh"]
+    overview_path = "/api/v1/staff/overview"
+    path = f"{overview_path}/queues/request_attention"
+    stats = client.get(overview_path, params={"role": "cskh"}, headers=headers)
+    assert stats.status_code == 200, stats.text
+    assert stats.json()["queues"]["request_attention"] == 2
+    for page, name in ((1, "urgent"), (2, "older")):
+        response = client.get(path, params={"role": "cskh", "page": page, "page_size": 1}, headers=headers)
+        assert response.status_code == 200, response.text
+        assert response.json()["total"] == 2
+        (item,) = response.json()["items"]
+        assert item["target_id"] == records[name]["id"] and item["target_id"] != outside_id
+    response = client.get(path, params={"role": "cskh"}, headers=headers)
+    signals = response.json()["items"][0]["attention_signals"]
+    assert [signal["code"] for signal in signals] == ["SLA_OVERDUE", "COMPLAINT_OPEN"]
+    assert datetime.fromisoformat(signals[0]["since"]) == now - timedelta(minutes=30)
+    assert signals[1]["source_id"] == complaint_id and signals[1]["reason"] == "Cần xác minh cách tiếp nhận."
+    detail_path = f'/api/v1/service-requests/{records["urgent"]["id"]}'
+    assert client.get(detail_path, headers=headers).json()["attention_signals"] == signals
+    assert client.get(path, params={"role": "technical_lead"}, headers=case["auth"]["lead"]).status_code == 404

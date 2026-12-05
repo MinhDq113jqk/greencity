@@ -663,6 +663,9 @@ def finance_action(identifier:UUID,body:PortalAction,request:Request,context:Use
                         PortalDepositMovement.kind==row.kind.removeprefix('DEPOSIT_'),PortalDepositMovement.reference==reference.strip()).limit(1)):
                         raise AppError('ERR-EXECUTION-DUPLICATE','Mã chứng từ cọc đã được sử dụng.',409)
                 execute_command(session,context,row,period,reference.strip())
+                if row.kind == 'INVOICE_VOID' and period.status in ('CLOSED', 'LOCKED'):
+                    from app.services.utility_bill_alerts import evaluate_closed_period
+                    evaluate_closed_period(session, context, request, period, voided_invoice_id=row.target_id)
         else:raise AppError('ERR-STATE-TRANSITION','Thao tác hồ sơ tài chính không phù hợp.',409)
         row.version+=1;event(session,row,context.account_id,body.action,body.reason)
         notify_finance_command(session, context, request, row, period, body.action)
@@ -706,13 +709,13 @@ def create_ar(body:ArInput,request:Request,context:UserContext=Depends(get_curre
             initial=session.scalar(select(BillingInvoice).where(BillingInvoice.id==body.invoice_id,*context.scope_conditions(BillingInvoice)))
             if initial is None:raise scope_not_found()
             account=session.get(BillingAccount,initial.billing_account_id)
-            unit=unit_for(session,context,account.unit_id,'finance')
+            unit=unit_for(session,context,account.unit_id,'finance',lock=True)
             invoice=session.scalar(select(BillingInvoice).where(BillingInvoice.id==initial.id).with_for_update())
         else:
             initial=financial_record(session,context,BillingInvoice,body.invoice_id,lock=False)
             account=financial_record(session,context,BillingAccount,initial.billing_account_id)
             invoice=financial_record(session,context,BillingInvoice,initial.id)
-            unit=unit_for(session,context,account.unit_id,'finance',roles=FINANCE)
+            unit=unit_for(session,context,account.unit_id,'finance',roles=FINANCE,lock=True)
         if invoice.status not in {'ISSUED','PARTIALLY_PAID'} or body.amount_vnd>invoice.outstanding_vnd:
             raise AppError('ERR-AR-AMOUNT','Hồ sơ vượt số nợ còn lại.',409)
         if body.invoice_item_id:

@@ -1,20 +1,28 @@
 import React, { useEffect, useId, useRef, useState } from 'react';
-import { message as copyText, phrase } from '../preferences/messages.js';
+import { codeLabel, message as copyText, phrase } from '../preferences/messages.js';
 import { Field, State } from './PortalPanels';
 
 const identifiers = {
   code: 'Mã hồ sơ cá nhân',
+  identity: 'Số giấy tờ định danh',
   phone: 'Số điện thoại',
   email: 'Địa chỉ thư điện tử',
   name: 'Họ tên',
 };
+const identityOptions = ['CCCD', 'PASSPORT', 'TAX_ID', 'BIRTH_CERT', 'OTHER'];
 
 function PersonSummary({ person, id }) {
   const contacts = [person.phone_masked, person.email_masked].filter(Boolean);
+  const meta = [
+    person.entity_type === 'ORGANIZATION' ? codeLabel('ORGANIZATION') : null,
+    person.identity_suffix ? `${codeLabel(person.identity_type || 'CCCD')} ***${person.identity_suffix}` : null,
+    person.residency_type ? codeLabel(person.residency_type) : null,
+  ].filter(Boolean);
   const units = person.units || [];
   return <div className="person-summary" id={id}>
     <strong>{person.full_name}</strong>
     <small>{copyText('Mã hồ sơ cá nhân')} · {person.id}</small>
+    {meta.length > 0 && <small>{meta.join(' · ')}</small>}
     {units.length > 0 && <small>{units.map(unit => [unit.building_name, unit.unit_number].join(' · ')).join(', ')}</small>}
     {contacts.length > 0 && <small>{contacts.join(' · ')}</small>}
   </div>;
@@ -22,6 +30,8 @@ function PersonSummary({ person, id }) {
 
 export function PersonLookup({ client, label, selected, onSelect, fixedUnitId, unitOptions = [] }) {
   const [method, setMethod] = useState('code');
+  const [identityType, setIdentityType] = useState('CCCD');
+  const [showIdentity, setShowIdentity] = useState(false);
   const [value, setValue] = useState('');
   const [unitId, setUnitId] = useState('');
   const [refine, setRefine] = useState(false);
@@ -50,7 +60,13 @@ export function PersonLookup({ client, label, selected, onSelect, fixedUnitId, u
     pending.current = controller;
     setStatus({ loading: true });
     try {
-      const response = await client.lookupPerson({ method, value: identifier, unit_id: scope }, { signal: controller.signal });
+      const payload = {
+        method,
+        value: identifier,
+        unit_id: scope,
+        ...(method === 'identity' ? { identity_type: identityType } : {}),
+      };
+      const response = await client.lookupPerson(payload, { signal: controller.signal });
       if (controller.signal.aborted) return;
       setResult(response);
       setRefine(previous => previous || response.has_more);
@@ -80,17 +96,24 @@ export function PersonLookup({ client, label, selected, onSelect, fixedUnitId, u
             setValue('');
             setUnitId('');
             setRefine(false);
+            setShowIdentity(false);
             clearResult();
           }}>
             {Object.entries(identifiers).map(([key, name]) => <option key={key} value={key}>{copyText(name)}</option>)}
           </select>
         </Field>
+        {method === 'identity' && <Field label="Loại giấy tờ">
+          <select value={identityType} onChange={event => { setIdentityType(event.target.value); clearResult(); }}>
+            {identityOptions.map(opt => <option key={opt} value={opt}>{codeLabel(opt)}</option>)}
+          </select>
+        </Field>}
         <Field label={identifiers[method]}>
-          <input ref={input} type="search" value={value} maxLength={254} autoComplete="off"
-            inputMode={method === 'phone' ? 'tel' : method === 'email' ? 'email' : 'text'}
+          <input ref={input} type={method === 'identity' ? (showIdentity ? 'text' : 'password') : 'search'} value={value} maxLength={254} autoComplete="off"
+            inputMode={method === 'phone' ? 'tel' : method === 'email' ? 'email' : (method === 'identity' && identityType === 'CCCD') ? 'numeric' : 'text'}
             onChange={event => { setValue(event.target.value); clearResult(); }}
             onKeyDown={event => { if (event.key === 'Enter' && !event.nativeEvent.isComposing) { event.preventDefault(); search(); } }} />
         </Field>
+        {method === 'identity' && <button type="button" className="button-secondary" onClick={() => setShowIdentity(prev => !prev)}>{copyText(showIdentity ? 'Ẩn số giấy tờ' : 'Hiện số giấy tờ')}</button>}
         {!fixedUnitId && (method === 'name' || refine) && <Field label="Tòa nhà và căn hộ">
           <select value={unitId} onChange={event => { setUnitId(event.target.value); clearResult(); }}>
             <option value="">{copyText('Chọn căn hộ')}</option>

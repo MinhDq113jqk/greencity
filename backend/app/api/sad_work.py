@@ -139,7 +139,7 @@ def assignments(request: Request, context: UserContext = Depends(get_current_use
 def assign_meter(body: MeterAssignmentInput, request: Request, context: UserContext = Depends(get_current_user_context), key: str = Header(..., alias='Idempotency-Key')):
     def execute(session):
         meter = load(session, context, Meter, body.meter_id, TECHNICAL, lock=True); state(meter, ('ACTIVE',))
-        unit = unit_for(session, context, body.unit_id, roles=TECHNICAL) if body.unit_id else None
+        unit = unit_for(session, context, body.unit_id, roles=TECHNICAL, lock=True) if body.unit_id else None
         if unit and unit.building_id != meter.building_id:
             raise scope_not_found()
         if body.valid_from < meter.valid_from:
@@ -281,8 +281,7 @@ def acknowledge(identifier: UUID, body: PortalAction, request: Request, context:
                 raise AppError('ERR-ACK-DUPLICATE', 'Đã xác nhận đào tạo.', 409)
             row.data = {**row.data, 'acknowledgements': {**row.data.get('acknowledgements', {}), str(own[0].id): {'sop_id': row.data['sop_id'], 'at': utc_now().isoformat(), 'actor_id': str(context.account_id), 'evidence_reference': evidence, 'result': result}}}
         elif row.kind == 'WORK_ASSIGNMENT' and action == 'ACCEPT_WORK':
-            target, staff = assignment_candidate(session, context, row)
-            if staff.data['account_id'] != str(context.account_id): raise scope_not_found()
+            target, _ = assignment_candidate(session, context, row, assignee_id=context.account_id)
             target.assigned_to_id = context.account_id
             if target.status in ('DRAFT', 'PLANNED') and row.data['target_type'] != 'SECURITY': target.status = 'ASSIGNED'
             target.version += 1

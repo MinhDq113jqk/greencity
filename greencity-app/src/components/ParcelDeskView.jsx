@@ -1,5 +1,6 @@
 import { messageLocale, codeLabel, message as copyText, phrase } from "../preferences/messages.js";
 import React, { useEffect, useMemo, useRef, useState } from 'react';
+import { ParcelLabelPanel } from './ParcelLabelPanel';
 import {
   AlertCircle, Archive, CheckCircle2, ChevronRight, Clock3, Copy, Eye, KeyRound,
   LoaderCircle, MapPin, Package, RefreshCw, Search, ShieldAlert, UserRoundCheck,
@@ -28,7 +29,14 @@ const CASE_SOURCE_STATUSES = new Set(['HANDED_OVER', ...EXCEPTION_STATUSES]);
 const EMPTY_INTAKE = {
   building_id: '', unit_id: '', recipient_person_id: '', parcel_code: '', carrier_reference: '',
   recipient_name_snapshot: '', recipient_contact_snapshot: '', storage_location: '', pin: '', received_at: '',
+  labelFields: [],
 };
+
+function clearLabelFields(intake) {
+  const next = { ...intake, labelFields: [] };
+  for (const field of intake.labelFields) next[field] = '';
+  return next;
+}
 
 const commandKey = prefix => `${prefix}-${globalThis.crypto?.randomUUID?.() || `${Date.now()}-${Math.random().toString(16).slice(2)}`}`;
 const formatTime = value => value ? new Intl.DateTimeFormat(messageLocale(), { dateStyle: 'short', timeStyle: 'short' }).format(new Date(value)) : '—';
@@ -195,15 +203,62 @@ export function ParcelDeskView({ account, client, onToast }) {
     }
   };
 
-  const updateIntake = event => {
-    const { name, value } = event.target;
-    setIntake(previous => ({ ...previous, [name]: value }));
+  const changeIntakeField = (name, value) => {
+    setIntake(previous => {
+      if (name === 'building_id' && previous.building_id.trim().toLowerCase() !== value.trim().toLowerCase()) {
+        return { ...clearLabelFields(previous), building_id: value, unit_id: '', recipient_person_id: '' };
+      }
+      const next = { ...previous, [name]: value, labelFields: previous.labelFields.filter(field => field !== name) };
+      if (name === 'unit_id' && previous.unit_id.trim().toLowerCase() !== value.trim().toLowerCase()
+        && next.labelFields.includes('recipient_person_id')) {
+        next.recipient_person_id = '';
+        next.labelFields = next.labelFields.filter(field => field !== 'recipient_person_id');
+      }
+      return next;
+    });
+    clearIntent('create');
+  };
+
+  const updateIntake = event => changeIntakeField(event.target.name, event.target.value);
+
+  const changeLabelImage = () => {
+    setIntake(clearLabelFields);
+    clearIntent('create');
+  };
+
+  const applyLabel = (buildingId, label, candidate) => {
+    setIntake(previous => {
+      if (previous.building_id.trim().toLowerCase() !== buildingId) return previous;
+      const next = { ...previous };
+      const filled = new Set(previous.labelFields);
+      const suggestions = {
+        carrier_reference: label.carrier_reference,
+        recipient_name_snapshot: label.recipient_name || candidate?.recipient_name || (candidate ? '' : null),
+        recipient_contact_snapshot: label.phone_digits?.length > 4 ? label.phone_digits : null,
+      };
+      for (const [field, value] of Object.entries(suggestions)) {
+        if (value !== null && (!previous[field].trim() || filled.has(field))) {
+          next[field] = value;
+          filled.add(field);
+        }
+      }
+      if (candidate) {
+        next.unit_id = candidate.unit_id;
+        next.recipient_person_id = candidate.recipient_person_id || '';
+        filled.add('unit_id').add('recipient_person_id');
+      }
+      return { ...next, labelFields: [...filled] };
+    });
     clearIntent('create');
   };
 
   const openIntake = () => {
     if (selected) {
-      setIntake(previous => ({ ...previous, building_id: previous.building_id || selected.building_id, unit_id: previous.unit_id || selected.unit_id }));
+      setIntake(previous => {
+        const buildingId = previous.building_id.trim().toLowerCase() || selected.building_id;
+        const defaultUnit = buildingId === selected.building_id ? selected.unit_id : '';
+        return { ...previous, building_id: buildingId, unit_id: previous.unit_id || defaultUnit };
+      });
     }
     setFormError('');
     setIntakeOpen(true);
@@ -354,6 +409,9 @@ export function ParcelDeskView({ account, client, onToast }) {
     {intakeOpen && <section ref={intakeRef} className="surface parcel-intake" aria-labelledby="parcel-intake-title">
       <div className="parcel-card-heading"><div><p className="eyebrow">{copyText("Bước 1 · Ghi nhận")}</p><h2 id="parcel-intake-title">{copyText("Tiếp nhận bưu phẩm mới")}</h2><p>{copyText("Snapshot người nhận được lưu tại thời điểm nhận; không nhập tenant hoặc site vào request.")}</p></div><button type="button" className="icon-button" aria-label={copyText("Đóng form tiếp nhận")} onClick={() => setIntakeOpen(false)} disabled={busy === 'create'}><XCircle size={19} aria-hidden="true" /></button></div>
       <form className="parcel-form" onSubmit={createParcel} noValidate>
+        {(account.roles || []).some(role => ['cskh', 'security'].includes(role)) && <ParcelLabelPanel
+          client={client} buildingId={intake.building_id.trim().toLowerCase()} disabled={Boolean(busy)}
+          onBuildingChange={id => changeIntakeField('building_id', id)} onFileChange={changeLabelImage} onApply={applyLabel} />}
         <fieldset><legend>{copyText("Địa điểm và người nhận")}</legend><div className="parcel-form-grid">
           <label htmlFor="parcel-intake-building">{copyText("Building ID ")}<span aria-hidden="true">*</span><input id="parcel-intake-building" name="building_id" value={intake.building_id} onChange={updateIntake} autoComplete="off" required aria-describedby="parcel-scope-help" /><small id="parcel-scope-help">{copyText("Dùng Building ID đã được cấp trong site hiện tại.")}</small></label>
           <label htmlFor="parcel-intake-unit">{copyText("Unit ID ")}<span aria-hidden="true">*</span><input id="parcel-intake-unit" name="unit_id" value={intake.unit_id} onChange={updateIntake} autoComplete="off" required /><small>{copyText("Cặp Building/Unit sẽ được backend kiểm tra cùng scope.")}</small></label>

@@ -2,6 +2,7 @@ import { messageLocale, codeLabel, message as copyText, phrase } from "../prefer
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Activity, CalendarClock, ClipboardList, Plus, RefreshCw, Wrench } from 'lucide-react';
 import { WorkOrderCard } from './WorkOrderWorkspace';
+import { MaintenanceRiskPanel } from './MaintenanceRiskPanel';
 import './MaintenanceDesktopView.css';
 
 const OCCURRENCE_LABELS = { DUE: 'Đến hạn', WO_CREATED: 'Đã tạo việc', IN_PROGRESS: 'Đang xử lý', COMPLETED: 'Hoàn tất', DEFERRED: 'Đã hoãn', CANCELLED: 'Đã hủy' };
@@ -215,10 +216,22 @@ export function MaintenanceDesktopView({ account, client }) {
 
   return <div className="desktop-page maintenance-page">
     <div className="page-heading"><div><p className="eyebrow">{copyText("Tài sản · Kế hoạch · Lịch sử")}</p><h1>{copyText("Kỹ thuật & Bảo trì")}</h1><p>{copyText("Tạo kế hoạch bảo trì, sinh Work Order và theo dõi lịch sử nghiệm thu theo tòa nhà được cấp.")}</p></div><button className="button-primary" type="button" onClick={runScheduler} disabled={Boolean(busy) || !buildingId}><RefreshCw size={16} />{copyText("Chạy scheduler")}</button></div>
-    <section className="surface maintenance-toolbar"><label>{copyText("Tòa nhà")}<select value={buildingId} onChange={event => { setBuildingId(event.target.value); setAssetId(''); setSelectedWorkOrder(null); }}><option value="">{copyText("Chọn tòa nhà")}</option>{buildings.map(item => <option key={item.id} value={item.id}>{item.code} · {item.name}</option>)}</select></label><span>{phrase("Site hiện tại · {0}", account.site)}</span></section>
+    <section className="surface maintenance-toolbar">
+      <label>
+        <span id="maintenance-building-label">{copyText("Tòa nhà")}</span>
+        <select aria-labelledby="maintenance-building-label" value={buildingId} onChange={event => {
+          setBuildingId(event.target.value); setAssetId(''); setSelectedWorkOrder(null);
+        }}>
+          <option value="">{copyText("Chọn tòa nhà")}</option>
+          {buildings.map(item => <option key={item.id} value={item.id}>{item.code} · {item.name}</option>)}
+        </select>
+      </label>
+      <span>{phrase("Site hiện tại · {0}", account.site)}</span>
+    </section>
     {loading && <p role="status">{copyText("Đang tải Asset, kế hoạch và occurrence…")}</p>}
     {error && <p className="maintenance-error" role="alert">{messageFor(error)}</p>}
     {!loading && buildings.length === 0 && <section className="surface maintenance-empty"><Wrench size={28} /><h2>{copyText("Chưa có tòa nhà kỹ thuật được cấp")}</h2><p>{copyText("Kiểm tra role và building grant của tài khoản trên máy chủ.")}</p></section>}
+    {isLead && buildingId && <MaintenanceRiskPanel key={buildingId} account={account} client={client} buildingId={buildingId} />}
     {buildingId && <div className="maintenance-grid">
       <section className="surface maintenance-panel">
         <div className="maintenance-panel-heading"><div><h2>{copyText("Assets")}</h2><p>{phrase("{0} thiết bị trong phạm vi tòa nhà.", assets.length)}</p></div><span className="maintenance-count">{selectedAsset?.status || '—'}</span></div>

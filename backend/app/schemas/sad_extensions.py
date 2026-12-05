@@ -227,7 +227,7 @@ class EnergyResult(Interval):
 
 class AssistantRequest(PortalInput):
     mode: Literal['SEARCH','STATUS','SUMMARY','DRAFT','HANDOFF']
-    query: str = Field(min_length=3, max_length=2000)
+    query: str = Field(min_length=1, max_length=2000)
     unit_id: UUID | None = None
     request_id: UUID | None = None
     record_source: Literal['portal_dossiers','resident_vehicles','resident_bookings','resident_credentials','resident_service_enrollments','billing_invoices','operations_records'] | None = None

@@ -1,20 +1,28 @@
-import json
 from uuid import UUID
 from fastapi import APIRouter, Depends, Header, Request
-from pydantic import Field, ValidationError
+from fastapi.responses import StreamingResponse
+from pydantic import Field
 from sqlalchemy import select
 from starlette.concurrency import run_in_threadpool
-from app.api.assistant import CONTACT_DETAILS, CONTACT_REDACTION, consume_request_budget
+from app.api.assistant import consume_request_budget, consume_workflow_budget
 from app.core.exceptions import AppError
 from app.core.policy import UserContext, get_current_user_context, scope_not_found
 from app.models.sad_extensions import AssistantConversation
+from app.schemas.agentic_workflow import (
+    WorkflowConverseInput,
+    WorkflowConverseResponse,
+    WorkflowResumeInput,
+    WorkflowResumeResponse,
+)
 from app.schemas.resident_portal import PortalInput
 from app.schemas.sad_extensions import AssistantRequest
 from app.services.resident_portal import command, scope_values, view
 from app.services.r2 import require_version, utc_now
+from app.services import agentic_workflows, stateful_agent_graph
 from app.services import grounded_assistant as service
 from app.services import assistant_knowledge as knowledge
-from app.services.local_assistant_client import LocalAssistantError
+from app.services.ai_translation import detect_language
+from app.services.local_assistant_client import CONTACT_DETAILS, CONTACT_REDACTION, LocalAssistantError
 
 router = APIRouter(prefix='/portal/assistant', tags=['Grounded support'])
 ROLES = ('admin', 'director', 'cskh', 'accountant', 'technical_lead', 'technician', 'security', 'cleaning')
@@ -47,7 +55,7 @@ def options(request: Request, unit_id: UUID | None = None, context: UserContext 
             visibility = Unit.id.in_(context.resident_units_for('requests'))
         else:
             grants = [g for g in context.role_grants if g.role in ROLES
-                and (g.building_id is not None or g.role in {'admin', 'director', 'accountant'})]
+                and (g.building_id is not None or g.role in {'admin', 'director', 'accountant', 'cleaning'})]
             if not grants: raise scope_not_found()
             visibility = or_(*[(Building.id == g.building_id if g.building_id is not None else True) for g in grants])
         units = session.execute(select(Unit, Building).join(Building, Unit.building_id == Building.id)
@@ -60,6 +68,11 @@ def options(request: Request, unit_id: UUID | None = None, context: UserContext 
         categories = session.scalars(select(ServiceCategory).where(*context.scope_conditions(ServiceCategory),
             ServiceCategory.is_active.is_(True), or_(ServiceCategory.building_id.is_(None), ServiceCategory.building_id.in_(building_ids))))
         return {'knowledge_enabled': request.app.state.settings.assistant_knowledge_enabled,
+                'translation_enabled': request.app.state.settings.ai_translation_enabled,
+                'workflow_enabled': request.app.state.settings.ai_workflow_agent_enabled,
+                'stateful_graph_enabled': request.app.state.settings.ai_stateful_graph_enabled,
+                'streaming_enabled': request.app.state.settings.ai_chat_streaming_enabled,
+                'hybrid_rag_enabled': request.app.state.settings.ai_hybrid_rag_enabled,
                 'requests': [{'id':str(r.id), 'label':r.code+' · '+r.title} for r in rows],
                 'units': [{'id':str(unit.id), 'unit_number':unit.unit_number, 'building_id':str(building.id), 'building_name':building.name} for unit, building in units],
                 'records': service.record_options(session,context,unit_id),
@@ -74,46 +87,34 @@ async def ask_knowledge(body: KnowledgeQuestion, request: Request,
         raise AppError('ERR-ASSISTANT-KNOWLEDGE-DISABLED', 'Hỏi nội quy chưa được bật.', 503)
     database = request.app.state.database
     query = CONTACT_DETAILS.sub(CONTACT_REDACTION, body.query)
+    detected_lang, _ = detect_language(query)
+
+    use_hybrid = request.app.state.settings.ai_hybrid_rag_enabled
 
     def prepare():
         with database.get_session() as session:
             guides = knowledge.approved_guides(session, context, body.unit_id)
-            passages = knowledge.relevant_passages(guides, query)
+            passages = knowledge.relevant_passages(guides, query, use_hybrid=use_hybrid)
             if passages:
                 consume_request_budget(session, context.account_id)
             return passages
 
     passages = await run_in_threadpool(prepare)
     if not passages:
-        return knowledge.result()
+        return knowledge.result(detected_language=detected_lang)
 
-    prompt = json.dumps({
-        'question': query,
-        'passages': [
-            {'number': index, 'guide_title': passage['guide'].title,
-             'section': passage['section'], 'text': passage['text']}
-            for index, passage in enumerate(passages, 1)
-        ],
-    }, ensure_ascii=False)
     fallback = False
     try:
-        response = await request.app.state.local_assistant_client.generate_content(
-            prompt, system_instruction=knowledge.INSTRUCTION,
-            response_schema=knowledge.PassageSelection.model_json_schema(),
-            schema_name='knowledge_passages',
-            correlation_id=getattr(request.state, 'correlation_id', None),
+        passages = await knowledge.select_answer_passages(
+            request.app.state.local_assistant_client, query, passages,
+            getattr(request.state, 'correlation_id', None),
         )
-        decision = knowledge.PassageSelection.model_validate_json(response)
-        selected = list(dict.fromkeys(decision.passage_ids)) if decision.answerable else []
-        if any(index > len(passages) for index in selected):
-            raise ValueError('Unrecognized passage number')
-        passages = [passages[index - 1] for index in selected]
-    except (LocalAssistantError, ValidationError, ValueError):
+    except (LocalAssistantError, ValueError):
         passages = passages[:2]
         fallback = True
 
     if not passages:
-        return knowledge.result()
+        return knowledge.result(detected_language=detected_lang)
 
     versions = {passage['guide'].id: passage['guide'].version for passage in passages}
 
@@ -121,14 +122,15 @@ async def ask_knowledge(body: KnowledgeQuestion, request: Request,
         with database.get_session() as session:
             current_guides = knowledge.approved_guides(session, context, body.unit_id, versions)
             if {guide.id: guide.version for guide in current_guides} != versions:
-                return knowledge.result()
-            return knowledge.result(passages, fallback=fallback)
+                return knowledge.result(detected_language=detected_lang)
+            return knowledge.result(passages, fallback=fallback, detected_language=detected_lang)
 
     return await run_in_threadpool(checked_result)
 
 
 @router.get('/conversations')
 def conversations(request: Request, context: UserContext = Depends(get_current_user_context)):
+    context.assert_role('resident', *ROLES)
     with request.app.state.database.get_session() as session:
         rows = session.scalars(select(AssistantConversation).where(*context.scope_conditions(AssistantConversation),
             AssistantConversation.account_id == context.account_id).order_by(AssistantConversation.updated_at.desc()).limit(100))
@@ -137,6 +139,7 @@ def conversations(request: Request, context: UserContext = Depends(get_current_u
 
 @router.get('/sources/{source}/{identifier}')
 def source(source: str, identifier: UUID, request: Request, unit_id: UUID | None = None, context: UserContext = Depends(get_current_user_context)):
+    context.assert_role('resident', *ROLES)
     source = source.replace('-', '_')
     from app.models.resident_portal import PortalRequestMessage
     with request.app.state.database.get_session() as session:
@@ -151,7 +154,9 @@ def source(source: str, identifier: UUID, request: Request, unit_id: UUID | None
         if source == 'resident_request_messages':
             row = session.scalar(select(PortalRequestMessage).where(PortalRequestMessage.id==identifier, *context.scope_conditions(PortalRequestMessage)))
             if not row: raise scope_not_found()
-            service.authorized_request(session, context, row.service_request_id)
+            parent = service.authorized_request(session, context, row.service_request_id)
+            if row.building_id != parent.building_id or not service.can_read_request_conversation(context, parent):
+                raise scope_not_found()
             return {'title':row.action, 'message':row.message, 'version':row.version, 'created_at':row.created_at}
         return service.authorized_record(session,context,source,identifier)
 
@@ -172,3 +177,112 @@ def support(body: AssistantRequest, request: Request, context: UserContext = Dep
         row.messages = [*row.messages, {'query': body.query, 'at': utc_now().isoformat(), **result}]; row.version += 1
         return row, 'profile'
     return command(request, context, key, 'assistant.support', body.model_dump(mode='json'), execute, roles=ROLES)
+
+
+@router.post('/workflow', response_model=WorkflowConverseResponse)
+async def converse_workflow(
+    body: WorkflowConverseInput,
+    request: Request,
+    context: UserContext = Depends(get_current_user_context),
+) -> WorkflowConverseResponse:
+    context.assert_role('resident', *ROLES)
+    if not request.app.state.settings.ai_workflow_agent_enabled:
+        raise AppError(
+            'ERR-ASSISTANT-WORKFLOW-DISABLED',
+            'Trợ lý hội thoại đa bước hiện chưa được bật.',
+            503,
+        )
+
+    database = request.app.state.database
+    provider = getattr(request.app.state, 'local_assistant_client', None)
+    correlation_id = getattr(request.state, 'correlation_id', None)
+
+    settings = request.app.state.settings
+    result = await agentic_workflows.run_workflow(
+        database=database,
+        context=context,
+        provider=provider,
+        query=body.query,
+        unit_id=body.unit_id,
+        history=body.history,
+        correlation_id=correlation_id,
+        reserve_budget_fn=consume_workflow_budget,
+        use_hybrid_rag=settings.ai_hybrid_rag_enabled,
+        use_stateful_graph=settings.ai_stateful_graph_enabled,
+        conversation_id=body.conversation_id,
+        expected_version=body.expected_version,
+    )
+    return result
+
+
+@router.post('/workflow/stream')
+async def stream_workflow(
+    body: WorkflowConverseInput,
+    request: Request,
+    context: UserContext = Depends(get_current_user_context),
+) -> StreamingResponse:
+    context.assert_role('resident', *ROLES)
+    settings = request.app.state.settings
+    if not settings.ai_workflow_agent_enabled or not settings.ai_chat_streaming_enabled:
+        raise AppError(
+            'ERR-ASSISTANT-WORKFLOW-DISABLED',
+            'Trợ lý hội thoại đa bước trực tuyến hiện chưa được bật.',
+            503,
+        )
+
+    database = request.app.state.database
+    provider = getattr(request.app.state, 'local_assistant_client', None)
+    correlation_id = getattr(request.state, 'correlation_id', None)
+
+    def preflight():
+        with database.get_session() as session:
+            agentic_workflows._validate_unit_access(session, context, body.unit_id)
+            _, active_cp = (
+                stateful_agent_graph.load_active_checkpoint(session, context, body.conversation_id)
+                if settings.ai_stateful_graph_enabled
+                else (None, None)
+            )
+            if body.conversation_id is not None and body.expected_version is not None:
+                conv_row = conversation_for(session, context, body.conversation_id, lock=False)
+                require_version(conv_row.version, body.expected_version)
+            if provider is not None:
+                consume_workflow_budget(session, context.account_id)
+                session.commit()
+            return active_cp
+
+    active_cp = await run_in_threadpool(preflight)
+
+    generator = agentic_workflows.stream_workflow_events(
+        database=database,
+        context=context,
+        provider=provider,
+        query=body.query,
+        unit_id=body.unit_id,
+        history=body.history,
+        correlation_id=correlation_id,
+        reserve_budget_fn=consume_workflow_budget,
+        use_hybrid_rag=settings.ai_hybrid_rag_enabled,
+        use_stateful_graph=settings.ai_stateful_graph_enabled,
+        conversation_id=body.conversation_id,
+        expected_version=body.expected_version,
+        active_checkpoint=active_cp,
+    )
+    return StreamingResponse(generator, media_type='text/event-stream')
+
+
+@router.post('/workflow/resume', response_model=WorkflowResumeResponse)
+def resume_workflow(
+    body: WorkflowResumeInput,
+    request: Request,
+    context: UserContext = Depends(get_current_user_context),
+    key: str = Header(..., alias='Idempotency-Key'),
+) -> WorkflowResumeResponse:
+    context.assert_role('resident', *ROLES)
+    settings = request.app.state.settings
+    if not settings.ai_workflow_agent_enabled or not settings.ai_stateful_graph_enabled:
+        raise AppError(
+            'ERR-ASSISTANT-WORKFLOW-DISABLED',
+            'Trợ lý hội thoại đa bước hiện chưa được bật.',
+            503,
+        )
+    return stateful_agent_graph.resume_workflow_checkpoint(request, context, key, body)

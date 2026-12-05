@@ -73,6 +73,12 @@ DashboardMetric = Literal[
     "sla_overdue",
     "maintenance_due",
     "cleaning_rework",
+    "weekly_cleaning_task_rework",
+    "weekly_cleaning_request_rework",
+    "sla_overdue_rate",
+    "weekly_request_increase",
+    "weekly_debt_recovery",
+    "weekly_high_incidents",
     "open_incidents",
     "ar_debt",
 ]
@@ -105,3 +111,5 @@ class DashboardDrillDownResponse(BaseModel):
     as_of: datetime
     metric: DashboardMetric
     items: list[DashboardDrillDownItem]
+    numerator: str | None = None
+    denominator: str | None = None

@@ -2,7 +2,7 @@ from datetime import UTC, date, datetime, time, timedelta, timezone
 from typing import Literal
 from uuid import UUID
 
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 from sqlalchemy import String, case, cast, false, func, select, true, tuple_
 
 from app.core.policy import UserContext, scope_not_found
@@ -16,10 +16,13 @@ from app.models.platform import AuditEvent
 from app.models.resident_registration import ResidentRegistration
 from app.models.service import ServiceRequest, WorkOrder
 from app.models.unit import Unit
+from app.schemas.r2 import RequestAttentionSignal
+from app.services.request_attention import attention_candidates, request_attention_rows
 from app.services.resident_request_followup import latest_recheck_value, open_request_complaints, recheck_needs_staff, recheck_redispatch_needed
+from app.services.request_routing import NON_TECHNICAL_DEPARTMENTS, extract_routing
 from app.services.sad_completion import sla_deadline
 from app.services.sad_work import work_order_assignment_pending
-from app.services.work_order_inbox import own_technical_offer_ids
+from app.services.work_order_inbox import ACTIVE_TECHNICAL_ORDERS, own_technical_offer_ids
 
 
 OverviewRole = Literal[
@@ -28,7 +31,7 @@ OverviewRole = Literal[
 ]
 VIETNAM_TIME = timezone(timedelta(hours=7))
 OverviewPeriod = Literal["7", "14", "30"]
-ACTIVE_ORDERS = ("ASSIGNED", "IN_PROGRESS", "ON_HOLD")
+REQUEST_URGENCY = {"URGENT": 0, "HIGH": 1, "MEDIUM": 2}
 
 
 class ProductivityDay(BaseModel):
@@ -77,6 +80,7 @@ class QueueItem(BaseModel):
     amount_vnd: int | None = None
     assignee: str | None = None
     kind: str | None = None
+    attention_signals: list[RequestAttentionSignal] = Field(default_factory=list)
 
 
 class StaffQueue(BaseModel):
@@ -133,18 +137,19 @@ def queue_definitions(context, role, now):
                                        FinanceCommand.account_id == context.account_id),
         }
     if role == "cskh":
-        return {"request_recheck": scoped(ServiceRequest, recheck_needs_staff()),
+        return {"request_attention": scoped(ServiceRequest, attention_candidates(now)),
+                "request_recheck": scoped(ServiceRequest, recheck_needs_staff()),
                 "request_complaint": scoped(ServiceRequest, open_request_complaints(ServiceRequest).exists()),
                 "new_requests": scoped(ServiceRequest, ServiceRequest.status == "NEW"),
                 "resident_review": resident_review,
                 "request_followup": scoped(ServiceRequest, ServiceRequest.status == "WAITING_INFO")}
     if role == "technical_lead":
-        pending = work_order_assignment_pending()
+        pending = work_order_assignment_pending(now)
         return {
             "unassigned_orders": orders(WorkOrder.status == "DRAFT", ~pending),
             "assignments_pending": orders(WorkOrder.status.in_(("DRAFT", "ASSIGNED")), pending),
             "pending_acceptance": orders(WorkOrder.status == "WAITING_ACCEPTANCE"),
-            "team_orders": orders(WorkOrder.status.in_(ACTIVE_ORDERS)),
+            "team_orders": orders(WorkOrder.status.in_(ACTIVE_TECHNICAL_ORDERS)),
         }
     if role == "technician":
         return {"my_pending_offers": (OperationsRecord, (OperationsRecord.id.in_(own_technical_offer_ids(context, now)),)),
@@ -177,7 +182,11 @@ def queue_count(session, model, scope):
 
 def queues_and_team(session, context, role, now):
     definitions = queue_definitions(context, role, now)
-    queues = {key: queue_count(session, model, scope) for key, (model, scope) in definitions.items()}
+    queues = {
+        key: sum(1 for _ in request_attention_rows(session, scope, now))
+        if key == "request_attention" else queue_count(session, model, scope)
+        for key, (model, scope) in definitions.items()
+    }
     team, orders = [], {}
     if role == "director":
         ledger = ArLedgerEntry
@@ -191,9 +200,9 @@ def queues_and_team(session, context, role, now):
         ).one()
         queues["outstanding_debt"] = int(queues["outstanding_debt"])
     if role == "technical_lead":
-        active = func.count(WorkOrder.id).filter(WorkOrder.status.in_(ACTIVE_ORDERS))
+        active = func.count(WorkOrder.id).filter(WorkOrder.status.in_(ACTIVE_TECHNICAL_ORDERS))
         status_totals = [func.count(WorkOrder.id).filter(WorkOrder.status == status)
-                         for status in (*ACTIVE_ORDERS, "WAITING_ACCEPTANCE")]
+                         for status in (*ACTIVE_TECHNICAL_ORDERS, "WAITING_ACCEPTANCE")]
         team = [TeamWorkload(id=identifier, name=name, active_orders=total, assigned=assigned,
                              in_progress=progress, on_hold=paused, waiting_acceptance=waiting)
                 for identifier, name, total, assigned, progress, paused, waiting in session.execute(
@@ -201,7 +210,7 @@ def queues_and_team(session, context, role, now):
             .join(Account, Account.id == WorkOrder.assigned_to_id).where(
                 *context.scope_conditions(WorkOrder), building_scope(context, WorkOrder, role),
                 WorkOrder.cleaning_task_id.is_(None),
-                WorkOrder.status.in_((*ACTIVE_ORDERS, "WAITING_ACCEPTANCE")), Account.tenant_id == context.tenant_id,
+                WorkOrder.status.in_((*ACTIVE_TECHNICAL_ORDERS, "WAITING_ACCEPTANCE")), Account.tenant_id == context.tenant_id,
             ).group_by(Account.id, Account.full_name).order_by(active.desc(), Account.full_name, Account.id)
         )]
     for key, (model, scope) in definitions.items():
@@ -215,6 +224,23 @@ def queues_and_team(session, context, role, now):
     return queues, team, orders
 
 
+def build_attention_queue(session, scope, page, page_size, now):
+    rows = sorted(
+        request_attention_rows(session, scope, now),
+        key=lambda row: (REQUEST_URGENCY.get(row[0].priority, 3), min(signal.since for signal in row[2]), row[0].id),
+    )
+    offset = (page - 1) * page_size
+    items = [
+        QueueItem(
+            id=request.id, target_id=request.id, title=request.title, reference=request.code,
+            building=building, building_id=request.building_id, status=request.status, priority=request.priority,
+            since=min(signal.since for signal in signals), attention_signals=signals,
+        )
+        for request, building, signals in rows[offset:offset + page_size]
+    ]
+    return StaffQueue(key="request_attention", items=items, total=len(rows), page=page, page_size=page_size)
+
+
 def build_staff_queue(session, context, role, key, page, page_size, now):
     context.assert_role(role)
     context.assert_active_site()
@@ -222,12 +248,14 @@ def build_staff_queue(session, context, role, key, page, page_size, now):
     if definition is None:
         raise scope_not_found()
     model, scope = definition
+    if key == "request_attention":
+        return build_attention_queue(session, scope, page, page_size, now)
     query = select(model, Building.name.label("building")).outerjoin(
         Building, (Building.id == model.building_id) & (Building.site_id == model.site_id),
     ).where(*scope)
     order = model.created_at
     if model is ServiceRequest:
-        urgency = case({"URGENT": 0, "HIGH": 1, "MEDIUM": 2}, value=model.priority, else_=3)
+        urgency = case(REQUEST_URGENCY, value=model.priority, else_=3)
         query = query.order_by(urgency)
         if key == "request_recheck":
             order = func.coalesce(latest_recheck_value(AuditEvent.created_at), model.updated_at)
@@ -267,8 +295,16 @@ def build_staff_queue(session, context, role, key, page, page_size, now):
 
     total = queue_count(session, model, scope)
     query = query.order_by(order, model.id).offset((page - 1) * page_size).limit(page_size)
+    rows = session.execute(query).all()
+    attention = {}
+    if model is ServiceRequest and rows:
+        page_scope = (
+            *context.scope_conditions(ServiceRequest), building_scope(context, ServiceRequest, role),
+            ServiceRequest.id.in_([row[0].id for row in rows]),
+        )
+        attention = {record.id: signals for record, _, signals in request_attention_rows(session, page_scope, now)}
     items = []
-    for row in session.execute(query):
+    for row in rows:
         record = row[0]
         item = QueueItem(id=record.id, target_id=record.id, building=row.building, building_id=record.building_id,
                          status=record.status, since=record.created_at)
@@ -282,13 +318,15 @@ def build_staff_queue(session, context, role, key, page, page_size, now):
             item.assignee = row.assignee
         elif model is ServiceRequest:
             if key == "request_recheck":
-                item.status = ("RECHECK_REDISPATCH" if row.redispatch else
-                               "RECHECK_TO_DISPATCH" if record.status == "IN_PROGRESS" else "RECHECK_PENDING")
+                department = extract_routing(record)["routing_department"]
+                item.status = ("RECHECK_REDISPATCH" if row.redispatch else "RECHECK_PENDING" if record.status != "IN_PROGRESS"
+                               else "RECHECK_WITH_DEPARTMENT" if department in NON_TECHNICAL_DEPARTMENTS else "RECHECK_TO_DISPATCH")
                 item.since = record.updated_at if row.redispatch else row.recheck_since
             elif key == "request_complaint":
                 item.status = "COMPLAINT_OPEN"
             item.priority = record.priority
             item.due_at = sla_deadline(record, as_of=now)
+            item.attention_signals = attention.get(record.id, [])
         elif model is ResidentRegistration:
             item.reference = row.unit
         elif model in (BillingReview, FinanceCommand):

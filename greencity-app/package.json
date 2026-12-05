@@ -7,7 +7,7 @@
     "dev": "vite --configLoader runner",
     "build": "vite build --configLoader runner",
     "preview": "vite preview --configLoader runner",
-    "test": "node --test tests/logic.test.js tests/assistant.test.js tests/staff.test.js tests/frontend-integration.test.js tests/runtime-config.test.js tests/markdown-links.test.js tests/operational-forms.test.js tests/parking-reconciliation.test.js tests/sad-completion.test.js tests/sad-extensions.test.js tests/review-regressions.test.js tests/review-r04.test.js tests/review-r05.test.js tests/review-r06.test.js",
+    "test": "node --test tests/logic.test.js tests/translation.test.js tests/agentic-workflow.test.js tests/stateful-streaming.test.js tests/workflow-progress.test.js tests/assistant.test.js tests/staff.test.js tests/frontend-integration.test.js tests/runtime-config.test.js tests/markdown-links.test.js tests/operational-forms.test.js tests/parking-reconciliation.test.js tests/sad-completion.test.js tests/sad-extensions.test.js tests/review-regressions.test.js tests/review-r04.test.js tests/review-r05.test.js tests/review-r06.test.js",
     "test:ux": "node tests/desktop-ux.cjs",
     "test:assistant": "node tests/assistant-ux.cjs",
     "test:assistant:security": "npm run build && node tests/assistant-security.cjs",

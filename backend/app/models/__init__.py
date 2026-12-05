@@ -89,8 +89,14 @@ from app.models.operations import (
     SecurityVisitorLog,
 )
 
+from app.models.utility_bill_alert import UtilityBillAlert, UtilityBillAlertSetting
+from app.models.ai_translation import AiTranslation
+
 __all__ = [
     "Base",
+    "AiTranslation",
+    "UtilityBillAlert",
+    "UtilityBillAlertSetting",
     "Tenant",
     "RoleEnum",
     "UnitStatusEnum",

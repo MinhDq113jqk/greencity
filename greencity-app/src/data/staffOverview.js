@@ -70,6 +70,7 @@ export const staffOverviews = {
     roleLabel: 'Chăm sóc khách hàng',
     responsibility: 'Tiếp nhận phản ánh theo mức khẩn cấp và xác minh hồ sơ cư dân.',
     queues: [
+      ['request_attention', 'Phản ánh cần theo dõi', 'Xem phản ánh cần theo dõi', 'tasks'],
       ['request_recheck', 'Cần xem lại', 'Xem phản ánh cần xem lại', 'tasks'],
       ['request_complaint', 'Khiếu nại đang chờ', 'Xem khiếu nại', 'tasks'],
       ['new_requests', 'Phản ánh mới trong phạm vi', 'Tiếp nhận phản ánh', 'tasks', 'NEW'],

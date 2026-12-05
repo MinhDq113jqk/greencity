@@ -1,9 +1,12 @@
 from app.services.sad_work import next_code
+from app.services.operational_control import building_scope, financial_lock
+from app.services.work_order_skills import work_order_skill_fields
+from app.services.work_order_inbox import work_order_offer_fields
 from datetime import UTC
 from uuid import UUID, uuid4
 
-from fastapi import APIRouter, Depends, Header, Query, Request
-from sqlalchemy import func, select
+from fastapi import APIRouter, Depends, Header, Query, Request, Response
+from sqlalchemy import func, select, text
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 
 from app.core.exceptions import AppError
@@ -29,6 +32,9 @@ from app.schemas.r2 import (
     SchedulerRunView,
     ServiceRequestFormBuilding,
     WorkOrderView,
+)
+from app.services.maintenance_risk import (
+    RISK_ROLES, MaintenanceIncidentsView, MaintenanceRiskView, asset_incidents, building_risks,
 )
 from app.services.r2 import (
     audit,
@@ -96,6 +102,8 @@ def _maintenance_work_order_view(session, record: WorkOrder) -> WorkOrderView:
         version=record.version,
         checklist=[ChecklistItemView.model_validate(item) for item in checklist],
         evidence_count=evidence_count,
+        **work_order_skill_fields(session, record),
+        **work_order_offer_fields(session, record, utc_now()),
     )
 
 
@@ -120,6 +128,45 @@ def list_maintenance_buildings(
             .order_by(Building.code, Building.id)
         ).all()
         return [ServiceRequestFormBuilding(id=row.id, code=row.code, name=row.name) for row in buildings]
+
+
+@router.get("/ai/maintenance/risk-insights", response_model=MaintenanceRiskView)
+def maintenance_risk_insights(
+    building_id: UUID, request: Request, response: Response,
+    page: int = Query(default=1, ge=1, le=10000), page_size: int = Query(default=20, ge=1, le=50),
+    current_user: UserContext = Depends(get_current_user_context),
+):
+    current_user.assert_role(*RISK_ROLES)
+    settings = request.app.state.settings
+    as_of = utc_now()
+    minimum = settings.ai_maintenance_repeat_min_incidents
+    with request.app.state.database.get_session() as session:
+        session.execute(text("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY"))
+        building_scope(session, current_user, building_id, RISK_ROLES)
+        response.headers["Cache-Control"] = "private, no-store"
+        if not settings.ai_predictive_maint_enabled:
+            return MaintenanceRiskView(
+                enabled=False, as_of=as_of, minimum_incidents=minimum, page=page, page_size=page_size,
+            )
+        return building_risks(session, current_user, building_id, as_of, minimum, page, page_size)
+
+
+@router.get("/ai/maintenance/risk-insights/{asset_id}/incidents", response_model=MaintenanceIncidentsView)
+def maintenance_risk_incidents(
+    asset_id: UUID, request: Request, response: Response,
+    page: int = Query(default=1, ge=1, le=10000), page_size: int = Query(default=20, ge=1, le=50),
+    current_user: UserContext = Depends(get_current_user_context),
+):
+    current_user.assert_role(*RISK_ROLES)
+    as_of = utc_now()
+    with request.app.state.database.get_session() as session:
+        session.execute(text("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY"))
+        asset = _scoped_asset(session, current_user, asset_id)
+        current_user.assert_building_role(asset.building_id, *RISK_ROLES)
+        response.headers["Cache-Control"] = "private, no-store"
+        if not request.app.state.settings.ai_predictive_maint_enabled:
+            return MaintenanceIncidentsView(status="DISABLED", as_of=as_of, page=page, page_size=page_size)
+        return asset_incidents(session, current_user, asset, as_of, page, page_size)
 
 
 @router.get("/maintenance/assigned-work-orders", response_model=list[WorkOrderView])
@@ -409,7 +456,7 @@ def dispatch_maintenance_plan(session, current_user, request, plan, as_of):
         ))
     if inserted_work_order_id or occurrence.status in {"DUE", "DEFERRED"}:
         occurrence.status = "WO_CREATED"
-        occurrence.defer_until = None
+        # Keep the approved date for dispatch, even when the scheduler runs with a future planning date.
         occurrence.defer_reason = None
         occurrence.updated_by_id = current_user.account_id
         occurrence.version += 1
@@ -467,6 +514,7 @@ def defer_maintenance_occurrence(
 ):
     current_user.assert_role("technical_lead")
     with request.app.state.database.get_session() as session:
+        financial_lock(session, current_user)
         occurrence = session.scalar(select(MaintenanceOccurrence).where(
             MaintenanceOccurrence.id == occurrence_id,
             *current_user.scope_conditions(MaintenanceOccurrence),
@@ -479,7 +527,7 @@ def defer_maintenance_occurrence(
             raise AppError("ERR-MNT-DEFER", "Cần nhập lý do và thời điểm xử lý mới hợp lệ.", 409)
         work_order = session.scalar(select(WorkOrder).where(
             WorkOrder.maintenance_occurrence_id == occurrence.id,
-        ))
+        ).with_for_update())
         if work_order and work_order.status not in {"DRAFT", "CANCELLED"}:
             raise AppError("ERR-MNT-DEFER", "Công việc đã bắt đầu nên không thể hoãn lịch.", 409)
         occurrence.status = "DEFERRED"

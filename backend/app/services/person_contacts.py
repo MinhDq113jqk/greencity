@@ -1,10 +1,18 @@
 """Keep full contact details separate from legacy masked projections."""
+import hashlib
+import hmac
 import re
 
 from app.models.person import Person
 
 PHONE_PATTERN = re.compile(r"\+?[0-9 ()-]{8,30}")
 EMAIL_PATTERN = re.compile(r"[^\s@<>]+@[^\s@<>]+\.[^\s@<>]+")
+
+
+def identity_digest(secret: str, tenant_id, identity_type: str, normalized_raw: str) -> tuple[str, str]:
+    material = f"{tenant_id}:{normalized_raw}" if identity_type == "CCCD" else f"{tenant_id}:{identity_type}:{normalized_raw}"
+    digest = hmac.new(secret.encode(), f"resident-registration:identity:{material}".encode(), hashlib.sha256).hexdigest()
+    return digest, normalized_raw[-4:]
 
 
 def mask_phone(value: str) -> str:

@@ -46,11 +46,63 @@ export function assistantReducer(state, action) {
             ? { ...message, status: 'pending', error: '', attempt: message.attempt + 1 }
             : message) };
       }
+      if (action.type === 'stream') {
+        return {
+          ...conversation,
+          messages: conversation.messages.map(message =>
+            message.id === action.messageId && message.status === 'pending'
+              ? {
+                  ...message,
+                  ...(typeof action.streamStep === 'string' ? { streamStep: action.streamStep } : {}),
+                  ...(typeof action.appendText === 'string' ? { streamText: `${message.streamText || ''}${action.appendText}` } : {}),
+                  ...(Array.isArray(action.streamCards) ? { streamCards: action.streamCards } : {}),
+                }
+              : message),
+        };
+      }
+      if (action.type === 'update_meta') {
+        return {
+          ...conversation,
+          updatedAt: action.now || conversation.updatedAt,
+          ...(typeof action.backendConversationId === 'string' && action.backendConversationId
+            ? { backendConversationId: action.backendConversationId }
+            : {}),
+          ...(Number.isInteger(action.backendConversationVersion) && action.backendConversationVersion >= 1
+            ? { backendConversationVersion: action.backendConversationVersion }
+            : {}),
+          messages: conversation.messages.map(message =>
+            message.id === action.messageId && message.status === 'complete'
+              ? { ...message, meta: { ...(message.meta || {}), ...(action.meta || {}) } }
+              : message),
+        };
+      }
       if (action.type === 'resolve' || action.type === 'reject') {
-        return { ...conversation, updatedAt: action.now, messages: conversation.messages.map(message =>
-          message.id === action.messageId && message.status === 'pending'
-            ? { ...message, status: action.type === 'resolve' ? 'complete' : 'error', text: action.text || '', error: action.error || '' }
-            : message) };
+        const nextBackendId = action.type === 'resolve' && typeof action.meta?.backendConversationId === 'string'
+          ? action.meta.backendConversationId
+          : null;
+        const nextBackendVer = action.type === 'resolve' && Number.isInteger(action.meta?.backendConversationVersion)
+          ? action.meta.backendConversationVersion
+          : null;
+        const baseConv = action.resetBackendConversation
+          ? (({ backendConversationId: _bid, backendConversationVersion: _bver, ...rest }) => rest)(conversation)
+          : conversation;
+        return {
+          ...baseConv,
+          updatedAt: action.now,
+          ...(nextBackendId ? { backendConversationId: nextBackendId } : {}),
+          ...(nextBackendVer ? { backendConversationVersion: nextBackendVer } : {}),
+          messages: conversation.messages.map(message => {
+            if (message.id !== action.messageId || message.status !== 'pending') return message;
+            const { streamStep: _s, streamText: _t, streamCards: _c, ...cleanMessage } = message;
+            return {
+              ...cleanMessage,
+              status: action.type === 'resolve' ? 'complete' : 'error',
+              text: action.text || '',
+              error: action.error || '',
+              ...(action.type === 'resolve' && action.meta && typeof action.meta === 'object' ? { meta: action.meta } : {}),
+            };
+          }),
+        };
       }
       return conversation;
     }),
@@ -65,6 +117,8 @@ export function restoreAssistantState(raw) {
   const ids = new Set();
   for (const conversation of state.conversations) {
     if (!text(conversation.id) || ids.has(conversation.id) || !text(conversation.title) || !text(conversation.draft) || !validTime(conversation.createdAt) || !validTime(conversation.updatedAt) || !Array.isArray(conversation.messages)) throw new Error('Invalid conversation');
+    if (conversation.backendConversationId !== undefined && !text(conversation.backendConversationId)) throw new Error('Invalid conversation');
+    if (conversation.backendConversationVersion !== undefined && (!Number.isInteger(conversation.backendConversationVersion) || conversation.backendConversationVersion < 1)) throw new Error('Invalid conversation');
     ids.add(conversation.id);
     const messageIds = new Set();
     for (const message of conversation.messages) {
@@ -72,6 +126,9 @@ export function restoreAssistantState(raw) {
       if (message.role === 'assistant' && (!text(message.replyTo) || !Number.isInteger(message.attempt) || message.attempt < 1)) throw new Error('Invalid reply');
       if (message.role === 'user' && message.status !== 'complete') throw new Error('Invalid user message');
       if (message.error !== undefined && !text(message.error)) throw new Error('Invalid message error');
+      if (message.meta !== undefined && (typeof message.meta !== 'object' || message.meta === null || Array.isArray(message.meta))) {
+        throw new Error('Invalid message meta');
+      }
       messageIds.add(message.id);
     }
     for (const message of conversation.messages) {
@@ -83,9 +140,12 @@ export function restoreAssistantState(raw) {
     version: 1, activeId: state.activeId,
     conversations: state.conversations.map(conversation => ({
       ...conversation,
-      messages: conversation.messages.map(message => message.status === 'pending'
-        ? { ...message, status: 'error', error: 'Lần trả lời trước bị gián đoạn khi đóng hoặc tải lại ứng dụng. Chọn Gửi lại để tiếp tục.' }
-        : message),
+      messages: conversation.messages.map(message => {
+        const { streamStep: _s, streamText: _t, streamCards: _c, ...cleanMsg } = message;
+        return cleanMsg.status === 'pending'
+          ? { ...cleanMsg, status: 'error', error: 'Lần trả lời trước bị gián đoạn khi đóng hoặc tải lại ứng dụng. Chọn Gửi lại để tiếp tục.' }
+          : cleanMsg;
+      }),
     })),
   };
 }

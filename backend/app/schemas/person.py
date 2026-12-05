@@ -23,5 +23,9 @@ class PersonUnitsResponse(BaseModel):
     full_name: str
     phone_masked: str
     email_masked: str
+    entity_type: str | None = None
+    identity_type: str | None = None
+    identity_suffix: str | None = None
+    residency_type: str | None = None
     as_of: date
     items: list[PersonUnitRelationshipView]

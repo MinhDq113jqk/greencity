@@ -2,11 +2,13 @@
 from datetime import date
 from decimal import Decimal
 from uuid import UUID
-from sqlalchemy import func, or_, select, update
+from sqlalchemy import Uuid, bindparam, func, or_, select, text, update
+from sqlalchemy.dialects.postgresql import ARRAY
 from app.core.exceptions import AppError
 from app.core.policy import scope_not_found
 from app.models.account import Account
 from app.models.billing import AccountingPeriod, BillingAccount, BillingInvoice
+from app.models.building import Building
 from app.models.person import Person, UnitPersonRelationship
 from app.models.property import LeaseContract, PersonMerge, UnitProfileEpisode
 from app.models.resident_portal import LiabilityEpisode
@@ -15,7 +17,7 @@ from app.services.portal_finance import business_date
 from app.services.resident_portal import scope_values
 
 PROPERTY_KINDS = {'LEASE', 'LEASE_RENEW', 'LEASE_AMEND', 'LEASE_TERMINATE', 'LIABILITY_CHANGE',
-    'UNIT_PROFILE', 'HANDOVER', 'UNIT_STATUS', 'PERSON_MERGE'}
+    'UNIT_PROFILE', 'HANDOVER', 'UNIT_STATUS', 'PERSON_MERGE', 'INITIAL_OWNER'}
 
 
 def renovation_permission(session,unit,operation):
@@ -27,18 +29,55 @@ def renovation_permission(session,unit,operation):
         raise AppError('ERR-RENOVATION-RESTRICTED','Căn đang thi công; nghiệp vụ chưa được BQL cho phép trong hồ sơ cải tạo.',409)
 
 
+def person_families_batch(session, tenant_id, person_ids):
+    roots = list(dict.fromkeys(pid for pid in person_ids if pid is not None))
+    if not roots:
+        return {}
+    stmt = text(
+        "WITH RECURSIVE fam(root_id, pid) AS ("
+        "  SELECT r.id, r.id FROM unnest(:roots) AS r(id) "
+        "  UNION "
+        "  SELECT fam.root_id, "
+        "    CASE WHEN pm.source_person_id = fam.pid THEN pm.target_person_id ELSE pm.source_person_id END "
+        "  FROM greencity.person_merges pm "
+        "  JOIN fam ON pm.tenant_id = :tenant_id "
+        "    AND (pm.source_person_id = fam.pid OR pm.target_person_id = fam.pid)"
+        ") "
+        "SELECT root_id, pid FROM fam"
+    ).bindparams(bindparam("roots", type_=ARRAY(Uuid)), bindparam("tenant_id", type_=Uuid))
+    rows = session.execute(stmt, {"roots": roots, "tenant_id": tenant_id}).all()
+    grouped = {root: {root} for root in roots}
+    for root_id, pid in rows:
+        grouped.setdefault(root_id, {root_id}).add(pid)
+    return grouped
+
+
 def person_family(session, tenant_id, person_id):
-    edges = session.execute(select(PersonMerge.source_person_id, PersonMerge.target_person_id)
-        .where(PersonMerge.tenant_id == tenant_id)).all()
-    family = {person_id}
-    changed = True
-    while changed:
-        changed = False
-        for source, target in edges:
-            if source in family or target in family:
-                if not {source, target} <= family:
-                    family.update((source, target)); changed = True
-    return family
+    return person_families_batch(session, tenant_id, [person_id]).get(person_id, {person_id})
+
+
+def resolve_canonical_persons(session, tenant_id, person_ids):
+    roots = list(dict.fromkeys(pid for pid in person_ids if pid is not None))
+    if not roots:
+        return {}
+    stmt = text(
+        "WITH RECURSIVE chain(root_id, pid, depth) AS ("
+        "  SELECT r.id, r.id, 0 FROM unnest(:roots) AS r(id) "
+        "  UNION ALL "
+        "  SELECT chain.root_id, pm.target_person_id, chain.depth + 1 "
+        "  FROM greencity.person_merges pm "
+        "  JOIN chain ON pm.tenant_id = :tenant_id AND pm.source_person_id = chain.pid "
+        "  WHERE chain.depth < 32"
+        ") "
+        "SELECT DISTINCT ON (root_id) root_id, pid "
+        "FROM chain "
+        "ORDER BY root_id, depth DESC"
+    ).bindparams(bindparam("roots", type_=ARRAY(Uuid)), bindparam("tenant_id", type_=Uuid))
+    rows = session.execute(stmt, {"roots": roots, "tenant_id": tenant_id}).all()
+    resolved = {root: root for root in roots}
+    for root_id, target_id in rows:
+        resolved[root_id] = target_id
+    return resolved
 
 
 def resolve_person(session, tenant_id, value):
@@ -152,6 +191,66 @@ def apply_property(session, context, row, unit):
         if row.kind == 'HANDOVER':
             data = {'operating_status': 'HANDED_OVER'}
         set_profile(session, row, unit, data)
+    elif row.kind == 'INITIAL_OWNER':
+        existing_owner = session.scalar(select(UnitPersonRelationship.id).where(
+            UnitPersonRelationship.unit_id == unit.id,
+            UnitPersonRelationship.tenant_id == row.tenant_id,
+            UnitPersonRelationship.relationship_type == 'owner',
+            or_(UnitPersonRelationship.valid_to.is_(None), UnitPersonRelationship.valid_to > row.valid_from),
+        ).limit(1))
+        if existing_owner is not None:
+            raise AppError('ERR-INITIAL-OWNER-EXISTS', 'Căn hộ đã có chủ sở hữu; hãy dùng hồ sơ chuyển nhượng.', 409)
+        primary = resolve_person(session, row.tenant_id, row.person_id)
+        shares = [(primary, Decimal(str(data.get('ownership_ratio', '1.0000'))))]
+        seen = {primary.id}
+        for item in data.get('co_owners', []):
+            co_person = resolve_person(session, row.tenant_id, item['person_id'])
+            if co_person.id in seen:
+                raise AppError('ERR-OWNERSHIP', 'Danh sách chủ sở hữu không được trùng người.', 422)
+            seen.add(co_person.id)
+            shares.append((co_person, Decimal(str(item['ownership_ratio']))))
+        if sum((ratio for _, ratio in shares), Decimal('0')) != Decimal('1'):
+            raise AppError('ERR-OWNERSHIP', 'Tổng tỷ lệ sở hữu ban đầu phải bằng 1.0000 (100%).', 422)
+        for owner_person, ratio in shares:
+            session.add(UnitPersonRelationship(
+                tenant_id=row.tenant_id, site_id=row.site_id, building_id=row.building_id,
+                unit_id=unit.id, person_id=owner_person.id, relationship_type='owner',
+                ownership_ratio=ratio, valid_from=row.valid_from, valid_to=None,
+            ))
+        profile_fields = {
+            k: v for k, v in data.items()
+            if k in {'area_m2', 'net_area_m2', 'gross_area_m2', 'use_purpose', 'operating_status'} and v is not None
+        }
+        if profile_fields:
+            set_profile(session, row, unit, profile_fields)
+        if data.get('open_billing_account', True):
+            existing_ba = session.scalar(select(BillingAccount.id).where(
+                BillingAccount.building_id == unit.building_id,
+                BillingAccount.unit_id == unit.id,
+            ).limit(1))
+            if existing_ba is None:
+                building = session.get(Building, unit.building_id)
+                requested_number = data.get('billing_account_number')
+                if requested_number:
+                    taken = session.scalar(select(BillingAccount.id).where(
+                        BillingAccount.site_id == row.site_id,
+                        BillingAccount.account_number == requested_number,
+                    ).limit(1))
+                    if taken is not None:
+                        raise AppError('ERR-BILLING-ACCOUNT-CONFLICT', 'Mã tài khoản tính phí đã tồn tại trong khu đô thị.', 409)
+                    account_number = requested_number
+                else:
+                    base_number = f"BA-{building.code}-{unit.unit_number}"[:80]
+                    taken = session.scalar(select(BillingAccount.id).where(
+                        BillingAccount.site_id == row.site_id,
+                        BillingAccount.account_number == base_number,
+                    ).limit(1))
+                    account_number = base_number if taken is None else f"{base_number[:73]}-{str(unit.id)[:6].upper()}"
+                session.add(BillingAccount(
+                    tenant_id=row.tenant_id, site_id=row.site_id, building_id=unit.building_id,
+                    unit_id=unit.id, account_number=account_number, status='ACTIVE',
+                    opened_on=row.valid_from, version=1,
+                ))
     elif row.kind == 'PERSON_MERGE':
         context.assert_role('admin','director')
         session.execute(select(func.pg_advisory_xact_lock(int.from_bytes(str(row.tenant_id).encode()[:8], 'big', signed=True))))

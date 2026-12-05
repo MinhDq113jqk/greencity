@@ -4,18 +4,24 @@ from datetime import UTC, timedelta
 from pathlib import Path
 from uuid import UUID, uuid4
 
-from fastapi import APIRouter, Depends, Header, Query, Request
+from fastapi import APIRouter, Depends, Header, Query, Request, Response
 from fastapi.responses import FileResponse
+from pydantic import ValidationError
 from sqlalchemy import and_, func, or_, select
+from starlette.concurrency import run_in_threadpool
 
+from app.api.assistant import consume_request_budget
 from app.core.exceptions import AppError
 from app.core.policy import UserContext, get_current_user_context, scope_not_found
 from app.core.security import create_token, decode_token, hash_password, verify_password
 from app.models.parcel import Parcel
+from app.models.building import Building
 from app.models.operations import SecurityIncident
 from app.models.platform import Attachment, AuditEvent
 from app.models.service import CaseRecord
 from app.schemas.parcel import (
+    ParcelLabelOptions,
+    ParcelLabelResult,
     ParcelAttachmentListResponse,
     ParcelAttachmentView,
     ParcelCaseCreate,
@@ -64,6 +70,11 @@ from app.services.r2 import (
     validate_image_evidence,
 )
 from app.services.private_storage import verified_private_path, write_private_bytes
+from app.services.local_assistant_client import LocalAssistantError
+from app.services.parcel_label import (
+    MAX_LABEL_IMAGE_BYTES, buildings_for_label, match_label, read_label, require_label_building,
+)
+from app.services.request_triage_vision import IMAGE_FORMATS, prepare_image_for_local_model
 
 
 router = APIRouter(tags=["V1 parcels"])
@@ -127,6 +138,67 @@ def _timeline_condition(parcel_id: UUID):
         and_(AuditEvent.resource_type == "SecurityIncident", AuditEvent.resource_id.in_(incident_ids)),
         and_(AuditEvent.resource_type == "Attachment", AuditEvent.resource_id.in_(attachment_ids)),
     )
+@router.get("/ai/parcels/extract-label", response_model=ParcelLabelOptions)
+def parcel_label_options(request: Request, response: Response,
+                         current_user: UserContext = Depends(get_current_user_context)):
+    statement = buildings_for_label(current_user)
+    response.headers["Cache-Control"] = "private, no-store"
+    if not request.app.state.settings.ai_parcel_ocr_enabled:
+        return ParcelLabelOptions(enabled=False, buildings=[])
+    with request.app.state.database.get_session() as session:
+        buildings = session.scalars(statement.order_by(Building.name, Building.id)).all()
+        return ParcelLabelOptions(enabled=True, buildings=[
+            {"id": building.id, "code": building.code, "name": building.name} for building in buildings
+        ])
+
+
+@router.post("/ai/parcels/extract-label", response_model=ParcelLabelResult)
+async def extract_parcel_label(request: Request, response: Response, building_id: UUID,
+                               current_user: UserContext = Depends(get_current_user_context)):
+    database = request.app.state.database
+    mime_type = (request.headers.get("content-type") or "").split(";", 1)[0].strip().lower()
+
+    def authorize_and_reserve():
+        with database.get_session() as session:
+            require_label_building(session, current_user, building_id)
+            if not request.app.state.settings.ai_parcel_ocr_enabled:
+                raise AppError("ERR-PARCEL-LABEL-DISABLED", "Tính năng đọc tem bưu phẩm chưa được bật.", 503)
+            if mime_type not in IMAGE_FORMATS:
+                raise AppError("ERR-PARCEL-LABEL-FILE", "Chọn ảnh JPEG hoặc PNG của tem bưu phẩm.", 415)
+            consume_request_budget(session, current_user.account_id)
+
+    # Check building access and budget before accepting an image body.
+    await run_in_threadpool(authorize_and_reserve)
+    data = bytearray()
+    async for chunk in request.stream():
+        if len(data) + len(chunk) > MAX_LABEL_IMAGE_BYTES:
+            raise AppError("ERR-PARCEL-LABEL-FILE", "Ảnh tem bưu phẩm tối đa 5 MB.", 413)
+        data.extend(chunk)
+    image = await run_in_threadpool(prepare_image_for_local_model, bytes(data), mime_type, max_edge=1440)
+    if image is None:
+        raise AppError("ERR-PARCEL-LABEL-FILE", "Không đọc được ảnh tem bưu phẩm. Hãy thử ảnh khác.", 422)
+    provider = getattr(request.app.state, "local_assistant_client", None)
+    try:
+        if provider is None:
+            raise LocalAssistantError("Local vision client is unavailable")
+        label = await read_label(provider, image,
+                                 correlation_id=getattr(request.state, "correlation_id", None))
+    except (LocalAssistantError, ValidationError):
+        raise AppError("ERR-PARCEL-LABEL-UNAVAILABLE",
+                       "Tạm thời chưa đọc được tem. Bạn vẫn có thể nhập thông tin bưu phẩm bằng tay.", 503) from None
+
+    def match():
+        scope = get_current_user_context(request, request.headers.get("Authorization"))
+        with database.get_session() as session:
+            if not request.app.state.settings.ai_parcel_ocr_enabled:
+                raise AppError("ERR-PARCEL-LABEL-DISABLED", "Tính năng đọc tem bưu phẩm chưa được bật.", 503)
+            return match_label(session, scope, building_id, label)
+
+    candidates = await run_in_threadpool(match)
+    response.headers["Cache-Control"] = "private, no-store"
+    return ParcelLabelResult(label=label, candidates=candidates)
+
+
 @router.get("/parcels", response_model=ParcelListResponse)
 def list_parcels(
     request: Request,

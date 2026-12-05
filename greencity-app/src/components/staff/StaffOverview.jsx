@@ -5,6 +5,7 @@ import { staffOverviews } from '../../data/staffOverview.js';
 import { WorkOrderDetailDialog } from '../WorkOrderDetailDialog';
 import { OverviewQueue } from './OverviewQueue';
 import { OverviewProductivity } from './OverviewProductivity';
+import { RecommendedWork } from './RecommendedWork';
 import './staff-overview.css';
 
 const formatQueueValue = (key, value) => value == null ? '—'
@@ -23,6 +24,7 @@ const queueTones = {
   team_orders: 'info',
   payment_match: 'waiting',
   request_complaint: 'waiting',
+  request_attention: 'waiting',
   request_followup: 'waiting',
   my_pending_offers: 'waiting',
   active_orders: 'info',
@@ -62,6 +64,12 @@ export function StaffOverview({ account, client, selectedRole, onRoleChange, onN
   const loading = Boolean(account.activeSiteId && (current?.revision !== revision || current.period !== period));
   const queueOptions = (overview?.queues ?? []).filter(([key]) => key !== 'outstanding_debt');
   const activeQueue = openQueue || queueOptions.find(([key]) => data?.queues[key] > 0)?.[0] || queueOptions[0]?.[0];
+  const showTaskQueue = key => {
+    setOpenQueue(key);
+    const heading = document.getElementById('overview-worklist-heading');
+    heading?.focus({ preventScroll: true });
+    heading?.scrollIntoView({ block: 'start' });
+  };
   const openRecord = (item, key) => {
     const [, , , tab, section] = queueOptions.find(([queueKey]) => key === queueKey);
     if (!tab) setActiveOrder({ id: item.target_id, assignmentId: key === 'my_pending_offers' ? item.id : undefined });
@@ -115,7 +123,7 @@ export function StaffOverview({ account, client, selectedRole, onRoleChange, onN
             {(!tab || account.menu.includes(tab)) && <button type="button" className="button-text"
               disabled={(!tab || (tab === 'tasks' && !section)) && !data}
               aria-controls={tab && !(tab === 'tasks' && !section) ? undefined : 'overview-worklist-heading'}
-              onClick={() => tab === 'tasks' && !section ? setOpenQueue(key)
+              onClick={() => tab === 'tasks' && !section ? showTaskQueue(key)
                 : tab === 'tasks' ? onFilterTasks(section)
                 : tab ? onNavigate(tab, section) : setOpenQueue(key)}>
               {copyText(action)}<ArrowRight size={16} aria-hidden="true" />
@@ -125,10 +133,17 @@ export function StaffOverview({ account, client, selectedRole, onRoleChange, onN
       </section>
       <div className="overview-body">
         <div className="overview-main">
-          {data && activeQueue && <OverviewQueue key={role} client={client} role={role} queues={queueOptions}
+          {['technician', 'cleaning', 'security'].includes(role) && <RecommendedWork
+            key={`${account.workspaceKey}:${role}`} client={client} role={role} revision={revision}
+            onOpen={item => {
+              if (item.target_kind === 'service_request') onOpenRequest({ ...item, reference: item.title });
+              else if (role === 'technician') setActiveOrder({ id: item.target_id });
+              else onNavigate(role, role === 'security' ? `${item.target_id}:${item.id}` : item.target_id);
+            }} />}
+          {data && activeQueue && <OverviewQueue key={`queue:${role}`} client={client} role={role} queues={queueOptions}
             counts={data.queues} activeKey={activeQueue} onSelect={setOpenQueue} asOf={data.as_of}
             revision={revision} onOpenRecord={openRecord} />}
-          {data?.productivity.length > 0 && <OverviewProductivity key={role} outcomes={overview.outcomes}
+          {data?.productivity.length > 0 && <OverviewProductivity key={`productivity:${role}`} outcomes={overview.outcomes}
             days={data.productivity} previous={data.previous_productivity} period={period}
             onPeriodChange={setPeriod} loading={loading} />}
           {loading && !data && <p role="status" className="surface overview-status">{copyText('Đang tải số liệu Tổng quan…')}</p>}

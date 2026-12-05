@@ -1,0 +1,10 @@
+<svg fill="#000000" xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 256" width="256" height="256" role="img" aria-labelledby="title"><title>GreenCity</title>
+  <title id="title">GreenCity — Terraced Canopy symbol</title>
+  <g id="symbol">
+    <path fill="#000000" d="M 33 120 A 44 44 0 0 1 77 76 A 6 6 0 0 1 83 82 V 176.43 A 418 418 0 0 0 33 184.94 Z"/>
+    <path fill="#000000" d="M 103 36 A 6 6 0 0 1 109 30 A 44 44 0 0 1 153 74 V 174.75 A 418 418 0 0 0 103 174.75 Z"/>
+    <path fill="#000000" d="M 173 114 A 6 6 0 0 1 179 108 A 44 44 0 0 1 223 152 V 184.94 A 418 418 0 0 0 173 176.43 Z"/>
+    <circle fill="#000000" cx="198" cy="64" r="19"/>
+    <path fill="#000000" d="M 24.47 205.63 A 400 400 0 0 1 231.53 205.63 A 13 13 0 0 1 224.8 230.74 A 374 374 0 0 0 31.2 230.74 A 13 13 0 0 1 24.47 205.63 Z"/>
+  </g>
+</svg>

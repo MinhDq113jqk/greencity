@@ -1,0 +1,22 @@
+.request-attention {
+  display: grid;
+  gap: 6px;
+  margin-block: 6px;
+}
+
+.request-attention-item {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 3px 8px;
+  padding: 6px 8px;
+  border-inline-start: 3px solid var(--badge-rose-line);
+  background: var(--badge-rose-bg);
+  color: var(--badge-rose-ink);
+  font-size: 12px;
+}
+
+.request-attention-reason {
+  flex-basis: 100%;
+  overflow-wrap: anywhere;
+}

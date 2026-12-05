@@ -204,6 +204,7 @@
 }
 :root[data-theme] :focus-visible { outline: 3px solid var(--focus) !important; outline-offset: 2px; }
 :root[data-theme="dark"] :is(.staff-login, .staff-login-form-side, .resident-shell, .resident-main) { color: var(--ink); }
+:root[data-theme="dark"] :is(.desktop-header, .resident-header, .staff-login-card) .gc-logo-accent { color: #38bdf8 !important; }
 :root[data-theme="dark"] :is(.desktop-header, .resident-header, .staff-login-card) :is(.text-slate-900, .text-slate-500, .gc-logo-wordmark, .gc-logo-subtitle),
 :root[data-theme="dark"] .sidebar-brand :is(.text-slate-900, .text-slate-500, .gc-logo-wordmark, .gc-logo-subtitle),
 :root[data-theme="dark"] .staff-login-story :is(.text-slate-900, .text-slate-500, .gc-logo-wordmark, .gc-logo-subtitle) { color: var(--ink); }

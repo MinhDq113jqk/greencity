@@ -2,7 +2,7 @@ import { errorMessage, message as copyText, phrase } from "../../preferences/mes
 import { LanguageSelect } from '../../preferences/Preferences.jsx';
 import React, { useState } from 'react';
 import { AlertCircle, ArrowRight, Info, LockKeyhole, LoaderCircle, Monitor, ShieldCheck } from 'lucide-react';
-import { GreenCityLogo } from '../GreenCityLogo';
+import { GreenCityMark } from '../GreenCityLogo';
 import './staff.css';
 
 export function PasswordChange({ username, onChangePassword, onLogout, error = null, isLoading = false }) {
@@ -28,8 +28,15 @@ export function PasswordChange({ username, onChangePassword, onLogout, error = n
   const visibleError = formError ? { message: formError } : error;
 
   return <main className="staff-login password-change-page">
+    <div className="staff-login-backdrop" aria-hidden="true">
+      <img src="/images/greencity-login-hero.jpg" alt="" width={1024} height={571} loading="eager" decoding="async" />
+    </div>
     <section className="staff-login-story" aria-label={copyText("Bảo vệ tài khoản GreenCity")}>
-      <GreenCityLogo />
+      <div className="staff-login-brand">
+        <span className="staff-login-brand-mark" aria-hidden="true"><GreenCityMark size={22} className="w-[22px] h-[22px]" /></span>
+        <strong>Green<span>City</span></strong>
+        <small>{copyText("Quản trị Vận hành Đô thị ")}</small>
+      </div>
       <div className="staff-story-content">
         <h1>{copyText("Bảo vệ tài khoản")}<br />{copyText("trước khi tiếp tục.")}</h1>
         <p>{copyText("Mật khẩu cấp ban đầu chỉ dùng để mở phiên đầu tiên. Hãy đổi mật khẩu để vào không gian làm việc.")}</p>
