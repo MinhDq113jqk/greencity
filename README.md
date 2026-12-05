@@ -1,207 +1,99 @@
-# GreenCity – Hệ thống quản lý vận hành khu đô thị
-
-## Giới thiệu sản phẩm
-
-GreenCity là ứng dụng web hỗ trợ vận hành khu đô thị, gồm giao diện React/Vite
-và API FastAPI/PostgreSQL. Hệ thống tập trung vào các tác vụ hằng ngày của ban
-quản lý, nhân viên vận hành và cư dân, với quyền truy cập được giới hạn theo
-phiên đăng nhập và phạm vi được máy chủ xác định.
+GreenCity – Hệ thống quản lý vận hành khu đô thị
+Giới thiệu sản phẩm
+GreenCity là ứng dụng web hỗ trợ vận hành khu đô thị, gồm giao diện React/Vite và API FastAPI/PostgreSQL. Hệ thống tập trung vào các tác vụ hằng ngày của ban quản lý, nhân viên vận hành và cư dân, với quyền truy cập được giới hạn theo phiên đăng nhập và phạm vi được máy chủ xác định.
 
 Các phân hệ hiện có trong mã nguồn:
 
-- Đăng nhập, đổi mật khẩu, phân quyền và quản lý phạm vi site/tòa nhà.
-- Yêu cầu dịch vụ, Work Order, bảo trì, vệ sinh và an ninh.
-- Bưu phẩm, cư dân, hóa đơn/công nợ, thanh toán và thông báo.
-- Nhập dữ liệu, dashboard điều hành, nhật ký kiểm toán và inbox/outbox.
-- Kết nối Gemini cho GreenAssistant là tùy chọn, mặc định tắt. Khóa nhà cung
-  cấp chỉ được đặt phía backend.
+Đăng nhập, đổi mật khẩu, phân quyền và quản lý phạm vi site/tòa nhà.
+Yêu cầu dịch vụ, Work Order, bảo trì, vệ sinh và an ninh.
+Bưu phẩm, cư dân, hóa đơn/công nợ, thanh toán và thông báo.
+Nhập dữ liệu, dashboard điều hành, nhật ký kiểm toán và inbox/outbox.
+Kết nối Gemini cho GreenAssistant là tùy chọn, mặc định tắt. Khóa nhà cung cấp chỉ được đặt phía backend.
+Dự án được thiết kế và kiểm chứng cho môi trường local với dữ liệu demo hoặc synthetic. Điều đó không tương đương với xác nhận triển khai production hay pilot chính thức.
 
-Dự án được thiết kế và kiểm chứng cho môi trường local với dữ liệu demo hoặc
-synthetic. Điều đó không tương đương với xác nhận triển khai production hay
-pilot chính thức.
-
-## Hướng dẫn cài đặt
-
-### 1. Lấy mã nguồn
-
+Hướng dẫn cài đặt
+1. Lấy mã nguồn
 Bỏ qua bước này nếu bạn đã có checkout:
 
-~~~powershell
 git clone https://github.com/MinhDq113jqk/greencity.git project
 Set-Location .\project
-~~~
-
-### 2. Yêu cầu
-
-- Windows PowerShell.
-- Python 3.12 (các lệnh dưới đây dùng `py -3.12`).
-- Node.js 22 LTS (Docker build của dự án dùng Node 22.23.3).
-- PostgreSQL 18 local; các runner kiểm chứng dùng `initdb` và `pg_ctl` trực tiếp.
-- OpenSSL; trên Windows có thể dùng bản đi kèm Git for Windows.
-- Một PostgreSQL database development trống, có cấu hình TLS phù hợp nếu chạy
-  ứng dụng bằng database development riêng.
-
-### 3. Tạo cấu hình backend
-
+2. Yêu cầu
+Windows PowerShell.
+Python 3.12 (các lệnh dưới đây dùng py -3.12).
+Node.js 22 LTS (Docker build của dự án dùng Node 22.23.3).
+PostgreSQL 18 local; các runner kiểm chứng dùng initdb và pg_ctl trực tiếp.
+OpenSSL; trên Windows có thể dùng bản đi kèm Git for Windows.
+Một PostgreSQL database development trống, có cấu hình TLS phù hợp nếu chạy ứng dụng bằng database development riêng.
+3. Tạo cấu hình backend
 Từ thư mục gốc repository, tạo file cấu hình local nếu chưa có:
 
-~~~powershell
 if (-not (Test-Path .\backend\.env)) {
   Copy-Item .\backend\.env.example .\backend\.env
 }
-~~~
+Trước khi tiếp tục, tạo một database development và user riêng bằng công cụ PostgreSQL của bạn. Mở backend\.env và thay các giá trị mẫu tối thiểu. DATABASE_URL phải là URI PostgreSQL hợp lệ với sslmode=require, verify-ca hoặc verify-full; SECRET_KEY phải là giá trị riêng có ít nhất 32 byte. Nếu tên đăng nhập hoặc mật khẩu có ký tự đặc biệt, mã hóa chúng theo URL trước khi đặt vào URI. Không commit file này.
 
-Trước khi tiếp tục, tạo một database development và user riêng bằng công cụ
-PostgreSQL của bạn. Mở `backend\.env` và thay các giá trị mẫu tối thiểu.
-`DATABASE_URL` phải là URI PostgreSQL hợp lệ với `sslmode=require`,
-`verify-ca` hoặc `verify-full`; `SECRET_KEY` phải là giá trị riêng có ít nhất
-32 byte. Nếu tên đăng nhập hoặc mật khẩu có ký tự đặc biệt, mã hóa chúng theo
-URL trước khi đặt vào URI. Không commit file này.
-
-~~~text
 DATABASE_URL=postgresql+psycopg://<user>:<password>@<host>:5432/<database>?sslmode=require
 SECRET_KEY=<mot-gia-tri-ngau-nhien-rieng-tu-32-byte-tro-len>
 APP_ENV=development
 CORS_ORIGINS=["http://localhost:3000"]
 ASSISTANT_ENABLED=false
 ASSISTANT_TRIAGE_ENABLED=false
-~~~
+Giữ kết nối Gemini của GreenAssistant ở trạng thái tắt nếu chưa có phê duyệt quota, ngân sách và retention. Khi bật, chỉ đặt GEMINI_API_KEY trong backend\.env; không đặt khóa hoặc biến VITE_* ở frontend.
 
-Giữ kết nối Gemini của GreenAssistant ở trạng thái tắt nếu chưa có phê duyệt quota, ngân sách và
-retention. Khi bật, chỉ đặt `GEMINI_API_KEY` trong `backend\.env`; không đặt
-khóa hoặc biến `VITE_*` ở frontend.
+Để thử Gợi ý xử lý với hồ sơ giả lập, chạy máy chủ llama.cpp trên cùng máy với backend, lắng nghe tại 127.0.0.1:9931 với tên mô hình qwen3-4b. Đặt ASSISTANT_TRIAGE_ENABLED=true trong backend\.env rồi khởi động lại backend. Đăng nhập bằng tài khoản chăm sóc khách hàng, mở yêu cầu Mới hoặc Đã phân loại và bấm Gợi ý xử lý trong mục Tiếp nhận và phân loại. Backend che số điện thoại và địa chỉ thư điện tử nhận diện được trước khi gửi tiêu đề và mô tả đến mô hình nội bộ. Khi mô hình không phản hồi, nhân viên vẫn có thể phân loại và lưu yêu cầu thủ công.
 
-Để thử **Gợi ý xử lý** với hồ sơ giả lập, chạy máy chủ llama.cpp trên cùng máy
-với backend, lắng nghe tại `127.0.0.1:9931` với tên mô hình `qwen3-4b`.
-Đặt `ASSISTANT_TRIAGE_ENABLED=true` trong `backend\.env` rồi khởi động lại
-backend. Đăng nhập bằng tài khoản chăm sóc
-khách hàng, mở yêu cầu **Mới** hoặc **Đã phân loại** và bấm **Gợi ý xử lý** trong
-mục **Tiếp nhận và phân loại**. Backend che số điện thoại và địa chỉ thư điện tử
-nhận diện được trước khi gửi tiêu đề và mô tả đến mô hình nội bộ. Khi mô hình
-không phản hồi, nhân viên vẫn có thể phân loại và lưu yêu cầu thủ công.
+Để thử Gợi ý tài khoản phí, đặt AI_PAYMENT_MATCH_ENABLED=true trong backend\.env, rồi khởi động lại máy chủ ứng dụng. Mở Khoản thu chờ xác định tài khoản phí trong phân hệ tài chính. Với khoản thu giả lập, đưa mã tài khoản phí, mã căn hộ hoặc mã hóa đơn vào mã tham chiếu và bấm Gợi ý tài khoản phí. Chọn gợi ý để điền ô chọn, sau đó xác nhận bằng nút Gắn tài khoản phí. Chức năng gợi ý đối chiếu bằng quy tắc trên máy chủ và dùng cùng quy trình phân bổ hiện có sau khi nhân viên gắn khoản thu.
 
-Để thử **Gợi ý tài khoản phí**, đặt `AI_PAYMENT_MATCH_ENABLED=true` trong
-`backend\.env`, rồi khởi động lại máy chủ ứng dụng. Mở **Khoản thu chờ xác định
-tài khoản phí** trong phân hệ tài chính. Với khoản thu giả lập, đưa mã tài khoản
-phí, mã căn hộ hoặc mã hóa đơn vào mã tham chiếu và bấm **Gợi ý tài khoản phí**.
-Chọn gợi ý để điền ô chọn, sau đó xác nhận bằng nút **Gắn tài khoản phí**. Chức
-năng gợi ý đối chiếu bằng quy tắc trên máy chủ và dùng cùng quy trình phân bổ
-hiện có sau khi nhân viên gắn khoản thu.
+Đọc chỉ số công tơ từ ảnh và kiểm tra ảnh nghiệm thu (AI-09)
 
-**Đọc chỉ số công tơ từ ảnh và kiểm tra ảnh nghiệm thu (AI-09)**
+Để đọc chỉ số từ ảnh, đặt AI_METER_OCR_ENABLED=true trong backend/.env và chạy máy chủ mô hình nhận ảnh có điểm cuối tương thích OpenAI trên 127.0.0.1. Cổng, tên mô hình và thời gian chờ dùng các biến ASSISTANT_VISION_PORT, ASSISTANT_VISION_MODEL và ASSISTANT_VISION_TIMEOUT_SECONDS. Khởi động lại backend sau khi cấu hình. Trong Vận hành và nguồn lực → Chỉ số, chọn công tơ và ngày ghi, tải ảnh JPEG hoặc PNG tối đa 5 MB, rồi chọn Đọc ảnh công tơ. Đối chiếu gợi ý trước khi điền. Lưu hồ sơ và xác minh chỉ số theo nghiệp vụ hiện hành.
 
-Để đọc chỉ số từ ảnh, đặt `AI_METER_OCR_ENABLED=true` trong `backend/.env`
-và chạy máy chủ mô hình nhận ảnh có điểm cuối tương thích OpenAI trên
-`127.0.0.1`. Cổng, tên mô hình và thời gian chờ dùng các biến
-`ASSISTANT_VISION_PORT`, `ASSISTANT_VISION_MODEL` và
-`ASSISTANT_VISION_TIMEOUT_SECONDS`. Khởi động lại backend sau khi cấu hình.
-Trong **Vận hành và nguồn lực → Chỉ số**, chọn công tơ và ngày ghi, tải ảnh
-JPEG hoặc PNG tối đa 5 MB, rồi chọn **Đọc ảnh công tơ**. Đối chiếu gợi ý
-trước khi điền. Lưu hồ sơ và xác minh chỉ số theo nghiệp vụ hiện hành.
+Để kiểm tra ảnh trên phiếu kỹ thuật, đặt AI_EVIDENCE_PHOTO_CHECK_ENABLED=true và khởi động lại backend. Mở Bằng chứng ảnh → Xem ảnh → Kiểm tra chất lượng ảnh. Cảnh báo ảnh tối, thiếu chi tiết hoặc lặp hỗ trợ người thực hiện và người nghiệm thu. Bước này xử lý ảnh cục bộ trên bộ xử lý trung tâm.
 
-Để kiểm tra ảnh trên phiếu kỹ thuật, đặt `AI_EVIDENCE_PHOTO_CHECK_ENABLED=true`
-và khởi động lại backend. Mở **Bằng chứng ảnh → Xem ảnh → Kiểm tra chất
-lượng ảnh**. Cảnh báo ảnh tối, thiếu chi tiết hoặc lặp hỗ trợ người thực
-hiện và người nghiệm thu. Bước này xử lý ảnh cục bộ trên bộ xử lý trung tâm.
+Để thử Đánh giá mức tiêu thụ, đặt AI_ANOMALY_ENABLED=true trong backend\.env và khởi động lại máy chủ ứng dụng. Vào Dịch vụ cư dân → Vận hành và nguồn lực → Chỉ số rồi lọc theo tòa nhà hoặc căn hộ. Dùng mã công tơ và vị trí lắp trên thẻ chỉ số để chọn đúng bản ghi, sau đó mở Đánh giá mức tiêu thụ. Danh sách có 25 chỉ số mỗi trang. Để thử cảnh báo bằng dữ liệu giả lập, chuẩn bị bảy chỉ số trước đó đã xác minh với sáu khoảng đo tương đương của cùng công tơ, sau đó nhập chỉ số của kỳ mới. Phép tính thống kê chạy trực tiếp trên máy chủ ứng dụng và chỉ đọc dữ liệu. Nhân viên kiểm tra chỉ số và chứng từ qua thao tác xác minh hiện có.
 
-Để thử **Đánh giá mức tiêu thụ**, đặt `AI_ANOMALY_ENABLED=true` trong
-`backend\.env` và khởi động lại máy chủ ứng dụng. Vào **Dịch vụ cư dân →
-Vận hành và nguồn lực → Chỉ số** rồi lọc theo tòa nhà hoặc căn hộ. Dùng mã công
-tơ và vị trí lắp trên thẻ chỉ số để chọn đúng bản ghi, sau đó mở **Đánh giá mức
-tiêu thụ**. Danh sách có 25 chỉ số mỗi trang. Để thử cảnh báo bằng dữ liệu giả
-lập, chuẩn bị bảy chỉ số trước đó đã xác minh với sáu khoảng đo tương đương
-của cùng công tơ, sau đó nhập chỉ số của kỳ mới. Phép tính thống kê chạy trực
-tiếp trên máy chủ ứng dụng và chỉ đọc dữ liệu. Nhân viên kiểm tra chỉ số và
-chứng từ qua thao tác xác minh hiện có.
+Ngưỡng tăng tuyệt đối mặc định để thử nghiệm là 1 mét khối nước hoặc 10 kilôoát giờ điện cho kỳ 30 ngày. Hệ thống điều chỉnh ngưỡng theo số ngày của kỳ đang xét. Có thể thay đổi bằng AI_ANOMALY_MIN_WATER_M3_PER_30_DAYS và AI_ANOMALY_MIN_ELECTRICITY_KWH_PER_30_DAYS trong cấu hình máy chủ ứng dụng. Với mức tiêu thụ điển hình bằng không, hệ thống xét ngưỡng tuyệt đối và hiển thị lý do cảnh báo. Khi mức điển hình lớn hơn không, mức tăng còn phải đạt ít nhất 25 phần trăm và vượt ngưỡng biến động của các kỳ trước.
 
-Ngưỡng tăng tuyệt đối mặc định để thử nghiệm là 1 mét khối nước hoặc 10
-kilôoát giờ điện cho kỳ 30 ngày. Hệ thống điều chỉnh ngưỡng theo số ngày của
-kỳ đang xét. Có thể thay đổi bằng `AI_ANOMALY_MIN_WATER_M3_PER_30_DAYS` và
-`AI_ANOMALY_MIN_ELECTRICITY_KWH_PER_30_DAYS` trong cấu hình máy chủ ứng dụng.
-Với mức tiêu thụ điển hình bằng không, hệ thống xét ngưỡng tuyệt đối và hiển
-thị lý do cảnh báo. Khi mức điển hình lớn hơn không, mức tăng còn phải đạt ít
-nhất 25 phần trăm và vượt ngưỡng biến động của các kỳ trước.
+Để dùng Cảnh báo tiền điện, nước, áp dụng bản nâng cấp cơ sở dữ liệu 0034_utility_alerts bằng lệnh .\.venv\Scripts\python.exe -m scripts.migrate upgrade head trong thư mục máy chủ ứng dụng. Vào Tài chính và công nợ → Cảnh báo tiền điện, nước, chọn tòa nhà rồi bật cảnh báo, đặt hai ngưỡng cho từng khoản và chọn vai trò nhận thông báo. Giám đốc và quản trị viên có quyền tại tòa có thể lưu thiết lập. Kế toán có quyền tại tòa có thể xem thiết lập và đối chiếu hóa đơn.
 
-Để dùng **Cảnh báo tiền điện, nước**, áp dụng bản nâng cấp cơ sở dữ liệu
-`0034_utility_alerts` bằng lệnh `.\.venv\Scripts\python.exe -m scripts.migrate upgrade head`
-trong thư mục máy chủ ứng dụng. Vào **Tài chính và công nợ → Cảnh báo tiền điện,
-nước**, chọn tòa nhà rồi bật cảnh báo, đặt hai ngưỡng cho từng khoản và chọn
-vai trò nhận thông báo. Giám đốc và quản trị viên có quyền tại tòa có thể lưu
-thiết lập. Kế toán có quyền tại tòa có thể xem thiết lập và đối chiếu hóa đơn.
+Khi chốt kỳ, hệ thống so sánh riêng tiền điện và tiền nước đã phát hành của từng căn hộ với trung vị của ít nhất ba kỳ tương đương đã chốt hoặc đã khóa. Phép so sánh dùng số ngày đo thực tế trên hóa đơn. Khi chốt lại kỳ hoặc hủy hóa đơn qua quy trình tài chính, hệ thống cập nhật cảnh báo hiện có và ẩn cảnh báo hết căn cứ. Người nhận có thể mở thông báo trong ứng dụng rồi đi đến các hóa đơn làm căn cứ. Thiết lập khởi đầu tắt. Ngưỡng thử nghiệm mặc định là tăng ít nhất 25 phần trăm và 100.000 đồng cho điện, hoặc 25 phần trăm và 50.000 đồng cho nước.
 
-Khi chốt kỳ, hệ thống so sánh riêng tiền điện và tiền nước đã phát hành của
-từng căn hộ với trung vị của ít nhất ba kỳ tương đương đã chốt hoặc đã khóa.
-Phép so sánh dùng số ngày đo thực tế trên hóa đơn. Khi chốt lại kỳ hoặc hủy
-hóa đơn qua quy trình tài chính, hệ thống cập nhật cảnh báo hiện có và ẩn
-cảnh báo hết căn cứ. Người nhận có thể mở thông báo trong ứng dụng rồi đi
-đến các hóa đơn làm căn cứ. Thiết
-lập khởi đầu tắt. Ngưỡng thử nghiệm mặc định là tăng ít nhất 25 phần trăm và
-100.000 đồng cho điện, hoặc 25 phần trăm và 50.000 đồng cho nước.
+Để bật Hỏi nội quy, đặt ASSISTANT_KNOWLEDGE_ENABLED=true trong backend\.env và khởi động lại backend. Trong Cẩm nang & lịch, tạo nội dung loại Cẩm nang và chọn Dùng làm nguồn cho GreenAssistant. Giữ nguyên tiêu đề và nội dung từng điều của tài liệu nội quy đã được phê duyệt, mỗi đoạn trên một dòng riêng, với tiêu đề dạng Điều 5. …, Mục 2. … hoặc tiêu đề Markdown. Dùng đoạn tối đa 750 ký tự để trợ lý có thể trích nguyên văn. Đặt ngày hiệu lực, trình duyệt độc lập và công bố. Dùng Phiên bản & quyết định để tạo bản thay thế và cho bản sửa đi qua cùng quy trình. Quy định bổ sung có thể được công bố dưới dạng cẩm nang riêng. GreenAssistant tự cập nhật theo các cẩm nang có hiệu lực trong phạm vi người hỏi ở mỗi lần hỏi. Câu trả lời hiển thị trong phiên hiện tại và không được lưu vào lịch sử trao đổi. Chế độ này dùng máy chủ llama.cpp nội bộ như Gợi ý xử lý.
 
-Để bật **Hỏi nội quy**, đặt `ASSISTANT_KNOWLEDGE_ENABLED=true` trong
-`backend\.env` và khởi động lại backend. Trong **Cẩm nang & lịch**, tạo
-nội dung loại **Cẩm nang** và chọn **Dùng làm nguồn cho GreenAssistant**.
-Giữ nguyên tiêu đề và nội dung từng điều của tài liệu nội quy đã được phê duyệt,
-mỗi đoạn trên một dòng riêng, với tiêu đề dạng `Điều 5. …`, `Mục 2. …` hoặc
-tiêu đề Markdown. Dùng đoạn tối đa 750 ký tự để trợ lý có thể trích nguyên văn.
-Đặt ngày hiệu lực, trình duyệt độc lập và công bố. Dùng **Phiên bản & quyết định**
-để tạo bản thay thế và cho bản sửa đi qua cùng quy trình. Quy định bổ sung có
-thể được công bố dưới dạng cẩm nang riêng. GreenAssistant tự cập nhật theo các
-cẩm nang có hiệu lực trong phạm vi người hỏi ở mỗi lần hỏi. Câu trả lời hiển thị
-trong phiên hiện tại và không được lưu vào lịch sử trao đổi. Chế độ này dùng
-máy chủ llama.cpp nội bộ như **Gợi ý xử lý**.
-
-### 4. Cài và chạy backend
-
-~~~powershell
+4. Cài và chạy backend
 Set-Location .\backend
 py -3.12 -m venv .venv
 .\.venv\Scripts\python.exe -m pip install -r requirements.lock.txt
 .\.venv\Scripts\python.exe -m scripts.migrate upgrade head
 .\.venv\Scripts\python.exe -m uvicorn app.main:create_app --factory --reload --host 127.0.0.1 --port 8000
-~~~
+Kiểm tra API tại http://127.0.0.1:8000/api/v1/health và Swagger tại http://127.0.0.1:8000/docs.
 
-Kiểm tra API tại `http://127.0.0.1:8000/api/v1/health` và Swagger tại
-`http://127.0.0.1:8000/docs`.
-
-### 5. Cài và chạy frontend
-
+5. Cài và chạy frontend
 Mở PowerShell thứ hai từ thư mục gốc repository:
 
-~~~powershell
 Set-Location .\greencity-app
 npm ci
 npm run dev
-~~~
+Mở http://localhost:3000. Khi backend chạy cùng máy, frontend mặc định proxy /api/v1 tới http://127.0.0.1:8000, nên không cần file frontend .env. Chỉ tạo greencity-app\.env từ .env.pilot.example khi cần đổi địa chỉ API.
 
-Mở `http://localhost:3000`. Khi backend chạy cùng máy, frontend mặc định proxy
-`/api/v1` tới `http://127.0.0.1:8000`, nên không cần file frontend `.env`.
-Chỉ tạo `greencity-app\.env` từ `.env.pilot.example` khi cần đổi địa chỉ API.
+Thanh toán qua VietQR.vn
+Để hiển thị thông tin Timo by BVBank trên máy phát triển khi chưa có kênh trực tuyến, đặt TIMO_PAYMENT_DEMO_ENABLED=true trong cấu hình máy chủ phát triển. Cư dân mở Thanh toán và chọn Thanh toán qua Timo trên khoản còn phải trả. Mã QR chứa số tiền và mã tham chiếu. Bấm Đã xem thông tin để kết thúc. Công nợ giữ nguyên.
 
-### Thanh toán qua VietQR.vn
+Cư dân mở Thanh toán, chọn Quét mã VietQR trên hóa đơn và quét bằng ứng dụng ngân hàng. Mã điền số tiền còn phải trả và nội dung chuyển tiền. Sau khi ngân hàng báo có qua VietQR, GreenCity đối chiếu giao dịch, ghi nhận khoản thu và cập nhật hóa đơn. Cư dân có quyền xem hóa đơn có thể tải chứng từ khi khoản thu đã được đối soát và hóa đơn đã tất toán. Cư dân cũng có thể cung cấp mã hóa đơn cho kế toán để thanh toán tại quầy.
 
-Để hiển thị thông tin **Timo by BVBank** trên máy phát triển khi chưa có kênh trực tuyến, đặt `TIMO_PAYMENT_DEMO_ENABLED=true` trong cấu hình máy chủ phát triển. Cư dân mở **Thanh toán** và chọn **Thanh toán qua Timo** trên khoản còn phải trả. Mã QR chứa số tiền và mã tham chiếu. Bấm **Đã xem thông tin** để kết thúc. Công nợ giữ nguyên.
+Đăng ký dịch vụ thông báo giao dịch VietQR.vn và liên kết tài khoản ngân hàng nhận tiền của đơn vị quản lý. Cấu hình các biến VIETQR_* theo backend/.env.example trong kho lưu trữ bí mật của máy chủ. Tên chủ tài khoản nhập không dấu theo yêu cầu của VietQR. VIETQR_API_USERNAME và VIETQR_API_PASSWORD do VietQR cấp. GreenCity tạo riêng thông tin đăng nhập cho hai địa chỉ nhận thông báo, còn VIETQR_CALLBACK_SIGNING_KEY chỉ lưu tại GreenCity. VIETQR_SERVICE_ACCOUNT_ID cần trỏ đến một tài khoản có quyền kế toán tại các tòa nhà được phục vụ.
 
-Cư dân mở **Thanh toán**, chọn **Quét mã VietQR** trên hóa đơn và quét bằng ứng dụng ngân hàng. Mã điền số tiền còn phải trả và nội dung chuyển tiền. Sau khi ngân hàng báo có qua VietQR, GreenCity đối chiếu giao dịch, ghi nhận khoản thu và cập nhật hóa đơn. Cư dân có quyền xem hóa đơn có thể tải chứng từ khi khoản thu đã được đối soát và hóa đơn đã tất toán. Cư dân cũng có thể cung cấp mã hóa đơn cho kế toán để thanh toán tại quầy.
+Đăng ký địa chỉ HTTPS của máy chủ GreenCity với VietQR, dùng đường dẫn /api/v1/portal/payments/vietqr làm đường dẫn gốc. Hai địa chỉ đầy đủ kết thúc bằng:
 
-Đăng ký [dịch vụ thông báo giao dịch VietQR.vn](https://api-v2.vietqr.vn/api-vietqr-callback) và liên kết tài khoản ngân hàng nhận tiền của đơn vị quản lý. Cấu hình các biến `VIETQR_*` theo `backend/.env.example` trong kho lưu trữ bí mật của máy chủ. Tên chủ tài khoản nhập không dấu theo yêu cầu của VietQR. `VIETQR_API_USERNAME` và `VIETQR_API_PASSWORD` do VietQR cấp. GreenCity tạo riêng thông tin đăng nhập cho hai địa chỉ nhận thông báo, còn `VIETQR_CALLBACK_SIGNING_KEY` chỉ lưu tại GreenCity. `VIETQR_SERVICE_ACCOUNT_ID` cần trỏ đến một tài khoản có quyền kế toán tại các tòa nhà được phục vụ.
+/api/v1/portal/payments/vietqr/api/token_generate
+/api/v1/portal/payments/vietqr/bank/api/transaction-sync
+Dùng VIETQR_ENVIRONMENT=sandbox với cơ sở dữ liệu kiểm thử. Sau khi xác nhận luồng trên môi trường kiểm thử, hệ thống vận hành dùng APP_ENV=production và VIETQR_ENVIRONMENT=production. Cài thư viện theo backend/requirements.lock.txt, áp dụng bản nâng cấp cơ sở dữ liệu rồi bật VIETQR_ENABLED=true.
 
-Đăng ký địa chỉ HTTPS của máy chủ GreenCity với VietQR, dùng đường dẫn `/api/v1/portal/payments/vietqr` làm đường dẫn gốc. Hai địa chỉ đầy đủ kết thúc bằng:
+Kế toán theo dõi giao dịch lệch số tiền hoặc kỳ kế toán ở mục Phí và đối soát thanh toán. Với các khoản VietQR báo có nhưng thiếu mã lệnh, sai tài khoản hoặc có thêm giao dịch khác vào cùng một mã đã được ghi nhận, kế toán đối chiếu trên cổng VietQR hoặc sao kê trước khi ghi nhận khoản thu. Khoản đến sau khi hóa đơn đã tất toán được ghi nhận vào số dư có của căn hộ.
 
-- `/api/v1/portal/payments/vietqr/api/token_generate`
-- `/api/v1/portal/payments/vietqr/bank/api/transaction-sync`
+6. Tạo dữ liệu demo (tùy chọn)
+Chỉ chạy bước này trên database development/test tách biệt. Script tạo mười credential ngẫu nhiên ở file riêng ngoài repository và không in mật khẩu ra terminal:
 
-Dùng `VIETQR_ENVIRONMENT=sandbox` với cơ sở dữ liệu kiểm thử. Sau khi xác nhận luồng trên môi trường kiểm thử, hệ thống vận hành dùng `APP_ENV=production` và `VIETQR_ENVIRONMENT=production`. Cài thư viện theo `backend/requirements.lock.txt`, áp dụng bản nâng cấp cơ sở dữ liệu rồi bật `VIETQR_ENABLED=true`.
-
-Kế toán theo dõi giao dịch lệch số tiền hoặc kỳ kế toán ở mục **Phí và đối soát thanh toán**. Với các khoản VietQR báo có nhưng thiếu mã lệnh, sai tài khoản hoặc có thêm giao dịch khác vào cùng một mã đã được ghi nhận, kế toán đối chiếu trên cổng VietQR hoặc sao kê trước khi ghi nhận khoản thu. Khoản đến sau khi hóa đơn đã tất toán được ghi nhận vào số dư có của căn hộ.
-
-### 6. Tạo dữ liệu demo (tùy chọn)
-
-Chỉ chạy bước này trên database development/test tách biệt. Script tạo mười
-credential ngẫu nhiên ở file riêng ngoài repository và không in mật khẩu ra
-terminal:
-
-~~~powershell
 Set-Location .\backend
 .\scripts\new_demo_credentials.ps1
 $credentialFile = Join-Path $env:LOCALAPPDATA 'GreenCity\demo-credentials.json'
@@ -213,81 +105,45 @@ try {
 } finally {
   Remove-Item Env:DEMO_SEED_ENABLED, Env:DEMO_SEED_CREDENTIALS_JSON -ErrorAction SilentlyContinue
 }
-~~~
+Dữ liệu demo bị tắt mặc định; chỉ seed vào database development/test tách biệt, không dùng database chung hoặc dữ liệu vận hành thật.
 
-Dữ liệu demo bị tắt mặc định; chỉ seed vào database development/test tách biệt,
-không dùng database chung hoặc dữ liệu vận hành thật.
+Luồng khôi phục mật khẩu cần máy chủ thư hoạt động và địa chỉ thư điện tử đã được xác minh trên tài khoản. Hệ thống gửi mã dùng một lần đến địa chỉ đó.
 
-Luồng khôi phục mật khẩu cần máy chủ thư hoạt động và địa chỉ thư điện tử đã
-được xác minh trên tài khoản. Hệ thống gửi mã dùng một lần đến địa chỉ đó.
+Giới hạn GreenAssistant áp dụng tối đa 10 yêu cầu trong 60 giây trên mỗi tài khoản và dùng chung bộ đếm PostgreSQL giữa các tiến trình. Khi triển khai bằng Docker Compose, Caddy chuyển địa chỉ máy khách qua mạng nội bộ dành cho máy chủ ứng dụng. Nếu dải mạng mặc định bị trùng, đặt GREENCITY_PROXY_SUBNET và GREENCITY_PROXY_IP sao cho địa chỉ của Caddy nằm trong dải đã chọn.
 
-Giới hạn GreenAssistant áp dụng tối đa 10 yêu cầu trong 60 giây trên mỗi tài khoản
-và dùng chung bộ đếm PostgreSQL giữa các tiến trình. Khi triển khai bằng Docker
-Compose, Caddy chuyển địa chỉ máy khách qua mạng nội bộ dành cho máy chủ ứng dụng.
-Nếu dải mạng mặc định bị trùng, đặt `GREENCITY_PROXY_SUBNET` và `GREENCITY_PROXY_IP`
-sao cho địa chỉ của Caddy nằm trong dải đã chọn.
+Kiểm thử từ môi trường sạch
+Các lệnh dưới đây dùng bộ dữ liệu nhập tổng hợp được lưu tại backend/tests/fixtures/submission_data/synthetic/.
 
-## Kiểm thử từ môi trường sạch
+7. Backend/PostgreSQL regression trên database disposable
+Từ backend/:
 
-Các lệnh dưới đây dùng bộ dữ liệu nhập tổng hợp được lưu tại
-`backend/tests/fixtures/submission_data/synthetic/`.
-
-### 7. Backend/PostgreSQL regression trên database disposable
-
-Từ `backend/`:
-
-~~~powershell
 .\.venv\Scripts\python.exe .\scripts\test_isolated.py `
   --pg-bin "C:\Program Files\PostgreSQL\18\bin" `
   --openssl "C:\Program Files\Git\usr\bin\openssl.exe"
-~~~
+Runner tự tạo PostgreSQL cluster riêng, bật TLS, migrate database trắng đến Alembic head, chạy migration lần hai, synthetic submission rehearsal, seed lần hai, schema-drift check và toàn bộ PostgreSQL regression. Cluster do runner tạo được shutdown sau khi hoàn tất; không trỏ lệnh này vào database cần giữ dữ liệu.
 
-Runner tự tạo PostgreSQL cluster riêng, bật TLS, migrate database trắng đến
-Alembic head, chạy migration lần hai, synthetic submission rehearsal,
-seed lần hai, schema-drift check và toàn bộ PostgreSQL regression. Cluster do
-runner tạo được shutdown sau khi hoàn tất; không trỏ lệnh này vào database cần
-giữ dữ liệu.
+8. Kiểm source, link, frontend regression, build và UX
+Từ greencity-app/ sau npm ci:
 
-### 8. Kiểm source, link, frontend regression, build và UX
-
-Từ `greencity-app/` sau `npm ci`:
-
-~~~powershell
 npm run check:links
 npm run check:source
 npm test
 npm run build
-~~~
+check:source chặn việc đưa lại prototype cũ, debug call, secret literal hoặc URL tuyệt đối hard-code vào source runtime. Đây là source hygiene gate; nó không thay thế secret scan toàn repository trong CI.
 
-`check:source` chặn việc đưa lại prototype cũ, debug call, secret literal hoặc
-URL tuyệt đối hard-code vào source runtime. Đây là source hygiene gate; nó không
-thay thế secret scan toàn repository trong CI.
+Các UX suite cần frontend đang chạy ở http://127.0.0.1:3000/ hoặc URL đặt trong UX_BASE_URL:
 
-Các UX suite cần frontend đang chạy ở `http://127.0.0.1:3000/` hoặc URL đặt
-trong `UX_BASE_URL`:
-
-~~~powershell
 npm run test:ux
 npm run test:assistant
 npm run test:imports
 npm run test:golden-flows
-~~~
+test:golden-flows gom các browser suite GF-01..08 cho staff, resident, Work Order, maintenance, cleaning, security, parcel, billing/payment, dashboard/audit và notification. Các suite dùng API fixture ở browser để kiểm UX, error/retry và contract; chúng không thay thế real-backend rehearsal bên dưới.
 
-`test:golden-flows` gom các browser suite GF-01..08 cho staff, resident,
-Work Order, maintenance, cleaning, security, parcel, billing/payment,
-dashboard/audit và notification. Các suite dùng API fixture ở browser để kiểm
-UX, error/retry và contract; chúng không thay thế real-backend rehearsal bên
-dưới.
+9. Import synthetic pack + browser Golden Flow trên backend thật
+Đây là đường walkthrough đầy đủ để reset → migrate → seed/import → chạy backend/frontend → browser verify → restart → verify lại mà không cần chuẩn bị DB thủ công. Runner chỉ dùng PostgreSQL disposable do chính nó tạo.
 
-### 9. Import synthetic pack + browser Golden Flow trên backend thật
+Từ repository root, sau khi backend đã có .venv và frontend đã npm ci:
 
-Đây là đường walkthrough đầy đủ để **reset → migrate → seed/import → chạy
-backend/frontend → browser verify → restart → verify lại** mà không cần chuẩn bị
-DB thủ công. Runner chỉ dùng PostgreSQL disposable do chính nó tạo.
-
-Từ repository root, sau khi backend đã có `.venv` và frontend đã `npm ci`:
-
-~~~powershell
 $env:PHASE3_REAL_BROWSER = '1'
 try {
   & .\backend\.venv\Scripts\python.exe `
@@ -300,34 +156,19 @@ try {
 } finally {
   Remove-Item Env:PHASE3_REAL_BROWSER -ErrorAction SilentlyContinue
 }
-~~~
+PASS cuối phải có REAL_BACKEND_BROWSER_REHEARSAL: PASS. Runner preflight và import synthetic pack, thực hiện GF-01/GF-02 trên browser/backend thật, restart backend rồi verify dữ liệu import/readback GF-03..08. Kết quả kiểm thử được lưu cục bộ trong .local/.
 
-PASS cuối phải có `REAL_BACKEND_BROWSER_REHEARSAL: PASS`. Runner preflight và
-import synthetic pack, thực hiện GF-01/GF-02 trên browser/backend thật, restart
-backend rồi verify dữ liệu import/readback GF-03..08. Kết quả kiểm thử được lưu
-cục bộ trong `.local/`.
+10. Cách reset an toàn
+Không có lệnh truncate/reset database dùng chung. Để chạy lại từ trạng thái sạch, hãy bỏ cluster/database disposable của lần trước và chạy lại runner ở mục 7 hoặc 9; mỗi lần runner tạo một cluster mới. Với database development tự quản lý, tạo database trống mới rồi chạy scripts.migrate upgrade head thay vì xóa bảng bằng SQL tay.
 
-### 10. Cách reset an toàn
-
-Không có lệnh truncate/reset database dùng chung. Để chạy lại từ trạng thái
-sạch, hãy bỏ cluster/database disposable của lần trước và chạy lại runner ở mục
-7 hoặc 9; mỗi lần runner tạo một cluster mới. Với database development tự quản
-lý, tạo database trống mới rồi chạy `scripts.migrate upgrade head` thay vì xóa
-bảng bằng SQL tay.
-
-### 11. Cung cấp hóa đơn điện tử cho cư dân
-
-1. Áp dụng bản nâng cấp cơ sở dữ liệu bằng `python -m scripts.migrate upgrade head` trong thư mục `backend`.
-2. Bộ phận kế toán chọn loại hóa đơn và thiết lập mẫu trong hệ thống phát hành. Đối chiếu bố cục với mẫu hóa đơn do đơn vị phát hành cung cấp. Sau khi phát hành, lấy tệp XML gốc và tệp PDF bản thể hiện của cùng một hóa đơn từ hệ thống đó.
-3. Người vận hành kiểm tra trạng thái phát hành, người mua, căn hộ, nội dung hai tệp và mã số thuế người bán. Sau đó chạy lệnh sau tại thư mục `backend`, với môi trường đã cấu hình cho cơ sở dữ liệu đích.
-
-~~~powershell
+11. Cung cấp hóa đơn điện tử cho cư dân
+Áp dụng bản nâng cấp cơ sở dữ liệu bằng python -m scripts.migrate upgrade head trong thư mục backend.
+Bộ phận kế toán chọn loại hóa đơn và thiết lập mẫu trong hệ thống phát hành. Đối chiếu bố cục với mẫu hóa đơn do đơn vị phát hành cung cấp. Sau khi phát hành, lấy tệp XML gốc và tệp PDF bản thể hiện của cùng một hóa đơn từ hệ thống đó.
+Người vận hành kiểm tra trạng thái phát hành, người mua, căn hộ, nội dung hai tệp và mã số thuế người bán. Sau đó chạy lệnh sau tại thư mục backend, với môi trường đã cấu hình cho cơ sở dữ liệu đích.
 python -m scripts.issued_invoice ID_KHOAN_PHI MA_KHOAN_PHI register `
   --recipient-person-id ID_NGUOI_NHAN --source TEN_HE_THONG_PHAT_HANH `
   --seller-tax-id MA_SO_THUE_NGUOI_BAN --xml DUONG_DAN_XML --pdf DUONG_DAN_PDF `
   --confirmed-issued-pair
-~~~
+GreenCity đối chiếu mã số thuế và tổng tiền bằng đồng Việt Nam trong XML, lưu nguyên hai tệp và cấp quyền tải cho người nhận đã gắn với khoản phí, cùng nhân viên tài chính có thẩm quyền. Định dạng XML được hỗ trợ có phần tử gốc HDon và dữ liệu hóa đơn trong DLHDon. Người vận hành xác minh chữ ký, điều kiện phát hành và sự tương ứng của hai tệp trên hệ thống phát hành.
 
-GreenCity đối chiếu mã số thuế và tổng tiền bằng đồng Việt Nam trong XML, lưu nguyên hai tệp và cấp quyền tải cho người nhận đã gắn với khoản phí, cùng nhân viên tài chính có thẩm quyền. Định dạng XML được hỗ trợ có phần tử gốc `HDon` và dữ liệu hóa đơn trong `DLHDon`. Người vận hành xác minh chữ ký, điều kiện phát hành và sự tương ứng của hai tệp trên hệ thống phát hành.
-
-Cư dân tải PDF hoặc XML tại **Công nợ và hóa đơn**, kể cả khi khoản phí còn phải trả. Trường hợp chỉ có dữ liệu thu phí đã tất toán, GreenCity cung cấp bảng đối chiếu thanh toán nội bộ. Để dừng cung cấp một cặp tệp trên cổng cư dân và giữ hồ sơ lưu trữ, chạy `python -m scripts.issued_invoice ID_KHOAN_PHI MA_KHOAN_PHI withdraw`. Nghiệp vụ điều chỉnh hoặc thay thế hóa đơn thực hiện trong hệ thống phát hành.
+Cư dân tải PDF hoặc XML tại Công nợ và hóa đơn, kể cả khi khoản phí còn phải trả. Trường hợp chỉ có dữ liệu thu phí đã tất toán, GreenCity cung cấp bảng đối chiếu thanh toán nội bộ. Để dừng cung cấp một cặp tệp trên cổng cư dân và giữ hồ sơ lưu trữ, chạy python -m scripts.issued_invoice ID_KHOAN_PHI MA_KHOAN_PHI withdraw. Nghiệp vụ điều chỉnh hoặc thay thế hóa đơn thực hiện trong hệ thống phát hành.
