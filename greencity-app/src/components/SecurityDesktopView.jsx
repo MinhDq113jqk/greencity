@@ -156,7 +156,7 @@ export function SecurityDesktopView({ account, client, onToast, initialRecordId 
           {shift.status === 'PLANNED' && !shift.assigned_to_id && <p role="status">{copyText("Chờ nhân viên tiếp nhận tại Đào tạo & Nhận việc; đầu mối điều phối vẫn chịu trách nhiệm.")}</p>}
           {shift.status === 'PLANNED' && shift.assigned_to_id && shift.assigned_to_id !== account.accountId && account.canManageSecurity && <p role="status">{copyText("Nhân viên được phân công cần tiếp nhận tại Đào tạo & Nhận việc và tự bắt đầu ca trực.")}</p>}
           {shift.status === 'PLANNED' && shift.assigned_to_id === account.accountId && <button type="button" className="button-primary" disabled={busy} onClick={() => run(() => client.startSecurityShift(shift.id, shift.version), 'Đã bắt đầu ca trực.')}><Play size={16} aria-hidden="true" />{copyText("Bắt đầu ca")}</button>}
-          {(account.canManageSecurity || (dashboard.handoff_draft_enabled && operator)) && <>
+          {(account.canManageSecurity || operator) && shift.status !== 'CANCELLED' && <>
             <form className="security-inline-form" onSubmit={async event => {
               event.preventDefault();
               if (await run(() => client.createSecurityHandoff(shift.id, handoff, {

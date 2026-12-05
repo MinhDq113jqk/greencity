@@ -16,12 +16,13 @@ from app.models.unit import Unit
 from app.services.r2 import audit, emit, idempotency_replay, remember_idempotency, validate_idempotency_key
 
 PORTAL_STAFF = ("admin", "director", "cskh", "accountant", "security", "technical_lead", "cleaning")
+ALL_STAFF_ROLES = (*PORTAL_STAFF, "technician")
 MANAGERS = ("admin", "director", "cskh")
 FINANCE = ("admin", "director", "accountant")
 
 
 def resident(context):
-    return "resident" in context.roles and not any(role in PORTAL_STAFF for role in context.roles)
+    return "resident" in context.roles and not any(role in ALL_STAFF_ROLES for role in context.roles)
 
 
 def dossier_supplemented_by(dossier_id, account_id):
@@ -57,7 +58,7 @@ def pending_profile_dossier_conditions(day):
 def staff_conditions(context, model, roles=MANAGERS):
     context.assert_role(*roles)
     grants = [grant for grant in context.role_grants if grant.role in roles
-              and (grant.building_id is not None or grant.role in {"admin", "director", "accountant"})]
+              and (grant.building_id is not None or grant.role in {"admin", "director", "accountant", "technician", "cleaning"})]
     if not grants:
         raise scope_not_found()
     return (or_(*[(model.building_id == grant.building_id if grant.building_id is not None

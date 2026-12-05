@@ -287,13 +287,22 @@ WORKSPACE_GUIDE_RULES: tuple[tuple[re.Pattern[str], str, str, str, set[str] | No
         {"admin", "director", "cskh"},
     ),
     (
-        re.compile(r"(?:mở\s*(?:phân\s*hệ\s*)?tài\s*chính|hướng\s*dẫn\s*(?:phân\s*hệ\s*)?tài\s*chính|tra\s*cứu\s*căn\s*hộ\s*360|mở\s*tra\s*cứu\s*căn\s*hộ)", re.IGNORECASE),
+        re.compile(r"(?:tra\s*cứu\s*căn\s*hộ\s*360|mở\s*tra\s*cứu\s*căn\s*hộ|danh\s*mục\s*căn\s*hộ)", re.IGNORECASE),
+        "residents",
+        "Tra cứu căn hộ 360°",
+        (
+            "Bạn có thể mở trực tiếp mục Tra cứu căn hộ để tra cứu hồ sơ căn hộ 360°, danh mục căn hộ và thông tin trong phạm vi được phân quyền."
+        ),
+        {"admin", "director", "accountant", "cskh", "technical_lead", "security"},
+    ),
+    (
+        re.compile(r"(?:mở\s*(?:phân\s*hệ\s*)?tài\s*chính|hướng\s*dẫn\s*(?:phân\s*hệ\s*)?tài\s*chính)", re.IGNORECASE),
         "finance",
         "Điều hướng nhanh phân hệ nghiệp vụ",
         (
             "Bạn có thể mở trực tiếp phân hệ Tài chính và công nợ để quản lý kỳ kế toán, phát hành hóa đơn, đối soát giao dịch chuyển khoản và xử lý đề nghị hoàn tiền trong phạm vi được phân quyền."
         ),
-        {"admin", "director", "accountant"},
+        {"director", "accountant"},
     ),
     (
         re.compile(r"(?:mở\s*(?:mục\s*|trang\s*)?(?:thanh\s*toán|đóng\s*tiền)|thanh\s*toán\s*hóa\s*đơn\s*ở\s*đâu)", re.IGNORECASE),
@@ -517,14 +526,14 @@ async def plan_routes(
         )
 
     has_clear_deterministic_signal = bool(
-        BILLING_RE.search(condensed)
-        or PARCEL_RE.search(condensed)
-        or REQUEST_STATUS_RE.search(condensed)
-        or SHIFT_QUEUE_RE.search(condensed)
-        or ACTION_PROPOSAL_RE.search(condensed)
-        or POLICY_RAG_RE.search(condensed)
-        or expand_colloquial_query_terms(condensed)
-        or any(r.search(condensed) for r, *_ in WORKSPACE_GUIDE_RULES)
+        BILLING_RE.search(sanitized_query)
+        or PARCEL_RE.search(sanitized_query)
+        or REQUEST_STATUS_RE.search(sanitized_query)
+        or SHIFT_QUEUE_RE.search(sanitized_query)
+        or ACTION_PROPOSAL_RE.search(sanitized_query)
+        or POLICY_RAG_RE.search(sanitized_query)
+        or expand_colloquial_query_terms(sanitized_query)
+        or any(r.search(sanitized_query) for r, *_ in WORKSPACE_GUIDE_RULES)
     )
     if provider is not None and not has_clear_deterministic_signal:
         try:
@@ -541,7 +550,9 @@ async def plan_routes(
                 correlation_id=correlation_id,
             )
             plan = RouterPlanDraft.model_validate_json(raw)
-            if CROSS_SCOPE_RE.search(plan.standalone_query):
+            if CROSS_SCOPE_RE.search(plan.standalone_query) or any(
+                CROSS_SCOPE_RE.search(s.focused_query) for s in plan.subtasks
+            ):
                 return RouterPlanDraft(
                     reasoning="Blocked out-of-scope or prompt-injection request.",
                     standalone_query=plan.standalone_query[:600],
@@ -673,7 +684,7 @@ def _set_navigation_action(bundle: WorkerBundle, target_tab: str) -> None:
 
 def _worker_unit_billing(session: Session, context: UserContext, unit_id: UUID | None, bundle: WorkerBundle) -> None:
     if not resident(context):
-        if any(r in {"admin", "director", "accountant"} for r in context.roles):
+        if any(r in {"director", "accountant"} for r in context.roles):
             bundle.facts.append("Nhân viên tài chính/quản lý vui lòng mở phân hệ Tài chính & Công nợ để tra cứu theo phạm vi tòa nhà.")
             _set_navigation_action(bundle, "finance")
         else:
@@ -1014,6 +1025,18 @@ def _worker_shift_queue(session: Session, context: UserContext, bundle: WorkerBu
             _set_navigation_action(bundle, role_tab_map[role])
             return
 
+    from app.api.service_requests import REQUEST_LIST_ROLES
+    if not set(context.roles).intersection(REQUEST_LIST_ROLES):
+        if "accountant" in context.roles:
+            bundle.facts.append(
+                "Tài khoản Kế toán không quản lý hàng đợi yêu cầu kỹ thuật/vận hành. "
+                "Vui lòng theo dõi công việc thu phí, đối soát khoản thu và công nợ tại mục Tổng quan hoặc Tài chính và công nợ."
+            )
+            _set_navigation_action(bundle, "finance")
+        else:
+            bundle.facts.append("Hiện không có hàng đợi yêu cầu dịch vụ trong phạm vi quyền của vai trò này.")
+        return
+
     open_rows = session.scalars(
         grounded_assistant.request_query(context)
         .where(ServiceRequest.status.in_(("NEW", "TRIAGED", "IN_PROGRESS", "WAITING_INFO")))
@@ -1071,15 +1094,15 @@ def _worker_policy_rag(
     ):
         bundle.facts.append("Căn hộ đang chọn chưa cấp quyền xem tài liệu và cẩm nang nội bộ.")
         return
-    actor_roles = ({"resident"} if resident(context) else set()) | set(context.roles)
+    actor_roles = {"resident"} if resident(context) else set(context.roles)
     for pattern, nav_tab, card_title, guide_text, allowed_roles in WORKSPACE_GUIDE_RULES:
         if pattern.search(focused_query):
             if allowed_roles is None or bool(actor_roles & allowed_roles):
-                target_tab = (
-                    "residents"
-                    if re.search(r"căn\s*hộ", focused_query, re.IGNORECASE) and nav_tab == "finance"
-                    else nav_tab
-                )
+                if resident(context) and nav_tab == "payments" and not (context.resident_units_for("payment") or context.resident_units_for("finance")):
+                    continue
+                if resident(context) and nav_tab == "bookings" and not context.resident_units_for("booking"):
+                    continue
+                target_tab = nav_tab
                 bundle.facts.append(guide_text)
                 bundle.tool_cards.append(
                     WorkflowToolCard(
@@ -1186,7 +1209,7 @@ def _worker_policy_rag(
         notice_stmt = grounded_assistant.published_content_query(session, context, unit_id).where(
             PortalContent.kind != "GUIDE"
         )
-        notice_rows = session.scalars(notice_stmt).all()
+        notice_rows = [r for r in session.scalars(notice_stmt).all() if grounded_assistant._row_allowed_for_actor(r, context)]
         q_folded, _ = expand_query_for_vietnamese_search(focused_query)
         strong_q_terms = {
             tok for tok in terms_in(q_folded) if tok not in WEAK_GENERIC_TERMS and tok not in STOP_TERMS
@@ -1310,7 +1333,7 @@ def _worker_action_proposal(
     bundle.proposed_action = ProposedAction(
         kind="CREATE_SERVICE_REQUEST",
         requires_confirmation=True,
-        target_tab="requests",
+        target_tab="requests" if resident(context) else "tasks",
         unit_id=unit_row.id,
         unit_number=unit_row.unit_number,
         category_id=matched_cat.id if matched_cat else None,

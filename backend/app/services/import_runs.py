@@ -45,7 +45,7 @@ from app.services.resident_import import apply_resident_rows, evaluate_resident_
 from app.services.spreadsheet import safe_csv_cell
 
 
-IMPORT_RUN_ROLES = ("admin", "cskh")
+IMPORT_RUN_ROLES = ("admin", "director", "cskh")
 UPLOAD_OPERATION = "import-run.upload.v1"
 PREVIEW_OPERATION = "import-run.preview.v1"
 APPLY_OPERATION = "import-run.apply.v1"

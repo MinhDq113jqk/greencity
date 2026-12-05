@@ -30,19 +30,19 @@ EXTRA_RECORDS = {
     'METER_DISCREPANCY': (schemas.MeterDiscrepancyData, TECHNICAL),
     'ASSET_WORK_LINK': (schemas.AssetWorkLinkData, TECHNICAL),
     'BUDGET_VARIANCE': (schemas.BudgetVarianceData, FINANCIAL),
-    'CONTRACT_MILESTONE': (schemas.ContractMilestoneData, (*MANAGEMENT, 'accountant')),
-    'VENDOR_EVALUATION': (schemas.VendorEvaluationData, MANAGEMENT),
+    'CONTRACT_MILESTONE': (schemas.ContractMilestoneData, ('admin', 'director', 'accountant')),
+    'VENDOR_EVALUATION': (schemas.VendorEvaluationData, ('admin', 'director')),
     'UOM_CONVERSION': (schemas.UomConversionData, TECHNICAL),
-    'WASTE': (schemas.WasteData, (*MANAGEMENT, 'cleaning')),
-    'LANDSCAPE': (schemas.EnvironmentWorkData, (*MANAGEMENT, 'cleaning')),
-    'PEST': (schemas.EnvironmentWorkData, (*MANAGEMENT, 'cleaning')),
-    'ENV_INCIDENT': (schemas.EnvironmentIncidentData, (*MANAGEMENT, 'cleaning')),
-    'RISK': (schemas.RiskData, MANAGEMENT),
-    'INSPECTION': (schemas.InspectionData, (*MANAGEMENT, 'technical_lead')),
+    'WASTE': (schemas.WasteData, ('admin', 'director', 'cleaning')),
+    'LANDSCAPE': (schemas.EnvironmentWorkData, ('admin', 'director', 'cleaning')),
+    'PEST': (schemas.EnvironmentWorkData, ('admin', 'director', 'cleaning')),
+    'ENV_INCIDENT': (schemas.EnvironmentIncidentData, ('admin', 'director', 'cleaning')),
+    'RISK': (schemas.RiskData, ('admin', 'director')),
+    'INSPECTION': (schemas.InspectionData, ('admin', 'director', 'technical_lead')),
     'DRILL': (schemas.InspectionData, SECURITY),
     'EMERGENCY_PLAN': (schemas.EmergencyPlanData, SECURITY),
-    'TRAINING': (schemas.TrainingData, MANAGEMENT),
-    'WORK_ASSIGNMENT': (schemas.AssignmentData, (*MANAGEMENT, 'technical_lead')),
+    'TRAINING': (schemas.TrainingData, ('admin', 'director')),
+    'WORK_ASSIGNMENT': (schemas.AssignmentData, ('admin', 'director', 'technical_lead')),
 }
 RESULT_KINDS = {'WASTE', 'LANDSCAPE', 'PEST', 'ENV_INCIDENT', 'RISK', 'INSPECTION', 'DRILL', 'METER_DISCREPANCY'}
 
@@ -60,7 +60,7 @@ def record_ref(session, context, row, identifier, kind, states=('APPROVED', 'COM
 def account_in_building(session, context, row, identifier):
     from app.models.account import Account
     account = session.scalar(select(Account).where(Account.id == as_uuid(identifier), Account.tenant_id == row.tenant_id, Account.is_active.is_(True)))
-    if not account or not any(g.building_id == row.building_id or g.building_id is None and g.role in ('admin', 'director', 'accountant')
+    if not account or not any(g.building_id == row.building_id or g.building_id is None and g.role in ('admin', 'director', 'accountant', 'technician', 'cleaning')
                               for g in context_for_account(session, account, row.site_id).role_grants):
         raise scope_not_found()
     return account
@@ -397,7 +397,7 @@ def assignment_candidate(session, context, row, *, lock=True, as_of=None, issuin
         if not any(t.data['sop_id'] == str(sop.id) and str(staff.id) in t.data.get('acknowledgements', {}) for t in trainings):
             raise AppError('ERR-SOP-UNACKNOWLEDGED', 'Nhân sự chưa xác nhận phiên bản SOP này.', 409)
     role = {'WORK_ORDER': 'technician', 'CLEANING': 'cleaning', 'SECURITY': 'security'}[d['target_type']]
-    if not any(g.role == role and g.building_id == row.building_id for g in context_for_account(session, account, row.site_id).role_grants):
+    if not any(g.role == role and (g.building_id == row.building_id or (g.building_id is None and role in ('technician', 'cleaning'))) for g in context_for_account(session, account, row.site_id).role_grants):
         raise AppError('ERR-STAFF-ROLE', 'Nhân sự không có quyền thực hiện công việc này.', 409)
     return target, staff
 

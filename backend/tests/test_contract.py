@@ -223,6 +223,8 @@ PORTAL_METHODS = {
     '/api/v1/portal/finance/commands/preview': {'post'},
     '/api/v1/portal/finance/commands/{identifier}/actions': {'post'},
     '/api/v1/portal/finance/ar': {'post', 'get'},
+    '/api/v1/portal/finance/ar/export': {'get'},
+    '/api/v1/portal/finance/ar/batch-reminders': {'post'},
     '/api/v1/portal/finance/ar/{identifier}/actions': {'post'},
     '/api/v1/portal/finance/policies': {'post', 'get'},
     '/api/v1/portal/finance/policies/{identifier}/actions': {'post'},
@@ -347,6 +349,7 @@ def test_production_app_has_no_test_probes():
         "/api/v1/billing/runs",
         "/api/v1/billing/runs/{billing_run_id}/retry",
         "/api/v1/billing/unmatched-payments",
+        "/api/v1/billing/unmatched-payments/auto-match",
         "/api/v1/billing/unmatched-payments/{unmatched_payment_id}/match",
         "/api/v1/billing/overpayment-credits",
         "/api/v1/cleaning/assignees",
@@ -498,6 +501,7 @@ def test_production_app_has_no_test_probes():
     assert set(paths["/api/v1/service-requests/{request_id}/duplicate-link"]) == {"put"}
     assert set(paths["/api/v1/service-requests/{request_id}/duplicate-suggestions"]) == {"get"}
     assert set(paths['/api/v1/billing/fee-policies/{fee_policy_id}/versions/{version_id}/edit']) == {'post'}
+    assert set(paths['/api/v1/billing/unmatched-payments/auto-match']) == {'post'}
 
 
 def test_r6_resident_openapi_surface_has_only_intended_methods(contract_client):
@@ -525,11 +529,11 @@ def test_r6_resident_openapi_surface_has_only_intended_methods(contract_client):
 
 def test_readiness_requires_exact_schema_head(contract_client):
     http, database = contract_client
-    database.current_revision.return_value = "0042"
+    database.current_revision.return_value = "0043"
     response = http.get("/api/v1/readiness")
     assert response.status_code == 200
     assert response.json() == {
-        "status": "ready", "database": "connected", "schema_revision": "0042",
+        "status": "ready", "database": "connected", "schema_revision": "0043",
     }
     database.current_revision.return_value = "0039"
     response = http.get("/api/v1/readiness")

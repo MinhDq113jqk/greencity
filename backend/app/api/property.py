@@ -109,14 +109,13 @@ def lookup_person(body: PersonLookupInput, request: Request,
 def _scoped_persons_query(context: UserContext):
     show_full_contacts = bool({'admin', 'director'}.intersection(context.roles))
     query = select(Person).where(Person.tenant_id == context.tenant_id)
-    if not show_full_contacts:
-        allowed = context.units_query().with_only_columns(Unit.id)
-        associated = select(UnitPersonRelationship.person_id).where(UnitPersonRelationship.unit_id.in_(allowed))
-        if 'cskh' in context.roles:
-            places = _person_places(context.tenant_id)
-            query = query.where(or_(Person.id.in_(associated), ~Person.id.in_(select(places.c.person_id))))
-        else:
-            query = query.where(Person.id.in_(associated))
+    allowed = context.units_query().with_only_columns(Unit.id)
+    associated = select(UnitPersonRelationship.person_id).where(UnitPersonRelationship.unit_id.in_(allowed))
+    if show_full_contacts or 'cskh' in context.roles:
+        places = _person_places(context.tenant_id)
+        query = query.where(or_(Person.id.in_(associated), ~Person.id.in_(select(places.c.person_id))))
+    else:
+        query = query.where(Person.id.in_(associated))
     return query, show_full_contacts
 
 
@@ -450,9 +449,7 @@ def leases(
     with request.app.state.database.get_session() as session:
         conditions = list(visible_conditions(context, LeaseContract, roles=ROLES, own=False))
         if resident(context):
-            limited = set(context.resident_limited_unit_ids) - set(context.resident_units_for("documents"))
-            if limited:
-                conditions.append(LeaseContract.unit_id.not_in(limited))
+            conditions.append(LeaseContract.unit_id.in_(context.resident_units_for("documents")))
         if unit_id:
             unit_for(session, context, unit_id, roles=ROLES)
             conditions.append(LeaseContract.unit_id == unit_id)

@@ -360,7 +360,7 @@ function StaffWorkspace({ account, client, onLogout, onSwitchSite, isSwitchingSi
               initialAsOf={dashboardAsOf} onAsOfChange={setDashboardAsOf} />}
             {currentTab === 'schedule' && <StaffCalendar key={account.workspaceKey} client={client}
               onOpenWorkOrder={setCalendarOrder} workRevision={calendarRevision} />}
-            {currentTab === 'tasks' && <TasksDesktopView tasks={tasks} filters={filters} onFiltersChange={updateFilters} onSelectTask={setSelectedTask} loading={requestState.loading} error={requestState.error} onRetry={() => setRetryKey(value => value + 1)} pagination={{ page, pageSize, total: requestState.total }} statusCounts={requestState.statusCounts} onPageChange={setPage} canCreate={account.canCreateServiceRequests} onCreate={() => setCreateRequestOpen(true)} client={client} workflowRevision={workflowRevision} showDepartmentFilter={account.roles.some(role => ['admin', 'director', 'accountant', 'cskh'].includes(role))} />}
+            {currentTab === 'tasks' && <TasksDesktopView tasks={tasks} filters={filters} onFiltersChange={updateFilters} onSelectTask={setSelectedTask} loading={requestState.loading} error={requestState.error} onRetry={() => setRetryKey(value => value + 1)} pagination={{ page, pageSize, total: requestState.total }} statusCounts={requestState.statusCounts} onPageChange={setPage} canCreate={account.canCreateServiceRequests} onCreate={() => setCreateRequestOpen(true)} client={client} workflowRevision={workflowRevision} showDepartmentFilter={account.roles.some(role => ['director', 'cskh'].includes(role))} />}
             {currentTab === 'maintenance' && <React.Suspense fallback={<div className="desktop-page" role="status">{copyText("Đang mở không gian bảo trì…")}</div>}><MaintenanceDesktopView account={account} client={client} /></React.Suspense>}
             {currentTab === 'cleaning' && <CleaningDesktopView key={entrySection} account={account} client={client} onToast={showToast} initialRecordId={entrySection} />}
             {currentTab === 'security' && <SecurityDesktopView key={entrySection} account={account} client={client} onToast={showToast} initialRecordId={entrySection} />}
@@ -374,11 +374,12 @@ function StaffWorkspace({ account, client, onLogout, onSwitchSite, isSwitchingSi
               onUnreadChange={entrySection === 'report' ? undefined : setUnreadCount}
               asOf={account.canViewExecutiveDashboard && entrySection === 'report' ? dashboardAsOf : undefined}
               onShowLive={() => changeTab('notifications')}
-              onOpenFinanceNotice={(section, id) => changeTab('finance', `${section}:${id}`)} onOpen={item => {
+              onOpenFinanceNotice={(section, id) => { if (account.canViewBilling) changeTab('finance', `${section}:${id}`); }} onOpen={item => {
               const taskId = item.taskId || item.template_snapshot?.task_id;
               if (taskId) {
                 const matched = tasks.find(t => t.id === taskId || t.recordId === taskId);
                 if (matched) setSelectedTask(matched);
+                else if (account.canViewServiceRequests) setSelectedTask({ recordId: taskId, id: item.template_snapshot?.code || taskId });
               }
             }} />}
           </> : <div className="desktop-page"><section className="surface empty-state"><ShieldCheck size={38} aria-hidden="true" /><h1>{copyText("Không có quyền xem phân hệ này")}</h1><p>{copyText("Bạn có thể mở các mục được cấp quyền trong thanh điều hướng.")}</p><button className="button-primary" onClick={() => changeTab('overview')}>{copyText("Về không gian của tôi")}</button></section></div>}
@@ -386,7 +387,7 @@ function StaffWorkspace({ account, client, onLogout, onSwitchSite, isSwitchingSi
         <footer className="desktop-statusbar"><span>{phrase("{0} · Phiên xác thực", copyText(account.site))}</span><span>{copyText("Ctrl K · Tìm trong trang dữ liệu hiện tại")}</span></footer>
       </div>
     </div>
-    <SearchDialog navItems={availableNav} tasks={tasks} open={searchOpen} onClose={() => setSearchOpen(false)} onNavigate={changeTab} onSelectTask={setSelectedTask} />
+    <SearchDialog navItems={account.canViewExecutiveDashboard ? [...availableNav, { id: 'executive-report', label: 'Báo cáo điều hành', icon: 'LayoutDashboard' }] : availableNav} tasks={tasks} open={searchOpen} onClose={() => setSearchOpen(false)} onNavigate={changeTab} onSelectTask={setSelectedTask} />
     {calendarOrder && <WorkOrderDetailDialog id={calendarOrder} key={calendarOrder} client={client} account={account}
       onClose={() => setCalendarOrder(null)} onChange={() => setCalendarRevision(value => value + 1)} />}
     <Dialog open={Boolean(selectedTask)} onClose={closeTask} extraWide title={selectedTask?.id || copyText("Chi tiết yêu cầu")}>
@@ -398,7 +399,7 @@ function StaffWorkspace({ account, client, onLogout, onSwitchSite, isSwitchingSi
       {createRequestOpen && <CreateServiceRequestForm client={client} onCreated={handleServiceRequestCreated} onClose={() => setCreateRequestOpen(false)} />}
     </Dialog>
     <Toast message={copyText(toast.message)} type={toast.type} onClose={() => setToast(previous => ({ ...previous, message: '' }))} />
-    <GreenAssistant accountId={account.accountId} client={client} onOpenTab={tabId => changeTab(tabId)} historyKey={`${ASSISTANT_STORAGE_KEY}:${account.workspaceKey}`} requestReply={assistantReply} suggestions={['Xem công việc quá hạn', 'Hướng dẫn xem thông báo']} />
+    <GreenAssistant accountId={account.accountId} client={client} onOpenTab={tabId => { if (canViewTab(account, tabId)) changeTab(tabId); }} historyKey={`${ASSISTANT_STORAGE_KEY}:${account.workspaceKey}`} requestReply={assistantReply} suggestions={account.canViewBilling && !account.canViewServiceRequests ? ['Đối soát khoản thu chưa gắn', 'Hướng dẫn xem thông báo'] : account.canViewCleaning && !account.canViewServiceRequests ? ['Ca vệ sinh của tôi', 'Hướng dẫn xem thông báo'] : account.canViewSecurity && !account.canViewServiceRequests ? ['Ca trực của tôi', 'Hướng dẫn xem thông báo'] : account.roles.includes('admin') && !account.canViewServiceRequests ? ['Duyệt hồ sơ nhân sự', 'Hướng dẫn xem thông báo'] : ['Xem công việc quá hạn', 'Hướng dẫn xem thông báo']} />
   </>;
 }
 

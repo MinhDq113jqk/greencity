@@ -202,7 +202,10 @@ def test_location_lookup_returns_only_matching_units_and_spaces(resident_request
     assert [item["id"] for item in data["items"]] == [str(case["unit"].id)]
     assert "residents" not in data["items"][0]
     assert client.get(unit_path, params={"code": case["other_unit"].unit_number}, headers=headers).json()["items"] == []
-    assert client.get(unit_path, headers=headers).status_code == 422
+    directory = client.get(unit_path, headers=headers)
+    assert directory.status_code == 200, directory.text
+    assert [item["id"] for item in directory.json()["items"]] == [str(case["unit"].id)]
+    assert client.get(unit_path, params={"page_size": 0}, headers=headers).status_code == 422
 
     nodes_path = "/api/v1/portal/property/nodes/search"
     response = client.get(nodes_path, params={
@@ -530,13 +533,21 @@ def test_supplemental_fee_signed_ipn_credit_and_refund(portal_case, monkeypatch,
     with case['database'].get_session() as session:
         checker = Account(tenant_id=case['tenant'].id, username='synthetic_checker_' + uuid4().hex,
             full_name='Synthetic checker', hashed_password=hash_password(secrets.token_urlsafe(24)))
-        session.add(checker); session.flush()
-        session.add(AccountRole(account_id=checker.id, role='accountant', site_id=case['site'].id, building_id=None)); session.commit()
+        acct_checker = Account(tenant_id=case['tenant'].id, username='synthetic_acct_' + uuid4().hex,
+            full_name='Synthetic accountant', hashed_password=hash_password(secrets.token_urlsafe(24)))
+        session.add_all([checker, acct_checker]); session.flush()
+        session.add(AccountRole(account_id=checker.id, role='director', site_id=case['site'].id, building_id=None))
+        session.add(AccountRole(account_id=acct_checker.id, role='accountant', site_id=case['site'].id, building_id=None))
+        session.commit()
     checker_header = {'Authorization': 'Bearer ' + mint_session_token(case['database'], checker.id, settings.auth_secret(), claims={'active_site_id': str(case['site'].id)})}
+    acct_checker_header = {'Authorization': 'Bearer ' + mint_session_token(case['database'], acct_checker.id, settings.auth_secret(), claims={'active_site_id': str(case['site'].id)})}
     case['auth']['checker'] = checker_header
+    case['auth']['acct_checker'] = acct_checker_header
     credit = post(case, '/adjustments', {'unit_id': str(case['unit'].id), 'kind': 'CREDIT', 'invoice_id': invoice['id'], 'amount_vnd': 1000, 'reason': 'Synthetic approved cancellation'}, 'cskh')
     assert credit.status_code == 201, credit.text
     assert action(case, f"/adjustments/{credit.json()['id']}/actions", credit.json(), 'APPROVE', data={'period_id': period_id}).status_code == 403
+    no_delegation = action(case, f"/adjustments/{credit.json()['id']}/actions", credit.json(), 'APPROVE', 'acct_checker', {'period_id': period_id})
+    assert no_delegation.status_code == 403 and no_delegation.json()['error']['code'] == 'ERR-APPROVAL-POLICY'
     credited = action(case, f"/adjustments/{credit.json()['id']}/actions", credit.json(), 'APPROVE', 'checker', {'period_id': period_id})
     assert credited.status_code == 200, credited.text
     refund = post(case, '/adjustments', {'unit_id': str(case['unit'].id), 'kind': 'REFUND', 'invoice_id': invoice['id'],

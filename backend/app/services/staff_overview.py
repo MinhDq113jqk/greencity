@@ -93,7 +93,7 @@ class StaffQueue(BaseModel):
 
 def building_scope(context, model, role):
     grants = [grant.building_id for grant in context.role_grants if grant.role == role]
-    if None in grants and role in ("admin", "director", "accountant"):
+    if None in grants and role in ("admin", "director", "accountant", "technician", "cleaning"):
         return true()
     buildings = [building for building in grants if building is not None]
     return model.building_id.in_(buildings) if buildings else false()
@@ -103,7 +103,7 @@ def queue_definitions(context, role, now):
     def scoped(model, *conditions, assignee=False):
         visibility = (model.assigned_to_id == context.account_id if assignee
                       else building_scope(context, model, role))
-        if model is SecurityShift:
+        if assignee or model is SecurityShift:
             conditions = (*conditions, building_scope(context, model, role))
         return model, (*context.scope_conditions(model), visibility, *conditions)
 

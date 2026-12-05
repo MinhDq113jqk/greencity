@@ -3,6 +3,7 @@ import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { Activity, CalendarClock, ClipboardList, Plus, RefreshCw, Wrench } from 'lucide-react';
 import { WorkOrderCard } from './WorkOrderWorkspace';
 import { MaintenanceRiskPanel } from './MaintenanceRiskPanel';
+import { WorkOrderSkillSettings } from './WorkOrderSkillSettings';
 import './MaintenanceDesktopView.css';
 
 const OCCURRENCE_LABELS = { DUE: 'Đến hạn', WO_CREATED: 'Đã tạo việc', IN_PROGRESS: 'Đang xử lý', COMPLETED: 'Hoàn tất', DEFERRED: 'Đã hoãn', CANCELLED: 'Đã hủy' };
@@ -15,7 +16,8 @@ const messageFor = error => error?.message || 'Máy chủ chưa thể xử lý y
 
 export function MaintenanceDesktopView({ account, client }) {
   const isTechnician = account.roles?.includes('technician');
-  const isLead = account.roles?.includes('technical_lead');
+  const isDirector = account.roles?.includes('director');
+  const isLead = account.roles?.includes('technical_lead') || isDirector;
   const commandKeys = useRef(new Map());
   const [buildings, setBuildings] = useState([]);
   const [buildingId, setBuildingId] = useState('');
@@ -259,6 +261,7 @@ export function MaintenanceDesktopView({ account, client }) {
 
       {selectedAsset && <section className="surface maintenance-panel maintenance-history"><div className="maintenance-panel-heading"><div><h2>{copyText("Lịch sử Asset")}</h2><p>{selectedAsset.code} · {phrase("{0} lần nghiệm thu", history.length)}</p></div><ClipboardList size={20} /></div>{history.length === 0 ? <p className="maintenance-empty-copy">{copyText("Chưa có lịch sử nghiệm thu cho Asset này.")}</p> : history.map(item => <div className="maintenance-history-row" key={item.id}><span><strong>{new Date(item.completed_at).toLocaleString(messageLocale())}</strong><small>{item.result_summary}</small></span><code>{copyText("WO ")}{item.work_order_id.slice(0, 8)}</code></div>)}</section>}
     </div>}
+    {isLead && buildingId && <WorkOrderSkillSettings client={client} buildingId={buildingId} />}
     {notice && <p className="maintenance-notice" role="status">{copyText(notice)}</p>}
   </div>;
 }

@@ -118,7 +118,7 @@ from app.services.work_order_skills import SKILL_SNAPSHOT, SKILL_SOURCE, current
 
 router = APIRouter(tags=["R2 service and work orders"])
 
-REQUEST_SITE_WIDE_ROLES = frozenset({"admin", "director", "accountant"})
+REQUEST_SITE_WIDE_ROLES = frozenset({"director"})
 REQUEST_BUILDING_ROLES = frozenset({"cskh", "technical_lead"})
 REQUEST_DEPARTMENT_ROLES = frozenset({"cleaning", "security"})
 REQUEST_LIST_ROLES = REQUEST_SITE_WIDE_ROLES | REQUEST_BUILDING_ROLES | REQUEST_DEPARTMENT_ROLES | {"technician"}
@@ -382,7 +382,7 @@ def _work_order_view(session, record: WorkOrder) -> WorkOrderView:
 def _assert_request_view(session, context: UserContext, record: ServiceRequest) -> None:
     context.assert_active_site()
     context.assert_role(*REQUEST_LIST_ROLES)
-    if context.matching_grants(frozenset({"admin", "director", "accountant", "cskh"}), record.building_id):
+    if context.matching_grants(frozenset({"director", "cskh"}), record.building_id):
         return
     if context.matching_grants(frozenset({"technical_lead"}), record.building_id):
         if can_technical_lead_view_request(session, context, record):
@@ -405,13 +405,10 @@ def _assert_request_view(session, context: UserContext, record: ServiceRequest) 
 def _assert_work_order_view(context: UserContext, record: WorkOrder) -> None:
     if "technician" in context.roles and record.assigned_to_id == context.account_id:
         return
-    if "technician" in context.roles and not set(context.roles).intersection({
-        "admin", "director", "cskh", "accountant", "technical_lead",
-    }):
+    allowed_managers = ("director", "technical_lead") if record.service_request_id is None else ("director", "cskh", "technical_lead")
+    if "technician" in context.roles and not set(context.roles).intersection(allowed_managers):
         raise scope_not_found()
-    context.assert_building_role(
-        record.building_id, "admin", "director", "cskh", "accountant", "technical_lead",
-    )
+    context.assert_building_role(record.building_id, *allowed_managers)
 
 
 def _assert_technician(record: WorkOrder, context: UserContext) -> None:
@@ -939,7 +936,7 @@ def list_request_work_orders(
         service_request = scoped_service_request(session, current_user, request_id)
         _assert_request_view(session, current_user, service_request)
         if extract_routing(service_request)["routing_department"] in NON_TECHNICAL_DEPARTMENTS and not current_user.matching_grants(
-            frozenset({"admin", "director", "accountant", "cskh"}), service_request.building_id,
+            frozenset({"director", "cskh"}), service_request.building_id,
         ):
             return []
         statement = select(WorkOrder).where(
@@ -949,7 +946,7 @@ def list_request_work_orders(
             WorkOrder.building_id == service_request.building_id,
         )
         if "technician" in current_user.roles and not set(current_user.roles).intersection(
-            {"admin", "director", "cskh", "accountant", "technical_lead"},
+            {"director", "cskh", "technical_lead"},
         ):
             statement = statement.where(WorkOrder.assigned_to_id == current_user.account_id)
         records = session.scalars(statement.order_by(WorkOrder.created_at, WorkOrder.id)).all()
@@ -1143,6 +1140,12 @@ def perform_service_request_department_action(
         else:
             allowed_roles = DEPARTMENT_EXECUTION_ROLES[dept]
             current_user.assert_building_role(record.building_id, *allowed_roles)
+            if (
+                routing["routing_assignee_id"] is not None
+                and routing["routing_assignee_id"] != current_user.account_id
+                and not current_user.matching_grants(frozenset({"director"}), record.building_id)
+            ):
+                raise AppError("ERR-FORBIDDEN", "Yêu cầu này đã được phân công cho nhân sự khác xử lý.", 403)
             if record.link_type == "DUPLICATE":
                 raise AppError("ERR-DUPLICATE-RESOLVE", "Phản ánh trùng được xử lý theo phản ánh gốc.", 409)
             if body.action == "START":
@@ -1396,7 +1399,7 @@ def work_order_candidates(session, context, record, checked_at, *, include_eligi
     if include_eligibility:
         if record.status not in {"DRAFT", "ASSIGNED"}:
             raise AppError("ERR-STATE-TRANSITION", "Công việc không thể phân công ở trạng thái hiện tại.", 409)
-        statement = statement.where(AccountRole.building_id == record.building_id)
+        statement = statement.where(or_(AccountRole.building_id.is_(None), AccountRole.building_id == record.building_id))
     candidates = []
     for person in session.execute(statement).all():
         identity = {"id": person.id, "full_name": person.full_name, "role": "technician"}
@@ -1514,6 +1517,7 @@ def work_order_photo_check_options(
     request: Request, response: Response, work_order_id: UUID,
     current_user: UserContext = Depends(get_current_user_context),
 ) -> dict[str, bool]:
+    current_user.assert_role("director", "cskh", "technical_lead", "technician")
     response.headers["Cache-Control"] = "private, no-store"
     with request.app.state.database.get_session() as session:
         order = scoped_work_order(session, current_user, work_order_id)
@@ -1527,6 +1531,7 @@ def work_order_photo_check(
     request: Request, response: Response, work_order_id: UUID, attachment_id: UUID, body: VersionCommand,
     current_user: UserContext = Depends(get_current_user_context),
 ):
+    current_user.assert_role("director", "cskh", "technical_lead", "technician")
     from app.api.assistant import consume_request_budget
 
     settings = request.app.state.settings
@@ -1568,7 +1573,8 @@ def list_work_order_cost_lines(
 ):
     with request.app.state.database.get_session() as session:
         record = scoped_work_order(session, current_user, work_order_id)
-        _assert_work_order_view(current_user, record)
+        if not current_user.matching_grants(frozenset({"accountant"}), record.building_id):
+            _assert_work_order_view(current_user, record)
         lines = session.scalars(select(CostLine).where(
             CostLine.work_order_id == record.id,
         ).order_by(CostLine.created_at, CostLine.id)).all()
@@ -2070,6 +2076,8 @@ def accept_work_order(request: Request, work_order_id: UUID, body: WorkOrderAcce
             raise AppError("ERR-SOD-SELF-APPROVE", "Người thực hiện không thể tự nghiệm thu.", 403)
         if body.mode == "PROXY":
             current_user.assert_building_role(record.building_id, "cskh")
+            if parent is None:
+                raise AppError("ERR-FORBIDDEN", "CSKH chỉ nghiệm thu hộ công việc từ yêu cầu cư dân.", 403)
             _load_attachment(session, current_user, body.evidence_id, record.id)
         else:
             current_user.assert_building_role(record.building_id, "technical_lead")
@@ -2223,7 +2231,10 @@ def close_work_order(request: Request, work_order_id: UUID, body: WorkOrderClose
                      current_user: UserContext = Depends(get_current_user_context)):
     with request.app.state.database.get_session() as session:
         record, parent = lock_work_order_and_request(session, current_user, work_order_id)
-        current_user.assert_building_role(record.building_id, "technical_lead", "cskh")
+        if parent is None:
+            current_user.assert_building_role(record.building_id, "technical_lead")
+        else:
+            current_user.assert_building_role(record.building_id, "technical_lead", "cskh")
         require_version(record.version, body.expected_version)
         if record.status != "COMPLETED":
             raise AppError("ERR-STATE-TRANSITION", "Chỉ công việc đã nghiệm thu mới được đóng.", 409)
@@ -2234,6 +2245,7 @@ def close_work_order(request: Request, work_order_id: UUID, body: WorkOrderClose
         if parent is not None:
             recalculate_request_state(session, parent, current_user, request)
             if body.csat_score is not None:
+                current_user.assert_building_role(record.building_id, "cskh")
                 parent.csat_score = body.csat_score
         audit(session, current_user, request, event_type="WorkOrderClosed", action="close",
               resource_type="WorkOrder", resource_id=record.id, building_id=record.building_id,

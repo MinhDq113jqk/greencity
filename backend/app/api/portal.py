@@ -24,7 +24,11 @@ from app.services.resident_portal import (FINANCE, MANAGERS, PORTAL_STAFF, comma
 from app.services.outbox import enqueue_notification
 from app.schemas.property import validate_property_data
 from app.services.property import PROPERTY_KINDS, apply_property
-from app.services.portal_finance import business_date
+from app.services import portal_finance
+
+
+def business_date():
+    return portal_finance.business_date()
 from app.services.resident_request_followup import (
     COMPLAINT_NOTICE, RECHECK_EVENT, RECHECK_NOTICE, RECHECK_REVIEW_ACTIONS, REQUEST_INFO_NOTICE,
     ensure_no_pending_recheck, notify_request_followup, open_request_complaints, resident_recheck_view,
@@ -215,6 +219,8 @@ def dossiers(
 def dossier_detail(identifier: UUID, request: Request, context: UserContext = Depends(get_current_user_context)):
     with request.app.state.database.get_session() as session:
         row = scoped(session, context, PortalDossier, identifier, roles=(*MANAGERS,*FINANCE))
+        if not resident(context) and not any(r in MANAGERS for r in context.roles) and row.kind not in ("RENOVATION", "LIABILITY_CHANGE"):
+            raise scope_not_found()
         events = session.scalars(select(PortalDossierEvent).where(PortalDossierEvent.dossier_id == row.id)
                                 .order_by(PortalDossierEvent.created_at, PortalDossierEvent.id)).all()
         return {**view(row), "history": [view(event) for event in events]}

@@ -19,7 +19,7 @@ from app.models.unit import Unit
 from app.schemas.parcel import ParcelView
 
 
-PARCEL_OPERATOR_ROLES = frozenset({"admin", "director", "cskh", "security"})
+PARCEL_OPERATOR_ROLES = frozenset({"director", "cskh", "security"})
 PARCEL_CASE_SOURCE_STATUSES = frozenset({
     ParcelStatusEnum.HANDED_OVER.value,
     ParcelStatusEnum.RETURNED.value,
@@ -45,7 +45,7 @@ def assert_parcel_operator(context: UserContext, building_id: UUID) -> None:
 
 def assert_parcel_incident_operator(context: UserContext, building_id: UUID) -> None:
     """Only security managers may connect a parcel to an incident."""
-    context.assert_building_role(building_id, "admin", "director", "security")
+    context.assert_building_role(building_id, "director", "security")
 
 
 def parcel_visibility(context: UserContext):

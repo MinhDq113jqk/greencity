@@ -61,7 +61,7 @@ from app.services.request_triage_vision import IMAGE_FORMATS
 
 router = APIRouter(tags=["R3 cleaning operations"])
 
-MANAGER_ROLES = frozenset({"admin", "director"})
+MANAGER_ROLES = frozenset({"director"})
 TERMINAL_TASK_STATES = frozenset({"ACCEPTED", "MISSED", "REWORK_REQUIRED", "CANCELLED"})
 
 

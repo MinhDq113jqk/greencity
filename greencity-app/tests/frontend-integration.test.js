@@ -698,7 +698,8 @@ test('account menus are derived only from roles returned by /auth/me', () => {
 
   const cleaning = createAuthenticatedAccount(userInfo(['cleaning']));
   assert.ok(!canViewTab(cleaning, 'tasks'));
-  assert.deepEqual(cleaning.menu, ['overview', 'cleaning', 'portal', 'assistant', 'workforce', 'schedule', 'settings', 'notifications']);
+  assert.ok(!canViewTab(cleaning, 'portal'));
+  assert.deepEqual(cleaning.menu, ['overview', 'cleaning', 'assistant', 'workforce', 'schedule', 'settings', 'notifications']);
   assert.ok(canViewTab(cleaning, 'cleaning'));
   assert.equal(canAccessCleaning(cleaning), true);
   assert.equal(canManageCleaning(cleaning), false);
@@ -1198,14 +1199,14 @@ test('resident API client keeps scope identifiers server-owned and reuses one as
 
 test('role menus expose only implemented staff pages and unsupported legacy tabs stay hidden', () => {
   const expectedMenus = new Map([
-    ['admin', ['overview', 'tasks', 'cleaning', 'security', 'parcels', 'finance', 'residents', 'imports', 'portal', 'assistant', 'workforce', 'notifications']],
-    ['director', ['overview', 'tasks', 'cleaning', 'security', 'parcels', 'finance', 'residents', 'portal', 'assistant', 'workforce', 'notifications']],
-    ['accountant', ['overview', 'tasks', 'finance', 'residents', 'portal', 'assistant', 'workforce', 'notifications']],
+    ['admin', ['overview', 'residents', 'imports', 'portal', 'assistant', 'workforce', 'notifications']],
+    ['director', ['overview', 'tasks', 'maintenance', 'cleaning', 'security', 'parcels', 'finance', 'residents', 'imports', 'portal', 'assistant', 'workforce', 'notifications']],
+    ['accountant', ['overview', 'finance', 'residents', 'assistant', 'workforce', 'notifications']],
     ['cskh', ['overview', 'tasks', 'parcels', 'residents', 'imports', 'portal', 'assistant', 'workforce', 'notifications']],
-    ['technical_lead', ['overview', 'tasks', 'maintenance', 'residents', 'portal', 'assistant', 'workforce', 'notifications']],
+    ['technical_lead', ['overview', 'tasks', 'maintenance', 'residents', 'assistant', 'workforce', 'notifications']],
     ['technician', ['overview', 'tasks', 'maintenance', 'assistant', 'workforce', 'notifications']],
-    ['cleaning', ['overview', 'cleaning', 'portal', 'assistant', 'workforce', 'notifications']],
-    ['security', ['overview', 'security', 'parcels', 'residents', 'portal', 'assistant', 'workforce', 'notifications']],
+    ['cleaning', ['overview', 'cleaning', 'assistant', 'workforce', 'notifications']],
+    ['security', ['overview', 'security', 'parcels', 'residents', 'assistant', 'workforce', 'notifications']],
     ['resident', ['overview', 'notifications']],
   ]);
 

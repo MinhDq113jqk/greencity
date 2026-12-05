@@ -13,16 +13,17 @@ from app.services.r2 import utc_now
 from app.services.staff_provisioning import STAFF_ROLES
 from app.schemas.operational_control import ContractRevisionData, DepositPolicyData, LeaseDepositData, DataQualityData
 
+EXEC_MANAGEMENT = ('admin', 'director')
 RECORDS = {
-    'VENDOR': (VendorData, MANAGEMENT), 'PURCHASE': (PurchaseData, (*MANAGEMENT, 'accountant')), 'QUOTATION': (QuotationData, (*MANAGEMENT, 'accountant')),
-    'CONTRACT': (ContractData, (*MANAGEMENT, 'accountant')), 'CONTRACT_REVISION': (ContractRevisionData, (*MANAGEMENT, 'accountant')), 'DELIVERY': (DeliveryData, (*MANAGEMENT, 'accountant', 'technical_lead')),
-    'VENDOR_EVALUATION': (SafetyData, MANAGEMENT), 'METER_CYCLE': (MeterCycleData, TECHNICAL), 'METER_REPLACEMENT': (MeterReplacementData, TECHNICAL), 'METER_CORRECTION': (MeterCorrectionData, TECHNICAL),
+    'VENDOR': (VendorData, EXEC_MANAGEMENT), 'PURCHASE': (PurchaseData, (*EXEC_MANAGEMENT, 'accountant')), 'QUOTATION': (QuotationData, (*EXEC_MANAGEMENT, 'accountant')),
+    'CONTRACT': (ContractData, (*EXEC_MANAGEMENT, 'accountant')), 'CONTRACT_REVISION': (ContractRevisionData, (*EXEC_MANAGEMENT, 'accountant')), 'DELIVERY': (DeliveryData, (*EXEC_MANAGEMENT, 'technical_lead')),
+    'VENDOR_EVALUATION': (SafetyData, EXEC_MANAGEMENT), 'METER_CYCLE': (MeterCycleData, TECHNICAL), 'METER_REPLACEMENT': (MeterReplacementData, TECHNICAL), 'METER_CORRECTION': (MeterCorrectionData, TECHNICAL),
     'BUDGET_REVISION': (BudgetRevisionData, FINANCIAL), 'ADVANCE_SETTLEMENT': (AdvanceSettlementData, FINANCIAL),
-    'RULE': (RuleData, MANAGEMENT), 'VIOLATION': (ViolationData, MANAGEMENT), 'RISK': (SafetyData, MANAGEMENT), 'INSPECTION': (SafetyData, (*MANAGEMENT, 'technical_lead')), 'INSURANCE': (SafetyData, MANAGEMENT),
-    'WASTE': (SafetyData, (*MANAGEMENT, 'cleaning')), 'LANDSCAPE': (SafetyData, (*MANAGEMENT, 'cleaning')), 'PEST': (SafetyData, (*MANAGEMENT, 'cleaning')), 'ENV_INCIDENT': (SafetyData, (*MANAGEMENT, 'cleaning')),
+    'RULE': (RuleData, EXEC_MANAGEMENT), 'VIOLATION': (ViolationData, MANAGEMENT), 'RISK': (SafetyData, EXEC_MANAGEMENT), 'INSPECTION': (SafetyData, (*EXEC_MANAGEMENT, 'technical_lead')), 'INSURANCE': (SafetyData, EXEC_MANAGEMENT),
+    'WASTE': (SafetyData, (*EXEC_MANAGEMENT, 'cleaning')), 'LANDSCAPE': (SafetyData, (*EXEC_MANAGEMENT, 'cleaning')), 'PEST': (SafetyData, (*EXEC_MANAGEMENT, 'cleaning')), 'ENV_INCIDENT': (SafetyData, (*EXEC_MANAGEMENT, 'cleaning')),
     'VISITOR': (VisitorData, SECURITY), 'CONTRACTOR': (VisitorData, SECURITY), 'EMERGENCY_PLAN': (RuleData, SECURITY), 'DRILL': (SafetyData, SECURITY), 'KEY_CUSTODY': (CustodyData, SECURITY),
-    'PARCEL_CUSTODY': (CustodyData, MANAGEMENT), 'LOST_FOUND': (CustodyData, MANAGEMENT), 'STAFF': (StaffData, MANAGEMENT), 'ROSTER': (RosterData, MANAGEMENT),
-    'SOP': (RuleData, MANAGEMENT), 'TRAINING': (SafetyData, MANAGEMENT), 'MASTER_DATA': (RuleData, ('admin', 'director')), 'DATA_QUALITY': (DataQualityData, ('admin', 'director')),
+    'PARCEL_CUSTODY': (CustodyData, MANAGEMENT), 'LOST_FOUND': (CustodyData, MANAGEMENT), 'STAFF': (StaffData, EXEC_MANAGEMENT), 'ROSTER': (RosterData, EXEC_MANAGEMENT),
+    'SOP': (RuleData, EXEC_MANAGEMENT), 'TRAINING': (SafetyData, EXEC_MANAGEMENT), 'MASTER_DATA': (RuleData, EXEC_MANAGEMENT), 'DATA_QUALITY': (DataQualityData, EXEC_MANAGEMENT),
     'DEPOSIT_POLICY': (DepositPolicyData, FINANCIAL), 'LEASE_DEPOSIT': (LeaseDepositData, FINANCIAL),
     'ASSET_CHANGE': (AssetData, TECHNICAL),
 }
@@ -115,7 +116,10 @@ def validate_links(session, context, row):
         if not account:
             raise scope_not_found()
         ctx = context_for_account(session, account, row.site_id)
-        if not any(g.role in STAFF_ROLES and g.building_id == row.building_id for g in ctx.role_grants):
+        if not any(
+            g.role in STAFF_ROLES and (g.building_id == row.building_id or (g.building_id is None and g.role in ('technician', 'cleaning')))
+            for g in ctx.role_grants
+        ):
             raise AppError('ERR-STAFF-SCOPE', 'Nhân sự cần quyền vận hành trong tòa phụ trách.', 422)
     if row.kind == 'ROSTER':
         staff = sad_work.record_ref(session, context, row, d['staff_id'], 'STAFF', ('APPROVED',))

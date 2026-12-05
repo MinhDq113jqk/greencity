@@ -165,6 +165,30 @@ class PaymentMatchSuggestions(BaseModel):
     candidates: list[PaymentMatchCandidate] = Field(default_factory=list, max_length=3)
 
 
+class UnmatchedAutoMatchRequest(InputModel):
+    building_id: UUID | None = None
+    dry_run: bool = False
+
+
+class UnmatchedAutoMatchItem(BaseModel):
+    unmatched_payment_id: UUID
+    payment_id: UUID
+    receipt_number: str
+    amount_vnd: StrictInt
+    billing_account_id: UUID
+    account_number: str
+    unit_number: str
+    reasons: list[PaymentMatchReason]
+
+
+class UnmatchedAutoMatchResponse(BaseModel):
+    dry_run: bool
+    scanned_count: int
+    matched_count: int
+    skipped_count: int
+    items: list[UnmatchedAutoMatchItem] = Field(default_factory=list)
+
+
 class FeePolicyCreate(InputModel):
     building_id: UUID
     area_field: Literal['area_m2','net_area_m2','gross_area_m2'] = 'area_m2'

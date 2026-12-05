@@ -75,6 +75,7 @@ async function main() {
     await page.getByRole('heading', { name: 'Đăng nhập GreenCity' }).waitFor();
 
     await login(resident.new_password);
+    await page.getByRole('tab', { name: 'Yêu cầu dịch vụ', exact: true }).click();
     await page.getByRole('heading', { name: 'Yêu cầu dịch vụ' }).waitFor();
     await page.getByText('Yêu cầu của tôi', { exact: true }).waitFor();
     check('browser login then /auth/me loads the resident workspace');
@@ -108,6 +109,7 @@ async function main() {
     await page.reload({ waitUntil: 'domcontentloaded' });
     await page.getByRole('heading', { name: 'Đăng nhập GreenCity' }).waitFor();
     await login(resident.new_password);
+    await page.getByRole('tab', { name: 'Yêu cầu dịch vụ', exact: true }).click();
     await page.getByRole('heading', { name: 'Yêu cầu dịch vụ' }).waitFor();
     await page.getByText(title, { exact: true }).first().waitFor();
     check('created request remains after browser reload and re-authentication');

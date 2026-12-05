@@ -56,6 +56,8 @@
 .portal-record small, .portal-help { color: var(--muted); }
 
 .portal-badge {
+  display: inline-flex;
+  align-items: center;
   padding: 5px 12px;
   border-radius: 999px;
   background: var(--badge-teal-bg);
@@ -63,13 +65,19 @@
   color: var(--badge-teal-ink);
   font-size: 12px;
   font-weight: 750;
+  white-space: nowrap;
+}
+.portal-badge.status-configured {
+  background: var(--badge-emerald-bg);
+  border-color: var(--badge-emerald-line);
+  color: var(--badge-emerald-ink);
 }
 .portal-badge.status-rejected, .portal-badge.status-failed, .portal-badge.status-lost {
   background: var(--badge-rose-bg);
   border-color: var(--badge-rose-line);
   color: var(--badge-rose-ink);
 }
-.portal-badge.status-waiting_info, .portal-badge.status-reconciliation, .portal-badge.status-awaiting_deposit {
+.portal-badge.status-waiting_info, .portal-badge.status-reconciliation, .portal-badge.status-awaiting_deposit, .portal-badge.status-not_configured {
   background: var(--badge-amber-bg);
   border-color: var(--badge-amber-line);
   color: var(--badge-amber-ink);
@@ -185,6 +193,10 @@
 .portal-payment-history { padding: 12px 16px; border: 1px solid var(--line); border-radius: 12px; background: var(--surface); }
 .portal-payment-history summary { padding: 8px 0; cursor: pointer; font-weight: 700; color: var(--ink); }
 .portal-payment-history .portal-records { margin-top: 12px; }
+.portal-flexible-payment > .portal-form { margin-top: 12px; display: grid; gap: 12px; }
+.portal-flexible-payment .portal-permissions legend { padding-inline: 6px; font-size: .875rem; font-weight: 700; color: var(--primary); }
+.portal-flexible-payment .portal-permissions label { cursor: pointer; }
+.portal-flexible-payment .portal-permissions input:focus-visible { outline: 2px solid var(--focus); outline-offset: 2px; }
 .resident-invoice .portal-actions { align-items: center; }
 
 .portal-tabs { display: flex; gap: 8px; flex-wrap: wrap; margin: 16px 0; }
@@ -260,6 +272,213 @@
   filter: drop-shadow(0 4px 10px rgba(15, 118, 110, 0.2));
 }
 
+/* System Integration Capabilities Panel */
+.capabilities-panel {
+  margin-top: 20px;
+  padding: 18px 20px;
+  border: 1px solid var(--line);
+  border-radius: 16px;
+  background: var(--surface);
+  box-shadow: var(--shadow-xs);
+}
+.capabilities-header {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px 16px;
+}
+.capabilities-heading {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 10px 12px;
+  min-width: 0;
+}
+.capabilities-heading h3 {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  margin: 0;
+  font-size: 16.5px;
+  font-weight: 750;
+  color: var(--ink);
+}
+.capabilities-heading h3 svg {
+  color: var(--primary-vivid);
+  flex: none;
+}
+.capabilities-summary-pills {
+  display: inline-flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+.capabilities-header-actions {
+  display: inline-flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+.capabilities-header-actions button {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-height: 38px;
+  padding: 7px 13px;
+  font-size: 13px;
+}
+.capabilities-filters {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-top: 14px;
+  padding-top: 14px;
+  border-top: 1px solid var(--line);
+}
+.capabilities-filter-chip {
+  min-height: 34px;
+  padding: 6px 12px;
+  border-radius: 999px;
+  border: 1px solid var(--line);
+  background: var(--surface-subtle);
+  color: var(--muted);
+  font-size: 12.5px;
+  font-weight: 650;
+  cursor: pointer;
+}
+.capabilities-filter-chip[aria-pressed="true"] {
+  background: var(--action-primary);
+  border-color: var(--action-primary);
+  color: var(--action-primary-label);
+}
+.capabilities-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 285px), 1fr));
+  gap: 14px;
+  margin-top: 14px;
+}
+.capability-card {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 16px;
+  border-radius: 13px;
+  border: 1px solid var(--line);
+  border-left: 4px solid var(--badge-amber-line);
+  background: var(--surface-subtle);
+  transition: box-shadow 160ms var(--ease-ui), border-color 160ms var(--ease-ui);
+}
+.capability-card:hover {
+  box-shadow: var(--shadow-sm);
+}
+.capability-card.is-configured {
+  border-left-color: var(--badge-emerald-line);
+  background: var(--surface);
+}
+.capability-card-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+.capability-category {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  font-size: 11.5px;
+  font-weight: 700;
+  letter-spacing: 0.01em;
+  color: var(--muted);
+  text-transform: uppercase;
+}
+.capability-card h4 {
+  margin: 0;
+  font-size: 15px;
+  font-weight: 750;
+  color: var(--ink);
+  line-height: 1.35;
+}
+.capability-desc {
+  margin: 0;
+  font-size: 13px;
+  line-height: 1.5;
+  color: var(--muted);
+}
+.capability-guidance {
+  margin: 0;
+  padding: 9px 11px;
+  border-radius: 9px;
+  background: var(--surface);
+  border: 1px solid var(--line);
+  font-size: 12.5px;
+  line-height: 1.5;
+  color: var(--ink);
+}
+.capability-card.is-configured .capability-guidance {
+  background: var(--surface-subtle);
+}
+.capability-counts {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  font-size: 12px;
+  font-weight: 650;
+}
+.capability-count-chip {
+  padding: 3px 9px;
+  border-radius: 999px;
+  border: 1px solid var(--line);
+  background: var(--surface);
+  color: var(--muted);
+}
+.capability-count-chip.is-active {
+  background: var(--badge-emerald-bg);
+  border-color: var(--badge-emerald-line);
+  color: var(--badge-emerald-ink);
+}
+.capability-count-chip.is-paused {
+  background: var(--badge-amber-bg);
+  border-color: var(--badge-amber-line);
+  color: var(--badge-amber-ink);
+}
+.capability-missing {
+  display: grid;
+  gap: 6px;
+  font-size: 12px;
+  color: var(--muted);
+}
+.capability-missing-list {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 5px;
+}
+.capability-missing-list code {
+  padding: 2px 7px;
+  border-radius: 6px;
+  background: var(--surface);
+  border: 1px solid var(--line);
+  color: var(--ink);
+  font-size: 11.5px;
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+}
+.capability-actions {
+  margin-top: auto;
+  padding-top: 4px;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+.capability-actions button {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-height: 36px;
+  padding: 6px 12px;
+  font-size: 12.5px;
+}
+
 @media (max-width: 640px) {
   .portal-form, .portal-record { padding: 16px; }
   .portal-unit-selector { padding: 12px 15px; }
@@ -267,4 +486,5 @@
   .portal-action-form { width: 100%; }
   .assistant-page-logo { width: 56px; height: 56px; border-radius: 14px; }
   .assistant-page-logo .green-pet { width: 50px; height: 50px; }
+  .capabilities-panel { padding: 14px; }
 }

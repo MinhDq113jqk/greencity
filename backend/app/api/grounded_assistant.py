@@ -52,10 +52,11 @@ def options(request: Request, unit_id: UUID | None = None, context: UserContext 
     context.assert_role('resident', *ROLES)
     with request.app.state.database.get_session() as session:
         if resident(context):
-            visibility = Unit.id.in_(context.resident_units_for('requests'))
+            allowed_units = set(context.resident_units_for('requests')) | set(context.resident_units_for('finance')) | set(context.resident_units_for('documents')) | set(context.resident_units_for('profile'))
+            visibility = Unit.id.in_(allowed_units)
         else:
             grants = [g for g in context.role_grants if g.role in ROLES
-                and (g.building_id is not None or g.role in {'admin', 'director', 'accountant', 'cleaning'})]
+                and (g.building_id is not None or g.role in {'admin', 'director', 'accountant', 'cleaning', 'technician'})]
             if not grants: raise scope_not_found()
             visibility = or_(*[(Building.id == g.building_id if g.building_id is not None else True) for g in grants])
         units = session.execute(select(Unit, Building).join(Building, Unit.building_id == Building.id)
@@ -63,8 +64,11 @@ def options(request: Request, unit_id: UUID | None = None, context: UserContext 
                 Site.tenant_id == context.tenant_id, visibility).order_by(Building.code, Unit.unit_number)).all()
         if unit_id and not any(unit.id == unit_id for unit, _ in units): raise scope_not_found()
         building_ids = [building.id for unit, building in units if not unit_id or unit.id == unit_id]
-        rows = session.scalars(service.request_query(context).where(
-            *((ServiceRequest.unit_id == unit_id,) if unit_id else ())).order_by(ServiceRequest.created_at.desc()).limit(100))
+        try:
+            rows = list(session.scalars(service.request_query(context).where(
+                *((ServiceRequest.unit_id == unit_id,) if unit_id else ())).order_by(ServiceRequest.created_at.desc()).limit(100)))
+        except AppError:
+            rows = []
         categories = session.scalars(select(ServiceCategory).where(*context.scope_conditions(ServiceCategory),
             ServiceCategory.is_active.is_(True), or_(ServiceCategory.building_id.is_(None), ServiceCategory.building_id.in_(building_ids))))
         return {'knowledge_enabled': request.app.state.settings.assistant_knowledge_enabled,

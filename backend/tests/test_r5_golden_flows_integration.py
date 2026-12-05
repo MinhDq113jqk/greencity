@@ -42,6 +42,7 @@ def seeded_api_case():
     database = Database(settings)
     app = create_app(settings, database)
     usernames = {
+        "admin": "admin_demo",
         "cskh": "cskh_west",
         "cskh_east": "cskh_east",
         "lead": "techlead_west",
@@ -52,7 +53,7 @@ def seeded_api_case():
         "director": "director_west",
     }
     with TestClient(app) as client:
-        auth, identities = {}, {}
+        auth, identities, sites = {}, {}, {}
         for actor, username in usernames.items():
             response = client.post("/api/v1/auth/login", json={
                 "username": username, "password": seeded_password(username),
@@ -61,6 +62,12 @@ def seeded_api_case():
             payload = response.json()
             auth[actor] = {"Authorization": f"Bearer {payload['access_token']}"}
             identities[actor] = payload["user"]["account_id"]
+            sites[actor] = payload["user"]["active_site_id"]
+        if sites["admin"] != sites["director"]:
+            switched = client.post("/api/v1/auth/switch-site", headers=auth["admin"],
+                                   json={"site_id": sites["director"]})
+            assert switched.status_code == 200, switched.text
+            auth["admin"] = {"Authorization": f"Bearer {switched.json()['access_token']}"}
         yield {"client": client, "database": database, "auth": auth, "identities": identities}
     database.close()
 
@@ -103,9 +110,74 @@ def _form_options(case):
     return _call(case, "GET", f"/api/v1/service-request-form-options?building_id={building_id}", "cskh")
 
 
+def _approve_ops_record(case, building_id, kind, title, data, *, maker="admin", approver="director", preview=False, correlation=None):
+    row = _call(
+        case, "POST", "/api/v1/portal/operations/records", maker, status=201,
+        body={"building_id": building_id, "kind": kind, "title": title, "data": data},
+        key=f"r5-ops-{kind.lower()}-{uuid4().hex}", correlation=correlation,
+    )
+    path = f"/api/v1/portal/operations/records/{row['id']}/actions"
+    if preview:
+        row = _call(case, "POST", path, maker, body={"action": "PREVIEW", "expected_version": row["version"], "reason": "Xem trước tác động R5"},
+                    key=f"r5-ops-prev-{uuid4().hex}", correlation=correlation)
+    row = _call(case, "POST", path, maker, body={"action": "SUBMIT", "expected_version": row["version"], "reason": "Trình duyệt R5"},
+                key=f"r5-ops-sub-{uuid4().hex}", correlation=correlation)
+    return _call(case, "POST", path, approver, body={"action": "APPROVE", "expected_version": row["version"], "reason": "Phê duyệt độc lập R5"},
+                 key=f"r5-ops-app-{uuid4().hex}", correlation=correlation)
+
+
+def _prepare_api_workforce(case, building_id, token):
+    catalogs = []
+    for catalog, code in (("TEAM", "R5Team"), ("POSITION", "R5Pos"), ("TERRITORY", "R5Zone")):
+        row = _approve_ops_record(
+            case, building_id, "MASTER_DATA", f"R5 {catalog}",
+            {"code": f"{catalog}-{uuid4().hex[:8]}", "revision": 1, "valid_from": "2025-01-01",
+             "body": "Danh mục nhân sự R5", "confirmed_rule_reference": "R5-CAT",
+             "catalog": catalog, "entries": [{"code": code, "name": code}]},
+            correlation=token,
+        )
+        catalogs.append(row["id"])
+    now = datetime.now(UTC)
+    windows = {
+        "tech": ("repair", (now - timedelta(days=2)).isoformat(), (now + timedelta(days=10)).isoformat()),
+        "cleaner": ("cleaning", (now - timedelta(hours=2)).isoformat(), (now + timedelta(hours=12)).isoformat()),
+        "security": ("security", (now - timedelta(hours=2)).isoformat(), (now + timedelta(hours=12)).isoformat()),
+    }
+    for actor, (skill, starts_at, ends_at) in windows.items():
+        staff = _approve_ops_record(
+            case, building_id, "STAFF", f"R5 staff {actor}",
+            {"account_id": case["identities"][actor], "team": "R5Team", "position": "R5Pos",
+             "territory": "R5Zone", "catalog_ids": catalogs, "skills": [skill]},
+            correlation=token,
+        )
+        _approve_ops_record(
+            case, building_id, "ROSTER", f"R5 roster {actor}",
+            {"staff_id": staff["id"], "starts_at": starts_at, "ends_at": ends_at,
+             "required_skill": skill, "task": f"Ca trực R5 {actor}"},
+            correlation=token,
+        )
+
+
+def _accept_api_work(case, worker_actor, target_id, *, technical=False, correlation=None):
+    inbox = _call(case, "GET", "/api/v1/portal/operations/my-work", worker_actor, correlation=correlation)
+    offer = next(
+        r for r in inbox["items"]
+        if r["kind"] == "WORK_ASSIGNMENT" and r["status"] == "APPROVED" and r["data"]["target_id"] == str(target_id)
+    )
+    body = (
+        {"action": "ACCEPT_TECHNICAL_WORK", "expected_version": offer["version"], "reason": "Xác nhận nhận phiếu kỹ thuật R5."}
+        if technical else
+        {"action": "ACCEPT_WORK", "expected_version": offer["version"], "reason": "Xác nhận tiếp nhận công việc R5.",
+         "data": {"result": "Đã tiếp nhận phân công R5", "evidence_reference": f"R5-ACK-{offer['id']}"}}
+    )
+    _call(case, "POST", f"/api/v1/portal/operations/my-work/{offer['id']}/acknowledge", worker_actor,
+          body=body, key=f"r5-ack-{uuid4().hex}", correlation=correlation)
+
+
 def _flow_customer_to_cash(case, token):
     options = _form_options(case)
     building = options["buildings"][0]
+    _prepare_api_workforce(case, building["id"], token)
     category = next(item for item in options["categories"] if item["building_id"] in {None, building["id"]})
     unit = next(item for item in options["units"] if item["building_id"] == building["id"])
     request_body = {
@@ -129,6 +201,8 @@ def _flow_customer_to_cash(case, token):
     work_order = _call(case, "POST", f"/api/v1/work-orders/{work_order['id']}/assign", "lead",
                        body={"assignee_id": case["identities"]["tech"], "expected_version": work_order["version"]},
                        correlation=token)
+    _accept_api_work(case, "tech", work_order["id"], technical=True, correlation=token)
+    work_order = _work_order(case, work_order["id"], "tech")
     work_order = _call(case, "POST", f"/api/v1/work-orders/{work_order['id']}/start", "tech",
                        body={"expected_version": work_order["version"]}, correlation=token)
     evidence = _call(case, "POST", f"/api/v1/work-orders/{work_order['id']}/evidence", "tech", status=201,
@@ -153,7 +227,7 @@ def _flow_customer_to_cash(case, token):
     work_order = _call(case, "POST", f"/api/v1/work-orders/{work_order['id']}/accept", "lead",
                        body={"expected_version": work_order["version"], "mode": "TECHNICAL"}, correlation=token)
     work_order = _call(case, "POST", f"/api/v1/work-orders/{work_order['id']}/close", "lead",
-                       body={"expected_version": work_order["version"], "csat_score": 5}, correlation=token)
+                       body={"expected_version": work_order["version"]}, correlation=token)
     request_view = _call(case, "GET", f"/api/v1/service-requests/{created['id']}", "cskh")
     closed_request = _call(case, "POST", f"/api/v1/service-requests/{created['id']}/close", "cskh",
                            body={"expected_version": request_view["version"], "csat_score": 5}, correlation=token)
@@ -167,6 +241,11 @@ def _flow_customer_to_cash(case, token):
                    body={"building_id": account["building_id"], "code": f"R5-FEE-{unique}", "name": "Phí R5 oracle",
                          "effective_from": "2099-03-01", "unit_rate_vnd": 10_000, "rounding_unit_vnd": 1},
                    key="r5-flow-billing-policy", correlation=token)
+    _approve_ops_record(
+        case, account["building_id"], "FEE_PUBLICATION", f"Công bố biểu phí R5 {unique}",
+        {"fee_version_id": policy["versions"][0]["id"], "evidence_reference": f"R5-PUB-{unique}"},
+        maker="accountant", approver="director", preview=True, correlation=token,
+    )
     period = _call(case, "POST", "/api/v1/billing/periods", "accountant", status=201,
                    body={"building_id": account["building_id"], "period_key": "2099-03", "period_start": "2099-03-01",
                          "period_end": "2099-03-31", "cutoff_at": "2099-03-31T23:59:00Z"},
@@ -177,7 +256,19 @@ def _flow_customer_to_cash(case, token):
                 key="r5-flow-billing-run", correlation=token)
     assert _call(case, "POST", "/api/v1/billing/runs", "accountant", status=201, body=run_body,
                  key="r5-flow-billing-run", correlation=token) == run
-    assert run["status"] == "POSTED"
+    assert run["status"] == "REVIEW"
+    reviews = _call(case, "GET", "/api/v1/portal/finance/reviews", "accountant", correlation=token)["items"]
+    review = next(item for item in reviews if item["billing_run_id"] == run["id"])
+    review = _call(case, "POST", f"/api/v1/portal/finance/reviews/{review['id']}/actions", "accountant",
+                   body={"action": "SUBMIT", "expected_version": review["version"], "reason": "Trình duyệt kỳ R5"},
+                   key=f"r5-rev-sub-{uuid4().hex}", correlation=token)
+    review = _call(case, "POST", f"/api/v1/portal/finance/reviews/{review['id']}/actions", "director",
+                   body={"action": "APPROVE", "expected_version": review["version"], "reason": "Duyệt kỳ R5"},
+                   key=f"r5-rev-app-{uuid4().hex}", correlation=token)
+    review = _call(case, "POST", f"/api/v1/portal/finance/reviews/{review['id']}/actions", "accountant",
+                   body={"action": "ISSUE", "expected_version": review["version"], "reason": "Phát hành hóa đơn R5"},
+                   key=f"r5-rev-iss-{uuid4().hex}", correlation=token)
+    assert review["status"] == "ISSUED"
     invoices = _call(case, "GET", "/api/v1/billing/invoices", "accountant")["items"]
     invoice = next(item for item in invoices if item["accounting_period_id"] == period["id"] and item["billing_account_id"] == account["id"])
     assert {item["source_pending_charge_id"] for item in invoice["items"] if item["source_pending_charge_id"]} == {decided["id"]}
@@ -235,6 +326,8 @@ def _flow_maintenance_to_history(case, building_id, unit_id, token):
     work_order = _call(case, "POST", f"/api/v1/work-orders/{work_order['id']}/assign", "lead",
                        body={"assignee_id": case["identities"]["tech"], "expected_version": work_order["version"]},
                        correlation=token)
+    _accept_api_work(case, "tech", work_order["id"], technical=True, correlation=token)
+    work_order = _work_order(case, work_order["id"], "tech")
     work_order = _call(case, "POST", f"/api/v1/work-orders/{work_order['id']}/start", "tech",
                        body={"expected_version": work_order["version"]}, correlation=token)
     checklist = work_order["checklist"][0]
@@ -257,16 +350,21 @@ def _flow_maintenance_to_history(case, building_id, unit_id, token):
     assert rejected.status_code == 404 and rejected.json()["error"]["code"] == "ERR-SCOPE-NOTFOUND"
 
 
-def _flow_cleaning_to_case(case, token):
-    route = _call(case, "GET", "/api/v1/cleaning/routes", "director")[0]
+def _flow_cleaning_to_case(case, building_id, token):
+    routes = _call(case, "GET", "/api/v1/cleaning/routes", "director")
+    route = next((item for item in routes if item.get("building_id") == building_id), routes[0])
+    now = datetime.now(UTC)
     shift = _call(case, "POST", "/api/v1/cleaning/shifts", "director", status=201,
-                  body={"route_id": route["id"], "scheduled_start_at": "2099-02-01T08:00:00Z", "scheduled_end_at": "2099-02-01T12:00:00Z"},
+                  body={"route_id": route["id"],
+                        "scheduled_start_at": (now - timedelta(hours=1)).isoformat(),
+                        "scheduled_end_at": (now + timedelta(hours=3)).isoformat()},
                   key="r5-flow-cleaning-shift", correlation=token)
     task = shift["tasks"][0]
     task = _call(case, "POST", f"/api/v1/cleaning/tasks/{task['id']}/assign", "director",
                  body={"assignee_id": case["identities"]["cleaner"], "expected_version": task["version"]}, correlation=token)
+    _accept_api_work(case, "cleaner", task["id"], correlation=token)
     task = _call(case, "POST", f"/api/v1/cleaning/tasks/{task['id']}/start", "cleaner",
-                 body={"expected_version": task["version"]}, correlation=token)
+                 body={"expected_version": task["version"] + 1}, correlation=token)
     for index in range(len(task["checklist"])):
         checklist = task["checklist"][index]
         task = _call(case, "PATCH", f"/api/v1/cleaning/tasks/{task['id']}/checklist/{checklist['id']}", "cleaner",
@@ -280,19 +378,26 @@ def _flow_cleaning_to_case(case, token):
     assert submitted["rework_case_id"] and submitted["rework_work_order_id"]
 
 
-def _flow_patrol_to_incident(case, token):
-    point = _call(case, "GET", "/api/v1/security/patrol-points", "director")[0]
+def _flow_patrol_to_incident(case, building_id, token):
+    points = _call(case, "GET", "/api/v1/security/patrol-points", "director")
+    point = next((item for item in points if item.get("building_id") == building_id), points[0])
+    now = datetime.now(UTC)
     security_shift = _call(case, "POST", "/api/v1/security/shifts", "director", status=201,
                            body={"building_id": point["building_id"], "assignee_id": case["identities"]["security"],
-                                 "scheduled_start_at": "2099-02-02T08:00:00Z", "scheduled_end_at": "2099-02-02T12:00:00Z",
-                                 "patrol_windows": [{"patrol_point_id": point["id"], "window_start_at": "2099-02-02T09:00:00Z", "window_end_at": "2099-02-02T10:00:00Z"}]},
+                                 "scheduled_start_at": (now - timedelta(hours=1)).isoformat(),
+                                 "scheduled_end_at": (now + timedelta(hours=3)).isoformat(),
+                                 "patrol_windows": [{"patrol_point_id": point["id"],
+                                                     "window_start_at": (now - timedelta(minutes=30)).isoformat(),
+                                                     "window_end_at": (now + timedelta(hours=2)).isoformat()}]},
                            key="r5-flow-security-shift", correlation=token)
+    _accept_api_work(case, "security", security_shift["id"], correlation=token)
     security_shift = _call(case, "POST", f"/api/v1/security/shifts/{security_shift['id']}/start", "security",
-                           body={"expected_version": security_shift["version"]}, correlation=token)
+                           body={"expected_version": security_shift["version"] + 1}, correlation=token)
     window = security_shift["patrol_windows"][0]
     incident = _call(case, "POST", "/api/v1/security/incidents", "security", status=201,
                      body={"patrol_window_id": window["id"], "incident_type": "FIRE", "severity": "HIGH",
-                           "title": "Khói tại sảnh", "description": "Phát hiện khói khi tuần tra.", "occurred_at": "2099-02-02T09:15:00Z"},
+                           "title": "Khói tại sảnh", "description": "Phát hiện khói khi tuần tra.",
+                           "occurred_at": now.isoformat()},
                      key="r5-flow-security-incident", correlation=token)
     incident = _call(case, "POST", f"/api/v1/security/incidents/{incident['id']}/evidence", "security", status=201,
                      body={"evidence_type": "NOTE", "description": "Đã cô lập khu vực và ghi nhận hiện trường."},
@@ -351,11 +456,11 @@ def test_ac45_five_golden_flows_api_only_with_scope_audit_retry_and_invariants(s
     flow1, flow2, flow3, flow4 = uuid4(), uuid4(), uuid4(), uuid4()
     building, unit = _flow_customer_to_cash(case, flow1)
     _flow_maintenance_to_history(case, building["id"], unit["id"], flow2)
-    _flow_cleaning_to_case(case, flow3)
-    _flow_patrol_to_incident(case, flow4)
+    _flow_cleaning_to_case(case, building["id"], flow3)
+    _flow_patrol_to_incident(case, building["id"], flow4)
     _assert_financial_invariants(case)
     _flow_control_and_audit(case, (flow1, flow2, flow3, flow4))
-    assert {"ServiceRequestCreated", "WorkOrderClosed", "PendingChargeApproved", "BillingRunCompleted", "PaymentReceived", "PaymentAllocated", "ServiceRequestClosed"} <= _audit_types(case, flow1)
+    assert {"ServiceRequestCreated", "WorkOrderClosed", "PendingChargeApproved", "BillingDraftCalculated", "PortalCommand", "PaymentReceived", "PaymentAllocated", "ServiceRequestClosed"} <= _audit_types(case, flow1)
     assert {"AssetCreated", "MaintenancePlanCreated", "WorkOrderCompleted"} <= _audit_types(case, flow2)
     assert {"CleaningReworkCaseOpened"} <= _audit_types(case, flow3)
     assert {"SecurityIncidentCreated", "SecurityIncidentTransitioned"} <= _audit_types(case, flow4)

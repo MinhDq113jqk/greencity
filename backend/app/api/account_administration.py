@@ -235,7 +235,10 @@ def account_action(identifier: UUID, body: PortalAction, request: Request, conte
                     raise ValueError()
             except (TypeError, ValueError, AttributeError):
                 raise AppError('ERR-ROLE-EFFECTIVITY', 'Hiệu lực quyền cần múi giờ, hạn kết thúc sau bắt đầu và chưa hết hạn.', 422) from None
-            session.execute(delete(AccountRole).where(AccountRole.account_id == target.id, AccountRole.site_id == context.assert_active_site()))
+            session.execute(delete(AccountRole).where(
+                AccountRole.account_id == target.id,
+                or_(AccountRole.site_id == context.assert_active_site(), AccountRole.site_id.is_(None)),
+            ))
             session.add(AccountRole(account_id=target.id, role=role, site_id=context.assert_active_site(), building_id=building_id, valid_from=starts, valid_to=ends))
         else:
             raise AppError('ERR-STATE-TRANSITION', 'Thao tác tài khoản không hợp lệ.', 409)

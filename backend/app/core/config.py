@@ -10,6 +10,7 @@ from sqlalchemy.engine import URL, make_url
 
 BACKEND_ROOT = Path(__file__).resolve().parents[2]
 ENV_FILE = None if os.getenv("GREENCITY_DISABLE_DOTENV") == "1" else (BACKEND_ROOT / '.env', BACKEND_ROOT / '.local' / 'application.env')
+DEFAULT_PAYMENT_DUE_DAYS = 15
 
 
 class Settings(BaseSettings):
@@ -98,6 +99,7 @@ class Settings(BaseSettings):
     portal_public_url: str = "http://localhost:5173"
     recovery_token_ttl_seconds: int = Field(default=900, ge=300, le=3600)
     booking_hold_seconds: int = Field(default=1800, ge=300, le=86400)
+    payment_due_days: int = Field(default=DEFAULT_PAYMENT_DUE_DAYS, ge=0, le=90)
     smtp_enabled: bool = False
     smtp_host: str = ""
     smtp_port: int = Field(default=587, ge=1, le=65535)

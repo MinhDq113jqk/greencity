@@ -115,7 +115,8 @@ def eligible_workers(request: Request, building_id: UUID, target_id: UUID, targe
     if target_type not in ('WORK_ORDER', 'CLEANING', 'SECURITY'):
         raise AppError('ERR-WORK-TYPE', 'Loại công việc không hợp lệ.', 422)
     with request.app.state.database.get_session() as session:
-        building_scope(session, context, building_id, (*MANAGEMENT, 'technical_lead'))
+        allowed_roles = ('admin', 'director', 'technical_lead') if target_type == 'WORK_ORDER' else ('admin', 'director')
+        building_scope(session, context, building_id, allowed_roles)
         rosters = session.scalars(select(OperationsRecord).where(*context.scope_conditions(OperationsRecord), OperationsRecord.building_id == building_id, OperationsRecord.kind == 'ROSTER', OperationsRecord.status.in_(('APPROVED', 'IN_PROGRESS')))).all()
         items = []
         for roster in rosters:

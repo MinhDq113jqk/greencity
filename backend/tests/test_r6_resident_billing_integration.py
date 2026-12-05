@@ -404,3 +404,35 @@ def test_resident_billing_rejects_invalid_or_revoked_scope(resident_billing_case
     _scope_error(case["client"].get(
         "/api/v1/resident/billing/summary", headers=_headers(case, "revoked"), params={"as_of": cutoff},
     ))
+
+
+def test_resident_billing_hides_void_invoices_and_uses_vietnam_business_date(resident_billing_case):
+    case = resident_billing_case
+    own = case["records"]["resident"]
+    with case["database"].get_session() as session:
+        void_inv = BillingInvoice(
+            tenant_id=case["tenant"].id, site_id=case["site"].id, building_id=own["account"].building_id,
+            billing_account_id=own["account"].id, billing_run_id=own["invoice"].billing_run_id,
+            accounting_period_id=own["invoice"].accounting_period_id, invoice_number="INV-R6-VOID-01",
+            supplemental=True, issued_on=date(2026, 1, 12), due_on=date(2026, 1, 27),
+            status="VOID", total_vnd=50_000, outstanding_vnd=0,
+        )
+        vn_early_inv = BillingInvoice(
+            tenant_id=case["tenant"].id, site_id=case["site"].id, building_id=own["account"].building_id,
+            billing_account_id=own["account"].id, billing_run_id=own["invoice"].billing_run_id,
+            accounting_period_id=own["invoice"].accounting_period_id, invoice_number="INV-R6-VN-DAY",
+            supplemental=True, issued_on=date(2026, 2, 1), due_on=date(2026, 2, 16),
+            status="ISSUED", total_vnd=80_000, outstanding_vnd=80_000,
+        )
+        session.add_all([void_inv, vn_early_inv])
+        session.commit()
+    # 2026-02-01 01:00+07:00 is 2026-01-31 18:00Z; Vietnam business date is already 2026-02-01.
+    early_vn = datetime(2026, 2, 1, 1, 0, tzinfo=timezone(timedelta(hours=7)))
+    resp = case["client"].get(
+        "/api/v1/resident/billing/invoices", headers=_headers(case, "resident"),
+        params={"as_of": _as_of(early_vn.astimezone(UTC))},
+    )
+    assert resp.status_code == 200, resp.text
+    numbers = [item["invoice_number"] for item in resp.json()["items"]]
+    assert "INV-R6-VOID-01" not in numbers
+    assert "INV-R6-VN-DAY" in numbers

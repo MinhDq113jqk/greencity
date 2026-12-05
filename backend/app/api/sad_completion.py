@@ -37,7 +37,11 @@ def completion_options(request:Request,building_id:UUID | None=None,context:User
         if building_id is None:
             return {'accounts':accounts,'categories':[],'requests':[],'csv_batches':[],'loader_batches':[],'max_recent_batches':200}
         categories=[{'id':str(r.id),'label':r.name} for r in session.scalars(select(ServiceCategory).where(*context.scope_conditions(ServiceCategory),ServiceCategory.is_active.is_(True),or_(ServiceCategory.building_id.is_(None),ServiceCategory.building_id==building_id)))]
-        requests=[{'id':str(r.id),'label':r.code+' · '+r.title} for r in session.scalars(select(ServiceRequest).where(*context.scope_conditions(ServiceRequest),ServiceRequest.building_id==building_id).order_by(ServiceRequest.created_at.desc()).limit(200))]
+        req_clauses = [*context.scope_conditions(ServiceRequest), ServiceRequest.building_id==building_id]
+        if not context.matching_grants(frozenset(MANAGEMENT), building_id):
+            from app.services.request_routing import technical_lead_visibility_clause
+            req_clauses.append(technical_lead_visibility_clause(context))
+        requests=[{'id':str(r.id),'label':r.code+' · '+r.title} for r in session.scalars(select(ServiceRequest).where(*req_clauses).order_by(ServiceRequest.created_at.desc()).limit(200))]
         csv=[{'id':str(r.id),'label':r.source_filename+' · '+r.status,'status':r.status,'applied_rows':r.applied_rows} for r in session.scalars(select(ImportRun).where(*context.scope_conditions(ImportRun),ImportRun.building_id==building_id).order_by(ImportRun.created_at.desc()).limit(200))]
         loaders=[]
         for run in session.scalars(select(SubmissionImportRun).order_by(SubmissionImportRun.created_at.desc()).limit(200)):
@@ -91,17 +95,21 @@ def revision(identifier: UUID, body: ContentRevision, request: Request, context:
 
 @router.get('/content/{identifier}/chain')
 def chain(identifier: UUID, request: Request, unit_id: UUID | None = None, context: UserContext = Depends(get_current_user_context)):
+    from app.services.grounded_assistant import _row_allowed_for_actor
     with request.app.state.database.get_session() as session:
+        is_manager = not resident(context) and any(r in MANAGEMENT for r in context.roles)
         if resident(context):
             unit = unit_for(session, context, unit_id, 'documents')
             row = session.scalar(select(PortalContent).where(PortalContent.id == identifier, *context.scope_conditions(PortalContent)))
-            if not row or row.status not in ('PUBLISHED','CLOSED','WITHDRAWN') or row.publish_at > utc_now() or row.building_id not in (None, unit.building_id) or row.unit_id not in (None,unit.id): raise scope_not_found()
-        else: row = scoped(session, context, PortalContent, identifier)
+            if not row or row.status not in ('PUBLISHED','CLOSED','WITHDRAWN') or row.publish_at > utc_now() or row.building_id not in (None, unit.building_id) or row.unit_id not in (None,unit.id) or not _row_allowed_for_actor(row, context): raise scope_not_found()
+        else:
+            row = scoped(session, context, PortalContent, identifier)
+            if not is_manager and not _row_allowed_for_actor(row, context): raise scope_not_found()
         items = []; seen = set()
         while row.previous_id and row.id not in seen:
             seen.add(row.id); row = session.get(PortalContent, row.previous_id)
         while row and row.id not in {r['id'] for r in items}:
-            if not resident(context) or row.status in ('PUBLISHED','CLOSED','WITHDRAWN') and row.publish_at <= utc_now(): items.append(view(row))
+            if (is_manager or _row_allowed_for_actor(row, context)) and (not resident(context) or row.status in ('PUBLISHED','CLOSED','WITHDRAWN') and row.publish_at <= utc_now()): items.append(view(row))
             row = session.scalar(select(PortalContent).where(PortalContent.previous_id == row.id))
         return {'items':items}
 
@@ -181,16 +189,23 @@ def policy_action(identifier: UUID, body: PortalAction, request: Request, contex
 @router.get('/requests/{identifier}/control')
 def request_control(identifier: UUID, request: Request, context: UserContext = Depends(get_current_user_context)):
     from app.models.service import ServiceRequest
+    from app.services.request_routing import can_technical_lead_view_request
     with request.app.state.database.get_session() as session:
         row = load(session,context,ServiceRequest,identifier,SERVICE_ROLES)
+        if not context.matching_grants(frozenset(MANAGEMENT), row.building_id) and not can_technical_lead_view_request(session, context, row):
+            raise scope_not_found()
         return {**view(row), 'sla_deadline':sla_deadline(row)}
 
 
 @router.post('/requests/{identifier}/control')
 def request_action(identifier: UUID, body: PortalAction, request: Request, context: UserContext = Depends(get_current_user_context), key: str = Header(..., alias='Idempotency-Key')):
     from app.models.service import ServiceRequest
+    from app.services.request_routing import can_technical_lead_view_request
     def execute(session):
-        row = load(session,context,ServiceRequest,identifier,SERVICE_ROLES,lock=True); require_version(row.version,body.expected_version)
+        row = load(session,context,ServiceRequest,identifier,SERVICE_ROLES,lock=True)
+        if not context.matching_grants(frozenset(MANAGEMENT), row.building_id) and not can_technical_lead_view_request(session, context, row):
+            raise scope_not_found()
+        require_version(row.version,body.expected_version)
         state(row,('NEW','TRIAGED','IN_PROGRESS','WAITING_INFO','RESOLVED'))
         now = utc_now(); pauses = list(row.sla_pauses or []); handoff = row.handoff or {}
         if body.action == 'PAUSE':
@@ -211,7 +226,8 @@ def request_action(identifier: UUID, body: PortalAction, request: Request, conte
             if not isinstance(department,str) or not 3 <= len(department) <= 200: raise AppError('ERR-CONTROL-INPUT','Cần tổ/bộ phận nhận.',422)
             assert_owner(session,context,target,row.building_id)
             if target == row.owner_account_id: raise AppError('ERR-HANDOFF-SAME','Người nhận đã phụ trách.',409)
-            row.handoff = {'status':'PENDING','previous':handoff, 'from_id':str(row.owner_account_id),'to_id':str(target),'department':department,
+            routing_keys = {k: v for k, v in handoff.items() if k.startswith('routing_')}
+            row.handoff = {**routing_keys, 'status':'PENDING','previous':handoff, 'from_id':str(row.owner_account_id),'to_id':str(target),'department':department,
                 'requested_by':str(context.account_id),'requested_at':now.isoformat(),'reason':body.reason,
                 'due_at':(now+timedelta(minutes=(row.sla_policy_snapshot or {}).get('handoff_minutes',60))).isoformat()}
         elif body.action == 'ACK':
@@ -234,7 +250,11 @@ def quality(request: Request, building_id: UUID, context: UserContext = Depends(
     from app.models.service import ServiceRequest, CaseRecord
     with request.app.state.database.get_session() as session:
         building_scope(session,context,building_id,SERVICE_ROLES)
-        rows = session.scalars(select(ServiceRequest).where(*context.scope_conditions(ServiceRequest),ServiceRequest.building_id==building_id)).all()
+        req_clauses = [*context.scope_conditions(ServiceRequest), ServiceRequest.building_id==building_id]
+        if not context.matching_grants(frozenset(MANAGEMENT), building_id):
+            from app.services.request_routing import technical_lead_visibility_clause
+            req_clauses.append(technical_lead_visibility_clause(context))
+        rows = session.scalars(select(ServiceRequest).where(*req_clauses)).all()
         groups = {}
         for row in rows:
             key = row.repeat_cause or 'UNCLASSIFIED'
@@ -331,6 +351,10 @@ def source_view(session,context,source,identifier,*,expected_building=None):
     if not spec:raise scope_not_found()
     model,roles=spec;row=load(session,context,model,identifier,roles)
     if expected_building and row.building_id!=expected_building:raise scope_not_found()
+    if source=='service_requests' and not context.matching_grants(frozenset(MANAGEMENT), row.building_id):
+        from app.services.request_routing import can_technical_lead_view_request
+        if not can_technical_lead_view_request(session, context, row):
+            raise scope_not_found()
     if source=='operations_records':
         from app.services.operations_records import definition
         _,specific=definition(row.kind);context.assert_building_role(row.building_id,*specific)
@@ -344,7 +368,12 @@ def source_view(session,context,source,identifier,*,expected_building=None):
     if source in ('portal_fee_sources','portal_deposits'):
         target={'PARKING':'resident_vehicles','BOOKING':'resident_bookings','SERVICE':'resident_service_enrollments','METER':'operational_meter_readings'}.get(data['source_kind'])
         if target:fields['source_id']=target
-    if source=='finance_commands':fields['target_id']='payments'
+    if source=='finance_commands':
+        kind_target={'CREDIT':'billing_invoices','WRITE_OFF':'billing_invoices','INVOICE_VOID':'billing_invoices',
+            'PAYMENT_REFUND':'payments','PAYMENT_REVERSE':'payments','ALLOCATE':'payments',
+            'DEPOSIT_DEDUCT':'portal_deposits','DEPOSIT_RELEASE':'portal_deposits','DEPOSIT_REFUND':'portal_deposits'}.get(data.get('kind'))
+        if kind_target:fields['target_id']=kind_target
+        else:fields.pop('target_id',None)
     for field,target in fields.items():
         value=data.get(field) or nested.get(field)
         if value and target in source_catalog():
@@ -389,11 +418,92 @@ def source_detail(source:str,identifier:UUID,request:Request,context:UserContext
     with request.app.state.database.get_session() as session:return source_view(session,context,source,identifier)
 
 
+def _secret_present(field) -> bool:
+    if not field:
+        return False
+    value = field.get_secret_value().strip()
+    return bool(value) and not value.lower().startswith(('replace_', 'your_', 'change_me'))
+
+
+def _vnpay_missing(settings, tenant_id) -> list[str]:
+    from urllib.parse import urlsplit
+
+    missing = []
+    if not settings.vnpay_enabled:
+        missing.append('VNPAY_ENABLED')
+    if not settings.vnpay_tmn_code:
+        missing.append('VNPAY_TMN_CODE')
+    if not settings.vnpay_hash_secret:
+        missing.append('VNPAY_HASH_SECRET')
+    if settings.vnpay_tenant_id != tenant_id:
+        missing.append('VNPAY_TENANT_ID')
+    if settings.vnpay_service_account_id is None:
+        missing.append('VNPAY_SERVICE_ACCOUNT_ID')
+    if not settings.vnpay_return_url:
+        missing.append('VNPAY_RETURN_URL')
+    else:
+        callback = urlsplit(settings.vnpay_return_url)
+        if callback.scheme != 'https' and not (settings.app_env != 'production' and callback.hostname in {'localhost', '127.0.0.1'}):
+            missing.append('VNPAY_RETURN_URL (HTTPS)')
+    target = urlsplit(settings.vnpay_payment_url)
+    if (target.scheme != 'https' or target.username or target.password or target.query or target.fragment
+            or target.hostname not in {'sandbox.vnpayment.vn', 'pay.vnpay.vn'}):
+        missing.append('VNPAY_PAYMENT_URL')
+    return missing
+
+
+def _vietqr_missing(settings, tenant_id) -> list[str]:
+    import re
+    from app.services.vietqr import secret_value
+
+    missing = []
+    if not settings.vietqr_enabled:
+        missing.append('VIETQR_ENABLED')
+    if tenant_id is None or settings.vietqr_tenant_id != tenant_id:
+        missing.append('VIETQR_TENANT_ID')
+    if settings.vietqr_service_account_id is None:
+        missing.append('VIETQR_SERVICE_ACCOUNT_ID')
+    if (settings.app_env == 'production') != (settings.vietqr_environment == 'production'):
+        missing.append('VIETQR_ENVIRONMENT')
+    if not settings.vietqr_api_username:
+        missing.append('VIETQR_API_USERNAME')
+    if not secret_value(settings.vietqr_api_password):
+        missing.append('VIETQR_API_PASSWORD')
+    if not re.fullmatch(r'[A-Za-z0-9]{2,16}', settings.vietqr_bank_code):
+        missing.append('VIETQR_BANK_CODE')
+    if not re.fullmatch(r'[A-Za-z0-9]{1,64}', secret_value(settings.vietqr_bank_account)):
+        missing.append('VIETQR_BANK_ACCOUNT')
+    if not re.fullmatch(r"[A-Za-z0-9 .&'-]{1,100}", settings.vietqr_bank_name_on_account):
+        missing.append('VIETQR_BANK_NAME_ON_ACCOUNT')
+    if not settings.vietqr_callback_username or ':' in settings.vietqr_callback_username:
+        missing.append('VIETQR_CALLBACK_USERNAME')
+    if len(secret_value(settings.vietqr_callback_password).encode()) < 32:
+        missing.append('VIETQR_CALLBACK_PASSWORD')
+    if len(secret_value(settings.vietqr_callback_signing_key).encode()) < 32:
+        missing.append('VIETQR_CALLBACK_SIGNING_KEY')
+    return missing
+
+
+def _smtp_missing(settings) -> list[str]:
+    missing = []
+    if not settings.smtp_enabled:
+        missing.append('SMTP_ENABLED')
+    if not settings.smtp_host or any(c in settings.smtp_host for c in '\r\n'):
+        missing.append('SMTP_HOST')
+    if not settings.smtp_from_email or any(c in settings.smtp_from_email for c in '\r\n'):
+        missing.append('SMTP_FROM_EMAIL')
+    if settings.smtp_username and not settings.smtp_password:
+        missing.append('SMTP_PASSWORD')
+    return missing
+
+
 @router.get('/capabilities')
 def capabilities(request:Request,context:UserContext=Depends(get_current_user_context)):
     context.assert_role('admin','director','cskh','accountant','technical_lead','technician','security','cleaning','resident')
     settings=request.app.state.settings
-    from app.services.vnpay import require_configuration
+    is_admin=any(role in {'admin','director'} for role in context.roles)
+    from app.services.vnpay import require_configuration as require_vnpay
+    from app.services.vietqr import require_configuration as require_vietqr
     from app.services.portal_mail import require_smtp
     def configured(check):
         try:check()
@@ -403,13 +513,154 @@ def capabilities(request:Request,context:UserContext=Depends(get_current_user_co
     from app.models.unit import Unit
     from app.services.resident_portal import resident, staff_conditions
     with request.app.state.database.get_session() as session:
-        allowed = [IntegrationEndpoint.building_id.in_(select(Unit.building_id).where(Unit.id.in_(context.resident_unit_ids)))] if resident(context) else list(staff_conditions(context, IntegrationEndpoint, ('admin','director','cskh','accountant','technical_lead','security','cleaning')))
-        endpoints = session.scalars(select(IntegrationEndpoint).where(*context.scope_conditions(IntegrationEndpoint), *allowed, IntegrationEndpoint.status == 'ACTIVE')).all()
-        def exchange_status(kinds):
-            selected = [r for r in endpoints if r.kind in kinds]
-            return 'CONFIGURED' if selected else 'NOT_CONFIGURED'
-    return {'items':[{'name':'VNPay','status':configured(lambda:require_configuration(settings,context.tenant_id))},
-        {'name':'SMTP email','status':configured(lambda:require_smtp(settings))},
-        {'name':'Kiểm soát ra vào qua hợp đồng JSON','status':exchange_status(('ACCESS','PARKING'))},
-        {'name':'Trao đổi kế toán qua hợp đồng JSON','status':exchange_status(('ACCOUNTING',))},
-        {'name':'Trợ lý có nguồn tham chiếu','status':'CONFIGURED'}]}
+        allowed = [IntegrationEndpoint.building_id.in_(select(Unit.building_id).where(Unit.id.in_(context.resident_unit_ids)))] if resident(context) else list(staff_conditions(context, IntegrationEndpoint, ('admin','director','cskh','accountant','technical_lead','technician','security','cleaning')))
+        endpoints = session.scalars(select(IntegrationEndpoint).where(*context.scope_conditions(IntegrationEndpoint), *allowed)).all()
+
+    def env_item(key, name, category, status, description, missing_keys, configured_detail):
+        shown_missing = missing_keys if is_admin and status != 'CONFIGURED' else []
+        if status == 'CONFIGURED':
+            guidance = configured_detail
+        elif is_admin:
+            guidance = 'Thiết lập biến môi trường máy chủ (backend/.env) rồi khởi động lại dịch vụ.'
+        else:
+            guidance = 'Liên hệ quản trị viên để cấu hình kết nối này trên máy chủ.'
+        return {
+            'key': key,
+            'name': name,
+            'status': status,
+            'category': category,
+            'config_mode': 'SERVER_ENV',
+            'description': description,
+            'guidance': guidance,
+            'missing_keys': shown_missing,
+            'active_count': None,
+            'disabled_count': None,
+            'endpoint_kinds': [],
+            'target_operation': None,
+        }
+
+    def exchange_item(key, name, kinds, description):
+        matching = [r for r in endpoints if r.kind in kinds]
+        active = [r for r in matching if r.status == 'ACTIVE']
+        disabled = [r for r in matching if r.status != 'ACTIVE']
+        status = 'CONFIGURED' if active else 'NOT_CONFIGURED'
+        if active:
+            guidance = f'Đang có {len(active)} kênh hoạt động theo chuẩn GREENCITY-JSON-1 trong phạm vi.'
+        elif disabled and is_admin:
+            guidance = f'Đã tạo {len(disabled)} kênh nhưng đang tạm dừng. Mở Hệ thống kết nối → Thiết lập & trao đổi dữ liệu để bật Hoạt động.'
+        elif is_admin:
+            guidance = 'Vào Vận hành & nguồn lực → Hệ thống kết nối, tạo kênh rồi mở Thiết lập & trao đổi dữ liệu để bật Hoạt động.'
+        else:
+            guidance = 'Chưa có kênh trao đổi đang hoạt động trong phạm vi. Liên hệ quản trị viên hoặc giám đốc vận hành.'
+        return {
+            'key': key,
+            'name': name,
+            'status': status,
+            'category': 'EXCHANGE',
+            'config_mode': 'PORTAL_EXCHANGE',
+            'description': description,
+            'guidance': guidance,
+            'missing_keys': [],
+            'active_count': len(active),
+            'disabled_count': len(disabled),
+            'endpoint_kinds': list(kinds),
+            'target_operation': 'integrations' if is_admin else None,
+        }
+
+    vnpay_status = configured(lambda: require_vnpay(settings, context.tenant_id))
+    vietqr_status = configured(lambda: require_vietqr(settings, context.tenant_id))
+    smtp_status = configured(lambda: require_smtp(settings))
+
+    vietqr_ready = 'Đã cấu hình cổng nhận thông báo chuyển khoản tự động VietQR.'
+    if vietqr_status != 'CONFIGURED' and settings.timo_payment_demo_available:
+        vietqr_desc = 'Tạo mã QR chuyển khoản tự động đối chiếu giao dịch ngân hàng (hiện đang bật mô phỏng Timo cho môi trường phát triển).'
+    else:
+        vietqr_desc = 'Tạo mã QR chuyển khoản và tự động đối chiếu khoản thu ngân hàng.'
+
+    assistant_modes = ['Tra cứu hồ sơ & nguồn trích dẫn']
+    if settings.assistant_knowledge_enabled:
+        assistant_modes.append('Hỏi đáp nội quy')
+    if settings.ai_workflow_agent_enabled:
+        assistant_modes.append('Hội thoại đa bước')
+    if settings.assistant_copilot_enabled:
+        assistant_modes.append('Gợi ý phản hồi')
+    if settings.ai_translation_enabled:
+        assistant_modes.append('Dịch tự động')
+    ai_note = ' (đã nạp khóa mô hình AI)' if is_admin and _secret_present(settings.gemini_api_key) else ''
+
+    items = [
+        env_item(
+            'vnpay',
+            'VNPay',
+            'PAYMENT',
+            vnpay_status,
+            'Cổng thanh toán trực tuyến hóa đơn dịch vụ và đối soát giao dịch VNPay.',
+            _vnpay_missing(settings, context.tenant_id),
+            'Cổng thanh toán VNPay đã sẵn sàng cho khu đô thị hiện tại.',
+        ),
+        env_item(
+            'vietqr',
+            'VietQR',
+            'PAYMENT',
+            vietqr_status,
+            vietqr_desc,
+            _vietqr_missing(settings, context.tenant_id),
+            vietqr_ready,
+        ),
+        env_item(
+            'smtp',
+            'SMTP email',
+            'NOTIFICATION',
+            smtp_status,
+            'Gửi email kích hoạt tài khoản, khôi phục mật khẩu, xác minh email và thông báo cư dân.',
+            _smtp_missing(settings),
+            'Máy chủ gửi thư SMTP đã sẵn sàng.',
+        ),
+        exchange_item(
+            'access_json',
+            'Kiểm soát ra vào qua hợp đồng JSON',
+            ('ACCESS', 'PARKING'),
+            'Đồng bộ thẻ cư dân, phạm vi ra vào và tiếp nhận sự kiện vào/ra bãi xe theo chuẩn GREENCITY-JSON-1.',
+        ),
+        exchange_item(
+            'accounting_json',
+            'Trao đổi kế toán qua hợp đồng JSON',
+            ('ACCOUNTING',),
+            'Xuất gói hóa đơn, khoản thu và chứng từ chi sang phần mềm kế toán (MISA, FAST...) theo chuẩn GREENCITY-JSON-1.',
+        ),
+        exchange_item(
+            'meter_json',
+            'Chỉ số đồng hồ qua hợp đồng JSON',
+            ('METER',),
+            'Tiếp nhận chỉ số điện, nước từ hệ thống đo đếm ngoài theo chuẩn GREENCITY-JSON-1.',
+        ),
+        exchange_item(
+            'bank_json',
+            'Giao dịch ngân hàng qua hợp đồng JSON',
+            ('BANK',),
+            'Tiếp nhận và đối chiếu bản tin báo có ngân hàng theo chuẩn GREENCITY-JSON-1.',
+        ),
+        {
+            'key': 'grounded_assistant',
+            'name': 'Trợ lý có nguồn tham chiếu',
+            'status': 'CONFIGURED',
+            'category': 'ASSISTANT',
+            'config_mode': 'BUILTIN',
+            'description': 'Hỗ trợ tra cứu hồ sơ, yêu cầu và tài liệu trong phạm vi quyền kèm nguồn trích dẫn kiểm chứng được.',
+            'guidance': 'Đang bật: ' + ', '.join(assistant_modes) + ai_note + '.',
+            'missing_keys': [],
+            'active_count': None,
+            'disabled_count': None,
+            'endpoint_kinds': [],
+            'target_operation': None,
+        },
+    ]
+    configured_count = sum(1 for item in items if item['status'] == 'CONFIGURED')
+    return {
+        'items': items,
+        'summary': {
+            'total': len(items),
+            'configured': configured_count,
+            'not_configured': len(items) - configured_count,
+        },
+    }

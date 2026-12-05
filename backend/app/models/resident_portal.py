@@ -314,6 +314,8 @@ class PortalPaymentIntent(IdentityTimestampMixin, PortalScope, Base):
         CheckConstraint("status IN ('PENDING','PAID','FAILED','EXPIRED','RECONCILIATION')", name="portal_payment_intents_status"),
     )
     invoice_id: Mapped[UUID] = mapped_column(ForeignKey("greencity.billing_invoices.id"), nullable=False)
+    invoice_ids: Mapped[list] = mapped_column(JSON, nullable=False, default=list, server_default=text("'[]'::json"))
+    allow_partial: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False, server_default="false")
     reference: Mapped[str] = mapped_column(String(64), nullable=False)
     provider: Mapped[str] = mapped_column(String(8), nullable=False, default="VNPAY", server_default="VNPAY")
     vietqr_bank_account: Mapped[str | None] = mapped_column(String(64))

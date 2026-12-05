@@ -112,19 +112,23 @@ def list_maintenance_buildings(
     request: Request,
     current_user: UserContext = Depends(get_current_user_context),
 ):
-    current_user.assert_role("technical_lead")
+    current_user.assert_role("technical_lead", "director")
     active_site_id = current_user.assert_active_site()
+    site_wide = any(
+        grant.role == "director" and grant.building_id is None
+        for grant in current_user.role_grants
+    )
     building_ids = {
         grant.building_id for grant in current_user.role_grants
-        if grant.role == "technical_lead" and grant.building_id is not None
+        if grant.role in {"technical_lead", "director"} and grant.building_id is not None
     }
     with request.app.state.database.get_session() as session:
+        conditions = [Building.site_id == active_site_id]
+        if not site_wide:
+            conditions.append(Building.id.in_(building_ids))
         buildings = session.execute(
             select(Building.id, Building.code, Building.name)
-            .where(
-                Building.site_id == active_site_id,
-                Building.id.in_(building_ids),
-            )
+            .where(*conditions)
             .order_by(Building.code, Building.id)
         ).all()
         return [ServiceRequestFormBuilding(id=row.id, code=row.code, name=row.name) for row in buildings]
@@ -190,7 +194,7 @@ def list_maintenance_assets(
     building_id: UUID = Query(...),
     current_user: UserContext = Depends(get_current_user_context),
 ):
-    current_user.assert_building_role(building_id, "technical_lead")
+    current_user.assert_building_role(building_id, "technical_lead", "director")
     with request.app.state.database.get_session() as session:
         assets = session.scalars(select(Asset).where(
             *current_user.scope_conditions(Asset),
@@ -207,7 +211,7 @@ def list_asset_maintenance_plans(
 ):
     with request.app.state.database.get_session() as session:
         asset = _scoped_asset(session, current_user, asset_id)
-        current_user.assert_building_role(asset.building_id, "technical_lead")
+        current_user.assert_building_role(asset.building_id, "technical_lead", "director")
         plans = session.scalars(select(MaintenancePlan).where(
             *current_user.scope_conditions(MaintenancePlan),
             MaintenancePlan.asset_id == asset.id,
@@ -221,7 +225,7 @@ def list_maintenance_occurrences(
     building_id: UUID = Query(...),
     current_user: UserContext = Depends(get_current_user_context),
 ):
-    current_user.assert_building_role(building_id, "technical_lead")
+    current_user.assert_building_role(building_id, "technical_lead", "director")
     with request.app.state.database.get_session() as session:
         records = session.execute(
             select(MaintenanceOccurrence, MaintenancePlan.asset_id, WorkOrder.id)
@@ -297,7 +301,7 @@ def get_asset(request: Request, asset_id: UUID,
               current_user: UserContext = Depends(get_current_user_context)):
     with request.app.state.database.get_session() as session:
         asset = _scoped_asset(session, current_user, asset_id)
-        current_user.assert_building_role(asset.building_id, "admin", "director", "cskh", "technical_lead")
+        current_user.assert_building_role(asset.building_id, "admin", "director", "technical_lead")
         return AssetView.model_validate(asset)
 
 
@@ -311,7 +315,7 @@ def list_asset_maintenance_history(
     with request.app.state.database.get_session() as session:
         asset = _scoped_asset(session, current_user, asset_id)
         current_user.assert_building_role(
-            asset.building_id, "admin", "director", "cskh", "technical_lead",
+            asset.building_id, "admin", "director", "technical_lead",
         )
         records = session.scalars(select(MaintenanceHistory).where(
             MaintenanceHistory.tenant_id == current_user.tenant_id,
@@ -373,7 +377,7 @@ def get_maintenance_plan(request: Request, plan_id: UUID,
                          current_user: UserContext = Depends(get_current_user_context)):
     with request.app.state.database.get_session() as session:
         plan = _scoped_plan(session, current_user, plan_id)
-        current_user.assert_building_role(plan.building_id, "admin", "director", "cskh", "technical_lead")
+        current_user.assert_building_role(plan.building_id, "admin", "director", "technical_lead")
         return MaintenancePlanView.model_validate(plan)
 
 
@@ -476,7 +480,7 @@ def run_maintenance_scheduler(
     current_user: UserContext = Depends(get_current_user_context),
     idempotency_key: str = Header(..., alias="Idempotency-Key"),
 ):
-    current_user.assert_role("admin", "technical_lead")
+    current_user.assert_role("admin", "director", "technical_lead")
     payload = body.model_dump(mode="json")
     with request.app.state.database.get_session() as session:
         replay = idempotency_replay(session, current_user, operation="maintenance-scheduler.run",
@@ -490,7 +494,7 @@ def run_maintenance_scheduler(
         ).order_by(MaintenancePlan.id)).all()
         items = []
         for plan in plans:
-            if not current_user.matching_grants(frozenset({"admin", "technical_lead"}), plan.building_id):
+            if not current_user.matching_grants(frozenset({"admin", "director", "technical_lead"}), plan.building_id):
                 continue
             item = dispatch_maintenance_plan(session, current_user, request, plan, body.as_of)
             if item is not None: items.append(item)

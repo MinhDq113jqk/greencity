@@ -91,10 +91,13 @@ def bank_transaction(identifier: UUID, body: BankTransaction, request: Request, 
         from app.services.billing import receive_payment_command
         period = load(session, context, AccountingPeriod, body.accounting_period_id, exchange.ROLES, lock=True)
         account = load(session, context, BillingAccount, body.billing_account_id, exchange.ROLES) if body.billing_account_id else None
+        digest_key = exchange.digest({'endpoint':str(endpoint.id),'external_id':body.external_id})
+        ref_note = ' '.join(body.evidence_reference.split())
+        source_ref = (f'BANK:{digest_key[:20]} {ref_note}' if ref_note else f'BANK:{digest_key}')[:120]
         payment = receive_payment_command(session, tenant_id=context.tenant_id, site_id=context.assert_active_site(),
             building_id=endpoint.building_id, period=period, account=account, payment_source='BANK_TRANSFER',
-            source_reference='BANK:' + exchange.digest({'endpoint':str(endpoint.id),'external_id':body.external_id}),
-            receipt_number='BANK-' + exchange.digest({'endpoint':str(endpoint.id),'external_id':body.external_id}), amount_vnd=body.amount_vnd, received_at=body.received_at, actor_id=context.account_id)
+            source_reference=source_ref,
+            receipt_number='BANK-' + digest_key, amount_vnd=body.amount_vnd, received_at=body.received_at, actor_id=context.account_id)
         row = receipt(session, context, endpoint, body, 'BANK_TRANSACTION', {'payment_id': str(payment.id), 'payment_status': payment.status})
         return row, 'finance'
     return command(request, context, key, 'exchange.bank', {'endpoint_id':str(identifier), **body.model_dump(mode='json')}, execute, roles=exchange.ROLES)

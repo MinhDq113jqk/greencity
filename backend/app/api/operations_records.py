@@ -72,15 +72,23 @@ def options(request: Request, context: UserContext = Depends(get_current_user_co
     from app.models.billing import FeePolicy
     from app.models.property import PropertyNode
     from app.models.operations import SecurityIncident, CleaningTask, SecurityShift
-    sources = [(PropertyNode, ALL_ROLES), (FeePolicy, FINANCIAL), (SecurityIncident, (*MANAGEMENT, 'security', 'cleaning')), (CleaningTask, (*MANAGEMENT, 'technical_lead')), (SecurityShift, (*MANAGEMENT, 'technical_lead')), (Meter, (*TECHNICAL, 'accountant')), (MeterReading, (*TECHNICAL, 'accountant')), (FeePolicyVersion, FINANCIAL), (TreasuryAccount, FINANCIAL), (Expense, FINANCIAL), (StockItem, (*TECHNICAL, 'accountant')), (StockMovement, TECHNICAL),
+    EXEC_MANAGEMENT = ('admin', 'director')
+    sources = [(PropertyNode, ('admin', 'director', 'cskh', 'accountant', 'technical_lead', 'security')), (FeePolicy, FINANCIAL), (SecurityIncident, (*EXEC_MANAGEMENT, 'security')), (CleaningTask, (*EXEC_MANAGEMENT, 'cleaning')), (SecurityShift, (*EXEC_MANAGEMENT, 'security')), (Meter, (*TECHNICAL, 'accountant')), (MeterReading, (*TECHNICAL, 'accountant')), (FeePolicyVersion, FINANCIAL), (TreasuryAccount, FINANCIAL), (Expense, FINANCIAL), (StockItem, TECHNICAL), (StockMovement, TECHNICAL),
         (PortalResource, (*MANAGEMENT, 'security')), (VehicleRegistration, (*MANAGEMENT, 'security')), (ResidentCredential, SECURITY), (PortalDossier, (*MANAGEMENT, 'security')),
-        (Asset, TECHNICAL), (WorkOrder, TECHNICAL), (Parcel, MANAGEMENT), (LeaseContract, FINANCIAL)]
+        (Asset, TECHNICAL), (WorkOrder, TECHNICAL), (Parcel, (*MANAGEMENT, 'security')), (LeaseContract, FINANCIAL)]
     result = {}
     with request.app.state.database.get_session() as session:
         for model, roles in sources:
             if not any(r in context.roles for r in roles):
                 continue
-            rows = session.scalars(select(model).where(*context.scope_conditions(model), *staff_conditions(context, model, roles)).order_by(model.created_at.desc()).limit(500)).all()
+            extra_conds = ()
+            if model is PortalDossier and not any(r in MANAGEMENT for r in context.roles):
+                extra_conds = (PortalDossier.kind == 'RENOVATION',)
+            if model is SecurityIncident and not any(r in EXEC_MANAGEMENT for r in context.roles):
+                extra_conds = (SecurityIncident.reported_by_id == context.account_id,)
+            if model is SecurityShift and not any(r in EXEC_MANAGEMENT for r in context.roles):
+                extra_conds = (SecurityShift.assigned_to_id == context.account_id,)
+            rows = session.scalars(select(model).where(*context.scope_conditions(model), *staff_conditions(context, model, roles), *extra_conds).order_by(model.created_at.desc()).limit(500)).all()
             result[model.__tablename__] = [{'id': r.id, 'label': getattr(r, 'name', None) or getattr(r, 'title', None) or getattr(r, 'code', None) or getattr(r, 'plate', None) or getattr(r, 'reference', None) or str(r.id), 'kind': getattr(r, 'kind', None), 'version': getattr(r, 'version', None), 'building_id': r.building_id} for r in rows]
             if model is Meter:
                 for option, meter in zip(result[model.__tablename__], rows, strict=True):
@@ -94,8 +102,12 @@ def options(request: Request, context: UserContext = Depends(get_current_user_co
         from app.models.unit import Unit
         from app.models.building import Building
         from app.models.site import Site
-        visible_units = select(Unit).join(Building).join(Site).where(Site.tenant_id == context.tenant_id, Site.id == context.assert_active_site(), *staff_conditions(context, Unit, ALL_ROLES))
-        result['units'] = [{'id': u.id, 'label': u.unit_number, 'building_id': u.building_id} for u in session.scalars(visible_units)]
+        unit_roles = ('admin', 'director', 'cskh', 'accountant', 'technical_lead', 'security')
+        if any(r in context.roles for r in unit_roles):
+            visible_units = select(Unit).join(Building).join(Site).where(Site.tenant_id == context.tenant_id, Site.id == context.assert_active_site(), *staff_conditions(context, Unit, unit_roles))
+            result['units'] = [{'id': u.id, 'label': u.unit_number, 'building_id': u.building_id} for u in session.scalars(visible_units)]
+        else:
+            result['units'] = []
         allowed = [kind for kind, (_, roles) in RECORDS.items() if any(r in context.roles for r in roles)]
         if 'MASTER_DATA' not in allowed: allowed.append('MASTER_DATA')
         records = session.scalars(select(OperationsRecord).where(*context.scope_conditions(OperationsRecord), *staff_conditions(context, OperationsRecord, ALL_ROLES), OperationsRecord.kind.in_(allowed)).order_by(OperationsRecord.created_at.desc()).limit(500)).all()
@@ -125,7 +137,9 @@ def options(request: Request, context: UserContext = Depends(get_current_user_co
             UnitPersonRelationship.site_id == context.assert_active_site(), UnitPersonRelationship.valid_from <= business_date(),
             or_(UnitPersonRelationship.valid_to.is_(None), UnitPersonRelationship.valid_to > business_date()),
             *(() if broad else (UnitPersonRelationship.building_id.in_(buildings),)))
-        accounts = session.scalars(select(Account).where(Account.tenant_id == context.tenant_id, or_(Account.id.in_(ids), Account.person_id.in_(residents)), Account.is_active.is_(True)).limit(500)).all()
+        can_read_residents = any(r in ('admin', 'director', 'cskh', 'accountant') for r in context.roles)
+        account_match = or_(Account.id.in_(ids), Account.person_id.in_(residents)) if can_read_residents else Account.id.in_(ids)
+        accounts = session.scalars(select(Account).where(Account.tenant_id == context.tenant_id, account_match, Account.is_active.is_(True)).limit(500)).all()
         result['accounts'] = [{'id': a.id, 'label': a.full_name} for a in accounts]
         from app.models.person import Person
         if 'admin' in context.roles:

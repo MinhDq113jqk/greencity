@@ -34,7 +34,7 @@ from app.schemas.unit import (
 
 IMPORT_OPERATION = "unit.import.v1"
 IMPORT_RESOURCE_TYPE = "UnitImportReceipt"
-IMPORT_ROLES = ("admin", "cskh")
+IMPORT_ROLES = ("admin", "director", "cskh")
 _SAFE_KEY = re.compile(r"[A-Za-z0-9._:-]{8,128}")
 _SAFE_CODE = re.compile(r"[A-Z0-9][A-Z0-9._/-]{0,49}")
 _MAX_AREA_M2 = Decimal("100000")

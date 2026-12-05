@@ -5,7 +5,7 @@ const { randomUUID } = require('node:crypto');
 const { chromium } = require('playwright');
 const schemas = require('./fixtures/review-r03-schemas.json');
 const output = path.resolve(__dirname, '../../documents/deploy_review/evidence/R03/browser');
-const ids = Object.fromEntries(['site', 'buildingA', 'buildingB', 'unitA', 'unitB', 'zoneA', 'zoneB', 'floorA', 'floorB', 'person', 'admin', 'resident', 'parking', 'facility', 'service', 'vehicle', 'card', 'booking', 'enrollment', 'reportA', 'reportB', 'policy', 'feeVersion'].map(key => [key, randomUUID()]));
+const ids = Object.fromEntries(['site', 'buildingA', 'buildingB', 'unitA', 'unitB', 'zoneA', 'zoneB', 'floorA', 'floorB', 'person', 'admin', 'director', 'resident', 'parking', 'facility', 'service', 'vehicle', 'card', 'booking', 'enrollment', 'reportA', 'reportB', 'policy', 'feeVersion'].map(key => [key, randomUUID()]));
 const buildings = [{ id: ids.buildingA, zone_id: ids.zoneA, code: 'A', name: 'Tòa A', status: 'ACTIVE' }, { id: ids.buildingB, zone_id: ids.zoneB, code: 'B', name: 'Tòa B', status: 'ACTIVE' }];
 const units = [{ id: ids.unitA, building_id: ids.buildingA, unit_number: 'A-101', area_m2: 70 }, { id: ids.unitB, building_id: ids.buildingB, unit_number: 'B-201', area_m2: 60 }];
 let nodes = [
@@ -43,15 +43,18 @@ const scoped = (rows, url) => rows.filter(r => !url.searchParams.get('unit_id') 
       const respond = (data, status = 200) => route.fulfill({ status, contentType: 'application/json', body: JSON.stringify(data) });
       const reject = (message, status = 409) => respond({ error: { code: 'ERR-REVIEW-FIXTURE', message, correlation_id: 'R03-FIXTURE' } }, status);
       if (api === '/auth/login') return respond({ access_token: 'r03-fixture-session' });
-      if (api === '/auth/me') return respond({ account_id: ids[role], tenant_id: randomUUID(), username: `${role}.review`, full_name: role === 'admin' ? 'BQL kiểm tra' : 'Cư dân kiểm tra', roles: [role], active_site_id: ids.site, allowed_sites: [{ id: ids.site, code: 'GC', name: 'GreenCity' }], resident_person_id: role === 'resident' ? ids.person : null, resident_unit_ids: role === 'resident' ? [ids.unitA, ids.unitB] : [] });
+      if (api === '/auth/me') return respond({ account_id: ids[role], tenant_id: randomUUID(), username: `${role}.review`, full_name: role === 'resident' ? 'Cư dân kiểm tra' : 'BQL kiểm tra', roles: [role], active_site_id: ids.site, allowed_sites: [{ id: ids.site, code: 'GC', name: 'GreenCity' }], resident_person_id: role === 'resident' ? ids.person : null, resident_unit_ids: role === 'resident' ? [ids.unitA, ids.unitB] : [] });
       assert.equal(request.headers().authorization, 'Bearer r03-fixture-session');
       if (request.method() === 'POST') {
         assert.ok(request.headers()['idempotency-key'], `${api}: missing idempotency`);
         commands.push({ api, body });
       }
       if (api === '/service-requests') return respond({ items: [], page: 1, page_size: 20, total: 0 });
+      if (api === '/staff/overview') return respond({ queues: [], metrics: {}, work_items: [], recent_outcomes: [] });
       if (api === '/notifications') return respond({ items: [] });
       if (api === '/dashboard') return respond({ as_of: url.searchParams.get('as_of') || '2026-10-11T00:00:00Z', sla_overdue_count: 0, maintenance_due_count: 0, cleaning_rework_count: 0, open_incident_count: 0, ar_debt_vnd: 0 });
+      if (api.startsWith('/billing/')) return respond({ items: [] });
+      if (api === '/ai/finance/unmatched-payments/options') return respond({ enabled: false });
       if (api === '/units/search') return respond({ items: units.filter(unit => unit.unit_number === url.searchParams.get('code')),
         has_more: false });
       if (api === `/units/${ids.unitA}/360`) return respond({ ...units[0], floor: 1, version: 1, status: 'OCCUPIED', building_code: 'A', building_name: 'Tòa A', site_id: ids.site, site_code: 'GC', site_name: 'GreenCity', residents_visible: true, residents: [{ person_id: ids.person, full_name: 'Cư dân kiểm tra', phone_masked: '09******00', email_masked: 'r***@example.test', relationship_type: 'owner', is_active: true, ownership_ratio: '1.0000', valid_from: '2026-01-01', valid_to: null }] });
@@ -64,6 +67,11 @@ const scoped = (rows, url) => rows.filter(r => !url.searchParams.get('unit_id') 
       if (p === '/profile') return respond({ person: { id: ids.person, full_name: 'Cư dân kiểm tra', phone_masked: '09******00', email_masked: 'r***@example.test' }, units: units.map(u => ({ ...u, building_name: u.building_id === ids.buildingA ? 'Tòa A' : 'Tòa B', permissions: ['profile', 'requests', 'finance', 'parking', 'booking', 'documents'] })), selected_unit_id: url.searchParams.get('unit_id') || ids.unitA, relationships: [{ relationship_type: 'owner' }], relationship_history: [] });
       if (p === '/options') return respond({ buildings, units });
       if (p === '/capabilities') return respond({ items: [] });
+      if (p === '/assistant/options') return respond({ units, requests: [], records: [], categories: [] });
+      if (p === '/finance/options') return respond({ periods: [], accounts: [], payments: [], credits: [], invoices: [], deposits: [], staff_accounts: [] });
+      if (p === '/finance/reviews' || p === '/finance/commands') return respond({ items: [] });
+      if (p === '/payment-reminders') return respond({ items: [] });
+      if (p === '/finance/ar') return respond({ as_of: '2026-10-11', aging: {}, ledger_balance_vnd: 0, items: [], cases: [], ledger: [] });
       if (p === '/property/persons') return respond({ items: [{ id: ids.person, full_name: 'Cư dân kiểm tra' }] });
       if (p === '/property/duplicates') return respond({ items: [] });
       if (p === '/property/leases') return respond({ items: [{ id: 'lease-source', reference: 'LEASE-01',
@@ -136,7 +144,7 @@ const scoped = (rows, url) => rows.filter(r => !url.searchParams.get('unit_id') 
     await form.getByRole('button', { name: 'Xác nhận', exact: true }).click();
   };
   try {
-    const admin = await open('admin');
+    const admin = await open('director');
     const nav = admin.getByRole('navigation', { name: 'Điều hướng chính' });
     await nav.getByRole('button', { name: 'Tra cứu căn hộ', exact: true }).click();
     await admin.locator('#unit-lookup-id').fill(ids.unitA); await admin.getByRole('button', { name: 'Tra cứu', exact: true }).click();
@@ -183,7 +191,7 @@ const scoped = (rows, url) => rows.filter(r => !url.searchParams.get('unit_id') 
     await openFeeSettings();
     const resource = formFor(admin, 'Thêm tài nguyên');
     await resource.getByLabel('Tên', { exact: true }).fill('Chính sách kiểm tra');
-    for (const [kind, policy] of [['PARKING', { 'Quota xe / căn hộ': '2', 'Thời hạn nhận suất (phút)': '30', 'Hạn thẻ (ngày)': '365' }], ['FACILITY', { 'Độ dài khung (phút)': '60', 'Thời lượng tối đa (phút)': '120', 'Hạn hủy trước giờ đặt (phút)': '30', 'Phí hủy muộn (VND)': '10000', 'Phí không đến (VND)': '20000', 'Quota lượt đặt / căn': '3', 'Cửa sổ hạn mức (ngày)': '7' }], ['SERVICE', {}]]) {
+    for (const [kind, policy] of [['PARKING', { 'hạn mức xe / căn hộ': '2', 'Thời hạn nhận suất (phút)': '30', 'Hạn thẻ (ngày)': '365' }], ['FACILITY', { 'Độ dài khung (phút)': '60', 'Thời lượng tối đa (phút)': '120', 'Hạn hủy trước giờ đặt (phút)': '30', 'Phí hủy muộn (VND)': '10000', 'Phí không đến (VND)': '20000', 'hạn mức lượt đặt / căn': '3', 'Cửa sổ hạn mức (ngày)': '7' }], ['SERVICE', {}]]) {
       await resource.getByLabel('Loại', { exact: true }).selectOption(kind);
       for (const [label, value] of Object.entries(policy)) await resource.getByLabel(label).fill(value);
       if (kind === 'SERVICE') await resource.getByLabel('Thu phí định kỳ').check();
@@ -216,7 +224,7 @@ const scoped = (rows, url) => rows.filter(r => !url.searchParams.get('unit_id') 
 
     await tab(admin, 'Đối chiếu bãi xe');
     await admin.getByRole('button', { name: 'Xem nguồn và hồ sơ xử lý', exact: true }).first().click();
-    const error = admin.getByRole('alert').filter({ hasText: 'Chưa tải được chi tiết đối chiếu' }); await error.waitFor();
+    const error = admin.getByRole('alert').filter({ hasText: 'R03-FIXTURE' }); await error.waitFor();
     detailFails = false; await error.getByRole('button', { name: 'Thử lại', exact: true }).click();
     await admin.getByText(/Căn cứ báo cáo A/).waitFor();
     check('FE-16.03', 'Chi tiết đối chiếu lỗi có thử lại và giữ mức đầy đủ PARTIAL');
@@ -241,7 +249,7 @@ const scoped = (rows, url) => rows.filter(r => !url.searchParams.get('unit_id') 
     await perform(service, 'Tiếp tục dịch vụ và thu phí'); await service.getByText('Đang hoạt động', { exact: true }).waitFor();
     check('FE-18.03', 'Dịch vụ định kỳ tạm dừng và tiếp tục tải lại trạng thái');
 
-    await tab(admin, 'Vận hành & nguồn lực');
+    await tab(admin, 'Vận hành và nguồn lực');
     for (const [kind, task] of [['PARCEL_CUSTODY', 'FE-11.05'], ['LOST_FOUND', 'FE-11.05'], ['ORGANIZATION', 'FE-12.03'], ['BUILDING_ZONE', 'FE-12.02'], ['BUILDING_PROFILE', 'FE-12.03'], ['SITE_PROFILE', 'FE-12.03'], ['parking-slots', 'FE-15.02'], ['card-blanks', 'FE-15.03'], ['access-cards', 'FE-15.03'], ['visitor-parking', 'FE-16.01'], ['FEE_BENEFIT', 'FE-19.04']]) {
       await admin.getByLabel('Nghiệp vụ', { exact: true }).selectOption(kind);
       await admin.locator('.resident-page form').getByRole('button', { name: 'Lưu hồ sơ', exact: true }).waitFor();
@@ -274,13 +282,13 @@ const scoped = (rows, url) => rows.filter(r => !url.searchParams.get('unit_id') 
     await bookingForm.getByLabel('Bắt đầu', { exact: true }).fill('2026-12-01T10:00'); await bookingForm.getByLabel('Kết thúc', { exact: true }).fill('2026-12-01T11:00');
     await resident.getByText('Còn 9 / 10 suất trong khung đã chọn.', { exact: false }).waitFor();
     await bookingForm.getByRole('button', { name: 'Xác nhận điều kiện và đặt', exact: true }).click();
-    await resident.getByRole('alert').filter({ hasText: 'Khung giờ đã hết sức chứa' }).waitFor();
+    await resident.getByRole('alert').filter({ hasText: 'R03-FIXTURE' }).waitFor();
     check('FE-17.01', 'Lỗi sức chứa từ API hiển thị và không tạo lượt thành công', bookings.length === 1);
     bookingConflict = false; await bookingForm.getByRole('button', { name: 'Xác nhận điều kiện và đặt', exact: true }).click();
     await resident.getByText('Chờ đủ cọc', { exact: true }).waitFor();
     const deposit = resident.locator('article.portal-record').filter({ hasText: 'Chờ đủ cọc' });
     await perform(deposit, 'Kiểm tra cọc và xác nhận');
-    await resident.getByRole('alert').filter({ hasText: 'Khoản cọc chưa được xác nhận' }).waitFor();
+    await resident.getByRole('alert').filter({ hasText: 'R03-FIXTURE' }).waitFor();
     check('FE-17.02', 'Bấm kiểm tra cọc không tự xác nhận khi API từ chối', bookings.at(-1).status === 'AWAITING_DEPOSIT');
     await shot(resident, 'resident-booking.png');
     await resident.getByLabel('Căn hộ đang xem').selectOption(ids.unitB);

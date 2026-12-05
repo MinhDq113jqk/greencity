@@ -6,7 +6,7 @@ import { DraftTranslationBar, TranslatedRecord, inferTextLanguage } from './Tran
 import './portal-workspace.css';
 
 export const PORTAL_LABELS = {
-  ENTERED: 'Đang gửi xe', EXITED: 'Đã ra', RECONCILED: 'Đã đối chiếu', AVAILABLE: 'Sẵn có', DISCARDED: 'Đã loại', SENT: 'Đã gửi', NOT_CONFIGURED: 'Chưa cấu hình kết nối', SUPERSEDED: 'Đã được thay thế', SUCCEEDED: 'Chạy đạt', PART_PAID: 'Đã chi một phần', SETTLED: 'Đã hoàn ứng', HOST_CONFIRMED: 'Đã xác nhận tiếp đón', EXPLAINED: 'Đã giải trình', APPEALED: 'Đang xem xét lại', DECIDED: 'Đã quyết định', ABSENT: 'Vắng mặt', UNKNOWN: 'Cần đối chiếu kết quả gửi', QUEUED: 'Trong hàng đợi', IN_PROGRESS: 'Đang thực hiện', POSTED: 'Đã ghi sổ',
+  ENTERED: 'Đang gửi xe', EXITED: 'Đã ra', RECONCILED: 'Đã đối chiếu', AVAILABLE: 'Sẵn có', DISCARDED: 'Đã loại', SENT: 'Đã gửi', CONFIGURED: 'Đã cấu hình', NOT_CONFIGURED: 'Chưa cấu hình kết nối', SUPERSEDED: 'Đã được thay thế', SUCCEEDED: 'Chạy đạt', PART_PAID: 'Đã chi một phần', SETTLED: 'Đã hoàn ứng', HOST_CONFIRMED: 'Đã xác nhận tiếp đón', EXPLAINED: 'Đã giải trình', APPEALED: 'Đang xem xét lại', DECIDED: 'Đã quyết định', ABSENT: 'Vắng mặt', UNKNOWN: 'Cần đối chiếu kết quả gửi', QUEUED: 'Trong hàng đợi', IN_PROGRESS: 'Đang thực hiện', POSTED: 'Đã ghi sổ',
   SUBMITTED: 'Đã gửi', WAITING_INFO: 'Cần bổ sung', APPROVED: 'Đã duyệt', REJECTED: 'Từ chối',
   CANCELLED: 'Đã hủy', COMPLETED: 'Hoàn tất', EXECUTED: 'Đã ghi nhận', REVOKED: 'Thu hồi', PENDING: 'Chờ xử lý',
   WAITING: 'Danh sách chờ', OFFERED: 'Được mời nhận suất', ACTIVE: 'Đang hoạt động', PAUSED: 'Tạm dừng',

@@ -231,8 +231,10 @@ def content_list(request: Request, unit_id: UUID | None = None, context: UserCon
                 or_(PortalContent.unit_id.is_(None), PortalContent.unit_id == unit.id)))
         else:
             conditions.extend(staff_conditions(context, PortalContent))
-        return {"items": [view(row) for row in session.scalars(select(PortalContent).where(*conditions)
-            .order_by(PortalContent.publish_at.desc()).limit(200))]}
+        from app.services.grounded_assistant import _row_allowed_for_actor
+        is_manager = not resident(context) and any(r in MANAGERS for r in context.roles)
+        rows = session.scalars(select(PortalContent).where(*conditions).order_by(PortalContent.publish_at.desc()).limit(200)).all()
+        return {"items": [view(row) for row in rows if is_manager or _row_allowed_for_actor(row, context)]}
 
 
 @router.post("/content", status_code=201)

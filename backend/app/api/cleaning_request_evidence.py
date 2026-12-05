@@ -61,7 +61,7 @@ def _scope(session, context, request_id, *, upload=False, lock=False):
     current = cleaning_request_round(record)
     worker = (current is not None and routing["routing_assignee_id"] == context.account_id
               and bool(context.matching_grants(frozenset({"cleaning"}), record.building_id)))
-    reviewer = bool(context.matching_grants(frozenset({"cskh"}), record.building_id))
+    reviewer = bool(context.matching_grants(frozenset({"director", "cskh"}), record.building_id))
     if not (worker or (reviewer and not upload)):
         raise scope_not_found()
     query = cleaning_request_photos(record)

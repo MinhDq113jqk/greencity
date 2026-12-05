@@ -236,8 +236,8 @@ async function run() {
     await copyInvoice.waitFor();
     await page.getByText('GreenCity ghi nhận khoản thu sau khi VNPay xác nhận giao dịch.').waitFor();
     await page.getByRole('tab', { name: 'Hồ sơ đăng ký', exact: true }).click();
-    await page.getByLabel('Loại hồ sơ').selectOption('DELEGATION');
-    await page.getByLabel('Tiêu đề').fill('Ủy quyền thanh toán kiểm thử');
+    await page.getByLabel('Loại hồ sơ', { exact: true }).selectOption('DELEGATION');
+    await page.getByLabel('Tiêu đề', { exact: true }).fill('Ủy quyền thanh toán kiểm thử');
     await page.getByLabel('Ngày có hiệu lực').fill('2030-01-01');
     await page.getByLabel('Ngày kết thúc').fill('2030-02-01');
     await page.getByLabel('Tên đăng nhập người được ủy quyền').fill('synthetic.payer');

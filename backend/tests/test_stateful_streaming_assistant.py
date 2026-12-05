@@ -634,7 +634,7 @@ def test_stateful_hitl_checkpoint_resume_idempotency_and_sse_stream_pg18():
             streamed_text = "".join(e["data"]["delta"] for e in events if e["event"] == "text-delta")
             finish_payload = events[-1]["data"]
             assert streamed_text == finish_payload["reply"]
-            assert "880000" in finish_payload["reply"]
+            assert "880.000" in finish_payload["reply"]
             assert "PKG-SSE-777" in finish_payload["reply"]
             tool_names = [e["data"]["tool_name"] for e in events if e["event"] == "tool"]
             assert "unit_billing" in tool_names

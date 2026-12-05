@@ -295,7 +295,7 @@ def get_unit_360(
                     valid_from=lease_row.valid_from,
                     valid_to=lease_row.valid_to,
                 )
-            if current_user.matching_grants(frozenset(RESIDENT_READ_ROLES), unit.building_id):
+            if current_user.matching_grants(frozenset({"director", "accountant"}), unit.building_id):
                 ba = session.scalar(
                     select(BillingAccount).where(
                         BillingAccount.tenant_id == current_user.tenant_id,
@@ -319,7 +319,7 @@ def get_unit_360(
                         open_invoice_count=int(open_count or 0),
                         outstanding_vnd=int(outstanding_sum or 0),
                     )
-        if full_details:
+        if full_details and set(current_user.roles).difference({"accountant"}):
             vehicles_cnt = session.scalar(
                 select(func.count(VehicleRegistration.id)).where(
                     VehicleRegistration.tenant_id == current_user.tenant_id,

@@ -8,6 +8,7 @@ from sqlalchemy import and_, or_, select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
+from app.core.config import DEFAULT_PAYMENT_DUE_DAYS
 from app.core.exceptions import AppError
 from app.core.policy import UserContext
 from app.models.billing import (
@@ -45,9 +46,10 @@ def split_largest_remainder(total_vnd: int, shares: list[tuple[str, Decimal]]) -
     if share_total <= 0 or abs(share_total - Decimal("1")) > Decimal("0.000000000000000001"):
         raise ValueError("shares must total exactly one")
     normalized = [(key, share / share_total) for key, share in shares]
-    parts = [int(Decimal(total_vnd) * share) for _, share in normalized]
+    exact = [Decimal(total_vnd) * share for _, share in normalized]
+    parts = [int(value) for value in exact]
     residual = total_vnd - sum(parts)
-    order = sorted(range(len(normalized)), key=lambda index: (-normalized[index][1], normalized[index][0]))
+    order = sorted(range(len(normalized)), key=lambda index: (-(exact[index] - parts[index]), normalized[index][0]))
     for index in order[:residual]:
         parts[index] += 1
     return parts
@@ -182,6 +184,16 @@ def _calculate_run(
         total_vnd = sum(item["amount_vnd"] for item in item_specs)
         if total_vnd <= 0:
             continue
+        issued_on = (
+            issued_on_resolver(account)
+            if issued_on_resolver is not None
+            else period.period_end
+        )
+        due_on = (
+            due_on_resolver(account)
+            if due_on_resolver is not None
+            else (issued_on + timedelta(days=DEFAULT_PAYMENT_DUE_DAYS) if issued_on is not None else None)
+        )
         invoice = BillingInvoice(
             responsibility_snapshot=responsibility_resolver(account) if responsibility_resolver else {},
             tenant_id=run.tenant_id,
@@ -195,16 +207,8 @@ def _calculate_run(
                 if invoice_number_resolver is not None
                 else _invoice_number(period, account)
             ),
-            issued_on=(
-                issued_on_resolver(account)
-                if issued_on_resolver is not None
-                else period.period_end
-            ),
-            due_on=(
-                due_on_resolver(account)
-                if due_on_resolver is not None
-                else period.period_end
-            ),
+            issued_on=issued_on,
+            due_on=due_on,
             status="ISSUED",
             total_vnd=total_vnd,
             outstanding_vnd=total_vnd,
@@ -382,6 +386,8 @@ def receive_payment_command(
     if period.status not in {"OPEN", "CLOSING"}:
         raise AppError("ERR-ACCOUNTING-PERIOD-CLOSED", "Kỳ kế toán không nhận giao dịch mới.", 409)
     if account is not None:
+        if actor_id is None:
+            raise AppError("ERR-PAYMENT-ACTOR", "Cần định danh người ghi nhận khi thu tiền đã khớp tài khoản.", 422)
         if (
             account.tenant_id != tenant_id
             or account.site_id != site_id
@@ -419,7 +425,7 @@ def receive_payment_command(
     session.add(payment)
     session.flush()
     if account is not None:
-        record_payment_received(session, payment, actor_id) if actor_id is not None else None
+        record_payment_received(session, payment, actor_id)
     else:
         session.add(UnmatchedPayment(
             tenant_id=tenant_id,
@@ -466,8 +472,15 @@ def match_unmatched_payment_command(
     return payment
 
 
-def allocate_payment(session: Session, payment: Payment, actor_id: UUID, *, invoice_id: UUID | None = None) -> tuple[list[PaymentAllocation], OverpaymentCredit | None]:
-    """Apply an invoice-specific payment or allocate a general receipt oldest first."""
+def allocate_payment(
+    session: Session,
+    payment: Payment,
+    actor_id: UUID,
+    *,
+    invoice_id: UUID | None = None,
+    invoice_ids: Sequence[UUID] | None = None,
+) -> tuple[list[PaymentAllocation], OverpaymentCredit | None]:
+    """Apply an invoice-specific payment, selected invoice set, or allocate oldest first."""
     if payment.billing_account_id is None or payment.status == "UNMATCHED":
         raise AppError("ERR-PAYMENT-UNMATCHED", "Payment thiếu mã chưa thể phân bổ.", 409)
     if payment.status == "REVERSED":
@@ -492,7 +505,9 @@ def allocate_payment(session: Session, payment: Payment, actor_id: UUID, *, invo
         BillingInvoice.status.in_(("ISSUED", "PARTIALLY_PAID")),
         BillingInvoice.outstanding_vnd > 0,
     )
-    if invoice_id is not None:
+    if invoice_ids:
+        query = query.where(BillingInvoice.id.in_(list(invoice_ids)))
+    elif invoice_id is not None:
         query = query.where(BillingInvoice.id == invoice_id)
     invoices = session.scalars(query.order_by(
         BillingInvoice.due_on.asc().nulls_last(),

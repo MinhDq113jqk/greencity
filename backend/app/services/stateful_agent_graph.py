@@ -53,7 +53,7 @@ from app.services.r2 import (
 )
 from app.services.resident_portal import resident, scope_values, unit_for
 
-STAFF_REQUEST_ROLES = (*MANAGEMENT, "technical_lead", "accountant", "technician", "cleaning", "security")
+STAFF_REQUEST_ROLES = ("director", "cskh", "technical_lead", "technician", "cleaning", "security")
 
 CANCEL_INTENT_RE = re.compile(
     r"^(?:thôi\s*,?\s*)?(?:hủy(?:\s+(?:đề\s+xuất|tạo|gửi|lập|phiếu|yêu\s+cầu|giúp|cho|tôi|mình|nhé|nha|đi|này))*(?:\s*,?\s*không\s+(?:tạo|gửi|báo)(?:\s+nữa)?)?|"
@@ -426,7 +426,7 @@ def advance_action_graph(
     proposed = ProposedAction(
         kind="CREATE_SERVICE_REQUEST",
         requires_confirmation=True,
-        target_tab="requests",
+        target_tab="requests" if resident(context) else "tasks",
         unit_id=resolved_unit.id,
         unit_number=resolved_unit.unit_number,
         category_id=matched_cat.id if matched_cat else None,
