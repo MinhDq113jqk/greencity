@@ -60,7 +60,7 @@ from app.services.security_handoff_draft import SecurityHandoffDraft, handoff_or
 
 router = APIRouter(tags=["R3 security operations"])
 
-MANAGER_ROLES = frozenset({"admin", "director"})
+MANAGER_ROLES = frozenset({"director"})
 HIGH_SEVERITIES = frozenset({"HIGH", "CRITICAL"})
 INCIDENT_TRANSITIONS = {
     "NEW": {"TRIAGED"},

@@ -108,7 +108,11 @@ def tick(session, context, request, *, limit=100, cutoff=None, target=None):
                     PortalContent.notified_at.is_(None),
                     or_(PortalContent.kind != 'GUIDE', PortalContent.starts_at.is_(None), PortalContent.starts_at <= now)):
         retire_content_predecessor(session, context, row)
+        allowed_roles = row.policy.get('allowed_roles') if isinstance(row.policy, dict) else None
+        if isinstance(allowed_roles, list) and allowed_roles and 'resident' not in allowed_roles:
+            row.notified_at = now; counts['content'] += 1; continue
         relations = [UnitPersonRelationship.tenant_id == row.tenant_id, UnitPersonRelationship.site_id == row.site_id,
+            UnitPersonRelationship.limited_access.is_(False),
             UnitPersonRelationship.valid_from <= lifecycle_date(), or_(UnitPersonRelationship.valid_to.is_(None), UnitPersonRelationship.valid_to > lifecycle_date())]
         if row.unit_id:
             relations.append(UnitPersonRelationship.unit_id == row.unit_id)

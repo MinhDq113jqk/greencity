@@ -211,6 +211,7 @@ def main():
         run([sys.executable, "-m", "scripts.test_migration_0036"], env, "Profile onboarding 0036 migration paths", show_output=True)
         run([sys.executable, "-m", "scripts.test_migration_0037"], env, "Scale indexes and resident import 0037 migration paths", show_output=True)
         run([sys.executable, "-m", "scripts.test_migration_0042"], env, "AI-01 translation 0042 migration paths", show_output=True)
+        run([sys.executable, "-m", "scripts.test_migration_0043"], env, "Multi-invoice payment 0043 migration paths", show_output=True)
         run([sys.executable, "-m", "scripts.migrate", "upgrade", "head"], env, "Empty DB migration", show_output=True)
         run([sys.executable, "-m", "scripts.migrate", "upgrade", "head"], env, "Migration repeat")
         env["GREENCITY_ISOLATED_SECURITY_TESTS"] = "1"

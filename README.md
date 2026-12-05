@@ -89,7 +89,7 @@ Cư dân mở Thanh toán, chọn Quét mã VietQR trên hóa đơn và quét b�
 /api/v1/portal/payments/vietqr/bank/api/transaction-sync
 Dùng VIETQR_ENVIRONMENT=sandbox với cơ sở dữ liệu kiểm thử. Sau khi xác nhận luồng trên môi trường kiểm thử, hệ thống vận hành dùng APP_ENV=production và VIETQR_ENVIRONMENT=production. Cài thư viện theo backend/requirements.lock.txt, áp dụng bản nâng cấp cơ sở dữ liệu rồi bật VIETQR_ENABLED=true.
 
-Kế toán theo dõi giao dịch lệch số tiền hoặc kỳ kế toán ở mục Phí và đối soát thanh toán. Với các khoản VietQR báo có nhưng thiếu mã lệnh, sai tài khoản hoặc có thêm giao dịch khác vào cùng một mã đã được ghi nhận, kế toán đối chiếu trên cổng VietQR hoặc sao kê trước khi ghi nhận khoản thu. Khoản đến sau khi hóa đơn đã tất toán được ghi nhận vào số dư có của căn hộ.
+Kế toán theo dõi giao dịch lệch số tiền hoặc kỳ kế toán ở mục Phí và đối soát thanh toán. Với các khoản VietQR báo có nhưng thiếu mã lệnh, sai tài khoản hoặc có thêm giao dịch khác vào cùng một mã đã được ghi nhận, kế toán đối chiếu trên cổng VietQR hoặc sao kê trước khi ghi nhận khoản thu. Khoản đến sau khi hóa đơn đã tất toán được ghi nhận vào số dư có của căn hộ. Cư dân có thể chọn thanh toán gộp nhiều hóa đơn hoặc thanh toán một phần qua VietQR/VNPay (sau khi áp dụng migration 0043_multi_invoice_payment_intents); hạn thanh toán mặc định của hóa đơn định kỳ cấu hình qua biến PAYMENT_DUE_DAYS (mặc định 15 ngày) trong backend/.env.example.
 
 6. Tạo dữ liệu demo (tùy chọn)
 Chỉ chạy bước này trên database development/test tách biệt. Script tạo mười credential ngẫu nhiên ở file riêng ngoài repository và không in mật khẩu ra terminal:

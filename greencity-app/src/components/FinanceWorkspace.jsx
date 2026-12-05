@@ -32,7 +32,13 @@ export function FinanceWorkspace({ account, client, onToast, onNavigate, initial
   const [parkingRevision, setParkingRevision] = useState(0);
   const resourcePoliciesRef = useRef(null);
   const utilityAlert = entryTab === 'utility-alerts' && entryId;
-  const options = usePortalData(client, '/options', {}, section === 'costs' || section === 'sources' ||
+  const exactReview = entryTab === 'reviews' && entryId;
+  const debtReduction = entryTab === 'debt-reduction' && entryId;
+  const debtReductionDraft = entryTab === 'debt-reduction-new' && entryId;
+  const receiptRefund = entryTab === 'receipt-refund' && entryId;
+  const receiptRefundDraft = entryTab === 'receipt-refund-new' && entryId;
+  const exactEntry = exactReview || debtReduction || debtReductionDraft || receiptRefund || receiptRefundDraft || utilityAlert;
+  const options = usePortalData(client, '/options', {}, (!exactEntry && section === 'invoices') || section === 'costs' || section === 'sources' ||
     (section === 'utility-alerts' && !utilityAlert));
   const receiptSource = usePortalData(client, `/finance/receipt-refunds/source/${entryId}`, {}, entryTab === 'counter' && Boolean(entryId));
   const canEditResourcePolicies = account.roles.some(role => ['admin', 'director', 'cskh'].includes(role));
@@ -40,12 +46,6 @@ export function FinanceWorkspace({ account, client, onToast, onNavigate, initial
   const building = buildings.find(item => item.id === buildingId);
   const units = options.data?.units || [];
   const selectedUnit = units.find(item => item.id === unitId);
-  const exactReview = entryTab === 'reviews' && entryId;
-  const debtReduction = entryTab === 'debt-reduction' && entryId;
-  const debtReductionDraft = entryTab === 'debt-reduction-new' && entryId;
-  const receiptRefund = entryTab === 'receipt-refund' && entryId;
-  const receiptRefundDraft = entryTab === 'receipt-refund-new' && entryId;
-  const exactEntry = exactReview || debtReduction || debtReductionDraft || receiptRefund || receiptRefundDraft || utilityAlert;
   const openReview = id => onNavigate('finance', id ? `reviews:${id}` : 'reviews');
   const openDebtReduction = id => onNavigate('finance', `debt-reduction:${id}`);
   const openRefund = id => onNavigate('finance', `receipt-refund:${id}`);
@@ -111,7 +111,7 @@ export function FinanceWorkspace({ account, client, onToast, onNavigate, initial
     </div>}
 
     {!exactEntry && (section === 'invoices' || section === 'costs') && <BillingDesktopView account={account} client={client} onToast={onToast} onOpenReview={openReview}
-      onOpenDebtReduction={openDebtReduction} onOpenRefund={openRefund}
+      onOpenDebtReduction={openDebtReduction} onOpenRefund={openRefund} onStartRefund={startRefund} buildings={buildings}
       counterHandoff={counterHandoff} onCounterHandoff={() => setCounterHandoff(null)} onBackToCounter={() => setSection('counter')}
       initialFocusSection={section === 'invoices' || section === 'costs' ? entryTab : ''}
       initialRecordId={section === 'costs' ? (building?.id === entryId ? entryFeeId : undefined)

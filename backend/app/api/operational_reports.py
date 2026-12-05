@@ -3,7 +3,7 @@ import hashlib
 import io
 import json
 import zipfile
-from datetime import datetime, date
+from datetime import UTC, datetime, date
 from uuid import UUID
 from fastapi import APIRouter, Depends, Header, Request
 from fastapi.encoders import jsonable_encoder
@@ -48,14 +48,15 @@ class BundleInput(PortalInput):
 
 def report_models(kind):
     from app.models.sad_extensions import CommercialLedger
-    from app.models.billing import BillingInvoice, Payment, PaymentAllocation, ArLedgerEntry
-    from app.models.financial_control import ArCase, AllocationReversal, FinanceCommand
+    from app.models.billing import BillingInvoice, Payment, PaymentAllocation, OverpaymentCredit, ArLedgerEntry
+    from app.models.financial_control import ArCase, AllocationReversal, CreditUseAllocation, FinanceCommand
+    from app.models.resident_portal import PortalFinancialAdjustment
     from app.models.service import ServiceRequest, WorkOrder
     from app.models.operations import CleaningTask, SecurityIncident, PatrolLog
     from app.models.person import UnitPersonRelationship
     from app.models.unit import Unit
     mapping = {'RESIDENT': (Unit, UnitPersonRelationship, VehicleRegistration, ResidentCredential, FacilityBooking), 'SERVICE': (ServiceRequest, WorkOrder),
-        'OPERATIONS': (CleaningTask, SecurityIncident, PatrolLog), 'FINANCIAL': (BillingInvoice, Payment, PaymentAllocation, AllocationReversal, ArLedgerEntry, ArCase, PortalDeposit, TreasuryAccount, TreasuryMovement, Expense, OperationsRecord, FinanceCommand),
+        'OPERATIONS': (CleaningTask, SecurityIncident, PatrolLog), 'FINANCIAL': (BillingInvoice, Payment, PaymentAllocation, OverpaymentCredit, CreditUseAllocation, AllocationReversal, ArLedgerEntry, ArCase, PortalDeposit, PortalFinancialAdjustment, TreasuryAccount, TreasuryMovement, Expense, OperationsRecord, FinanceCommand),
         'STOCK': (StockItem, StockMovement), 'METER': (Meter, MeterReading), 'DOSSIERS': (OperationsRecord,)}
     mapping.update({'PROJECT':(OperationsRecord,), 'COMMERCIAL':(CommercialLedger, OperationsRecord), 'ENERGY':(OperationsRecord,), 'INSURANCE':(OperationsRecord,)})
     if kind not in mapping:
@@ -76,14 +77,15 @@ REPORT_ROLES = (*MANAGEMENT, 'accountant', 'technical_lead', 'security', 'cleani
 
 def report_roles(kind):
     if kind == 'PROJECT':
-        from app.services.sad_extensions import ROLES
-        return ROLES
+        return ('admin', 'director', 'technical_lead', 'accountant')
     if kind in ('FINANCIAL', 'COMMERCIAL'):
         return FINANCIAL
     if kind in ('STOCK', 'METER', 'ENERGY'):
         return ('admin', 'director', 'technical_lead')
     if kind == 'SERVICE':
         return (*MANAGEMENT, 'technical_lead')
+    if kind in ('OPERATIONS', 'INSURANCE'):
+        return ('admin', 'director')
     if kind == 'DOSSIERS':
         return REPORT_ROLES
     return MANAGEMENT
@@ -135,23 +137,82 @@ def export_report(body: ExportInput, request: Request, context: UserContext = De
                 except AppError:
                     pass
             extra = [OperationsRecord.kind.in_(allowed)]
+        from sqlalchemy import and_, or_
         from app.models.unit import Unit
-        from app.models.billing import BillingInvoice, Payment, PaymentAllocation
-        from app.models.financial_control import AllocationReversal
+        from app.models.operations import PatrolLog, PatrolWindow, SecurityShift
+        from app.models.service import ServiceRequest
+        from app.models.billing import BillingInvoice, OverpaymentCredit, Payment, PaymentAllocation
+        from app.models.financial_control import AllocationReversal, CreditUseAllocation
+        from app.models.resident_portal import PortalFinancialAdjustment
         def conditions(m):
+            from app.models.financial_control import FinanceCommand
+            if m is CreditUseAllocation:
+                if body.statuses.get(m.__tablename__):raise AppError('ERR-REPORT-FILTER','Nguồn không có trạng thái để lọc.',422)
+                cmd_clauses=[*context.scope_conditions(FinanceCommand),FinanceCommand.building_id==body.building_id]
+                if body.period_id:cmd_clauses.append(FinanceCommand.period_id==body.period_id)
+                clauses=[m.command_id.in_(select(FinanceCommand.id).where(*cmd_clauses))]
+                if body.statuses.get('billing_invoices'):
+                    clauses.append(m.invoice_id.in_(select(BillingInvoice.id).where(
+                        *context.scope_conditions(BillingInvoice),BillingInvoice.building_id==body.building_id,
+                        BillingInvoice.status.in_(body.statuses['billing_invoices']))))
+                if date_from:clauses.append(cast(m.created_at,Date)>=date_from)
+                if date_to:clauses.append(cast(m.created_at,Date)<=date_to)
+                return clauses
             if m is AllocationReversal:
-                return [m.allocation_id.in_(select(PaymentAllocation.id).where(*conditions(PaymentAllocation)))]
+                if body.statuses.get(m.__tablename__):raise AppError('ERR-REPORT-FILTER','Nguồn không có trạng thái để lọc.',422)
+                cmd_clauses=[*context.scope_conditions(FinanceCommand),FinanceCommand.building_id==body.building_id]
+                if body.period_id:cmd_clauses.append(FinanceCommand.period_id==body.period_id)
+                if date_from:cmd_clauses.append(cast(func.coalesce(FinanceCommand.executed_at,FinanceCommand.created_at),Date)>=date_from)
+                if date_to:cmd_clauses.append(cast(func.coalesce(FinanceCommand.executed_at,FinanceCommand.created_at),Date)<=date_to)
+                rev_match=m.command_id.in_(select(FinanceCommand.id).where(*cmd_clauses))
+                if body.statuses.get('payments') or body.statuses.get('billing_invoices'):
+                    return [and_(rev_match,or_(
+                        m.allocation_id.in_(select(PaymentAllocation.id).where(*conditions(PaymentAllocation))),
+                        m.credit_allocation_id.in_(select(CreditUseAllocation.id).where(*conditions(CreditUseAllocation))),
+                    ))]
+                return [or_(
+                    rev_match,
+                    m.allocation_id.in_(select(PaymentAllocation.id).where(*conditions(PaymentAllocation))),
+                    m.credit_allocation_id.in_(select(CreditUseAllocation.id).where(*conditions(CreditUseAllocation))),
+                )]
+            if m is PatrolLog:
+                from app.models.operations import PatrolWindow, SecurityShift
+                win_clauses = [PatrolWindow.security_shift_id.in_(select(SecurityShift.id).where(
+                    *context.scope_conditions(SecurityShift), SecurityShift.building_id==body.building_id))]
+                clauses = [m.patrol_window_id.in_(select(PatrolWindow.id).where(*win_clauses))]
+                if body.statuses.get(m.__tablename__):
+                    clauses.append(m.event_type.in_(body.statuses[m.__tablename__]))
+                if date_from: clauses.append(cast(m.occurred_at, Date) >= date_from)
+                if date_to: clauses.append(cast(m.occurred_at, Date) <= date_to)
+                return clauses
             result=[*(() if m is Unit else context.scope_conditions(m)),m.building_id==body.building_id,*extra]
+            if m is ServiceRequest and not context.matching_grants(frozenset(MANAGEMENT), body.building_id):
+                from app.services.request_routing import technical_lead_visibility_clause
+                result.append(technical_lead_visibility_clause(context))
             if m is OperationsRecord and body.kind=='FINANCIAL':result.append(m.kind=='ADVANCE_SETTLEMENT')
             if m is OperationsRecord and body.kind in ('PROJECT','COMMERCIAL','ENERGY','INSURANCE'):
                 from app.services.sad_extensions import RECORDS
                 kinds = [k for k in RECORDS if k.startswith({'PROJECT':'PROJECT','COMMERCIAL':'COMMERCIAL','ENERGY':'ENERGY','INSURANCE':'INSURANCE'}[body.kind])]
                 if body.kind == 'COMMERCIAL': kinds.append('LEASE_AMENDMENT')
                 result.append(m.kind.in_(kinds))
-            from app.models.financial_control import FinanceCommand
             if m is FinanceCommand:
-                result.append(m.kind.in_(('PAYMENT_REFUND','PAYMENT_REVERSE')))
-                result.append(m.target_id.in_(select(Payment.id).where(*conditions(Payment))))
+                pay_branch=[m.kind.in_(('PAYMENT_REFUND','PAYMENT_REVERSE'))]
+                if body.statuses.get('payments'):
+                    pay_branch.append(m.target_id.in_(select(Payment.id).where(
+                        *context.scope_conditions(Payment),Payment.building_id==body.building_id,Payment.status.in_(body.statuses['payments']))))
+                inv_branch=[m.kind.in_(('CREDIT','WRITE_OFF'))]
+                if body.statuses.get('billing_invoices'):
+                    inv_branch.append(m.target_id.in_(select(BillingInvoice.id).where(
+                        *context.scope_conditions(BillingInvoice),BillingInvoice.building_id==body.building_id,BillingInvoice.status.in_(body.statuses['billing_invoices']))))
+                result.append(or_(and_(*pay_branch),and_(*inv_branch)))
+                if body.period_id:result.append(m.period_id==body.period_id)
+            if m is PortalFinancialAdjustment and body.period_id:
+                result.append(or_(m.period_id==body.period_id,and_(m.period_id.is_(None),m.invoice_id.in_(select(BillingInvoice.id).where(*conditions(BillingInvoice))))))
+            if m is OverpaymentCredit and body.period_id:
+                period_clauses=[m.payment_id.in_(select(Payment.id).where(*context.scope_conditions(Payment),Payment.building_id==body.building_id,Payment.accounting_period_id==body.period_id))]
+                if date_from and date_to:
+                    period_clauses.append(and_(cast(m.created_at,Date)>=date_from,cast(m.created_at,Date)<=date_to))
+                result.append(or_(*period_clauses))
             if body.period_id and hasattr(m,'accounting_period_id'):result.append(m.accounting_period_id==body.period_id)
             if m is PaymentAllocation:
                 result.append(m.payment_id.in_(select(Payment.id).where(*conditions(Payment))))
@@ -161,7 +222,16 @@ def export_report(body: ExportInput, request: Request, context: UserContext = De
             # Stock balances are captured at this moment; flow rows use their business date.
             if m not in (TreasuryAccount,StockItem,Meter,Unit):
                 from app.models.billing import ArLedgerEntry
-                date_column=cast(m.issued_on if m is BillingInvoice else m.received_at if m is Payment else m.effective_at if m is ArLedgerEntry else m.read_on if hasattr(m,'read_on') else m.created_at, Date)
+                raw_date=(
+                    m.issued_on if m is BillingInvoice
+                    else m.received_at if m is Payment
+                    else m.effective_at if m is ArLedgerEntry
+                    else func.coalesce(m.executed_at,m.created_at) if m is FinanceCommand
+                    else func.coalesce(m.completed_at,m.created_at) if m is PortalFinancialAdjustment
+                    else m.read_on if hasattr(m,'read_on')
+                    else m.created_at
+                )
+                date_column=cast(raw_date, Date)
                 if date_from:result.append(date_column>=date_from)
                 if date_to:result.append(date_column<=date_to)
             return result
@@ -177,8 +247,13 @@ def export_report(body: ExportInput, request: Request, context: UserContext = De
         if len(rows) > 5000:
             raise AppError('ERR-REPORT-SIZE', 'Báo cáo vượt 5000 dòng; cần thu hẹp phạm vi.', 422)
         safe = []
+        hidden_report_fields = (
+            'pin_hash', 'storage_key', 'token_hash', 'verification_reference', 'hashed_password',
+            'vietqr_bank_account', 'vietqr_payload', 'identity_hash',
+            'phone_normalized', 'email_normalized', 'full_name_normalized', 'unit_number_normalized', 'survey_comment',
+        )
         for source, data in rows:
-            data = {k: v for k, v in data.items() if k not in ('pin_hash', 'storage_key', 'token_hash', 'verification_reference', 'hashed_password')}
+            data = {k: v for k, v in data.items() if k not in hidden_report_fields}
             safe.append({'source': source, 'data': data})
         safe.sort(key=lambda r: (r['source'], r['data']['id']))
         from app.services.report_metrics import metrics, DEFINITION, number_safe_json
@@ -211,6 +286,21 @@ def report_download(identifier: UUID, request: Request, context: UserContext = D
     return Response(json.dumps(jsonable_encoder(data), ensure_ascii=False), media_type='application/json', headers={'Content-Disposition': f'attachment; filename="greencity-{identifier}.json"', 'Cache-Control': 'private, no-store'})
 
 
+def _canonical_for_diff(value):
+    if isinstance(value, dict):
+        return {k: _canonical_for_diff(v) for k, v in value.items()}
+    if isinstance(value, list):
+        return [_canonical_for_diff(v) for v in value]
+    if isinstance(value, str) and len(value) >= 19 and value[4:5] == '-' and value[7:8] == '-' and value[10:11] in ('T', ' '):
+        try:
+            parsed = datetime.fromisoformat(value.replace('Z', '+00:00'))
+            if parsed.tzinfo is not None:
+                return parsed.astimezone(UTC).isoformat(timespec='microseconds')
+        except ValueError:
+            pass
+    return value
+
+
 @router.get('/reports/{identifier}/sources/{source}/{source_id}')
 def report_source(identifier:UUID,source:str,source_id:UUID,request:Request,context:UserContext=Depends(get_current_user_context)):
     with request.app.state.database.get_session() as session:
@@ -222,7 +312,7 @@ def report_source(identifier:UUID,source:str,source_id:UUID,request:Request,cont
         live['current']=jsonable_encoder(live['current'],custom_encoder={Decimal:str})
         from app.services.sad_completion import fingerprint
         return {**live,'snapshot':captured,'snapshot_as_of':report.as_of,'definition_version':report.definition_version,
-            'current_differs':fingerprint(captured)!=fingerprint(live['current']),
+            'current_differs':fingerprint(_canonical_for_diff(captured))!=fingerprint(_canonical_for_diff(live['current'])),
             'notice':'Hồ sơ hiện tại được đọc tại mốc mới; tổng báo cáo vẫn dùng snapshot đã xuất.'}
 
 

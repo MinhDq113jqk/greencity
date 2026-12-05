@@ -171,7 +171,7 @@ let createRequestCount = 0;
     const staffNavigation = page.getByRole('navigation', { name: 'Điều hướng chính' });
     const staffMenu = await staffNavigation.getByRole('button').evaluateAll(buttons => buttons.map(button => button.getAttribute('aria-label')));
     check('CSKH sees only implemented pages permitted for the server role', JSON.stringify(staffMenu) === JSON.stringify([
-      'Tổng quan', 'Lịch cá nhân', 'Công việc và yêu cầu dịch vụ', 'Đào tạo và nhận việc', 'GreenAssistant', 'Bưu phẩm và bàn giao', 'Tra cứu căn hộ', 'Dịch vụ cư dân', 'Nhập dữ liệu căn hộ', 'Thông báo',
+      'Tổng quan', 'Lịch cá nhân', 'Đào tạo và nhận việc', 'GreenAssistant', 'Công việc và yêu cầu dịch vụ', 'Bưu phẩm và bàn giao', 'Tra cứu căn hộ', 'Dịch vụ cư dân', 'Nhập dữ liệu căn hộ', 'Thông báo',
     ]));
     check('unsupported prototype pages are absent from the role menu', await staffNavigation.getByRole('button', { name: 'Kỹ thuật & Bảo trì' }).count() === 0
       && await staffNavigation.getByRole('button', { name: 'Báo cáo điều hành' }).count() === 0

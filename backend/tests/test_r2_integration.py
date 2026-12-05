@@ -686,7 +686,7 @@ def test_service_request_list_contract_scope_filter_and_pagination(
         "sla_paused", "created_at", "category_code", "category_name", "owner_name", "work_order_count",
         "active_work_order_status", "active_work_order_assignment_pending", "active_work_order_needs_redispatch",
         "active_work_order_has_rework", "routing_department", "routing_status", "routing_assignee_name",
-        "routing_note", "routing_result_summary", "routing_rework_reason", "version",
+        "is_routing_assignee", "routing_note", "routing_result_summary", "routing_rework_reason", "version",
     }
     assert first.json()["items"][0]["unit_number"] == case["units"][0].unit_number
     assert first.json()["items"][0]["building_name"] == case["buildings"][0].name
@@ -1130,6 +1130,13 @@ def test_ac08_ac09_ac10_charge_sod_audit_and_reversal(r2_case):
                 session.execute(text(
                     "UPDATE greencity.audit_events SET reason='tampered' WHERE id=:id"
                 ), {"id": denied.id})
+
+    # Accountant must not see operational/technical service requests, while retaining CostLine/PendingCharge + Assistant access
+    assert case["client"].get("/api/v1/service-requests", headers=case["auth"]["accountant"]).status_code == 403
+    assert case["client"].get(f"/api/v1/service-requests/{work_order['service_request_id']}", headers=case["auth"]["accountant"]).status_code == 403
+    assert case["client"].get(f"/api/v1/work-orders/{work_order['id']}/cost-lines", headers=case["auth"]["accountant"]).status_code == 200
+    assistant_opts = case["client"].get("/api/v1/portal/assistant/options", headers=case["auth"]["accountant"])
+    assert assistant_opts.status_code == 200 and assistant_opts.json()["requests"] == []
 
     stale = case["client"].post(
         f"/api/v1/pending-charges/{charge_id}/decision",

@@ -707,8 +707,12 @@ def test_unit_and_person_directory_filters_and_unit360_enrichment(controlled_cas
     assert u360.status_code == 200, u360.text
     u360_data = u360.json()
     assert u360_data["active_lease"]["reference"] == "HD-DIR-2026"
-    assert u360_data["billing_summary"]["account_number"] == case["billing_account"].account_number
+    assert u360_data["billing_summary"] is None  # admin does not receive finance summary (SoD)
     assert u360_data["operations_summary"]["active_vehicles_count"] == 0
+
+    acct_360 = client.get(f"/api/v1/units/{case['unit'].id}/360", headers=case["auth"]["accountant"])
+    assert acct_360.status_code == 200, acct_360.text
+    assert acct_360.json()["billing_summary"]["account_number"] == case["billing_account"].account_number
 
     sec_360 = client.get(f"/api/v1/units/{case['unit'].id}/360", headers=sec_headers).json()
     assert sec_360["residents_visible"] is False

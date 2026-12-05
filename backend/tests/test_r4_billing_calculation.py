@@ -19,3 +19,13 @@ def test_r4_largest_remainder_oracle_preserves_every_vnd_deterministically():
         ("account-b", Decimal(1) / Decimal(3)),
         ("account-c", Decimal(1) / Decimal(3)),
     ]) == [333334, 333333, 333333]
+    # Larger fractional remainder (0.9 vs 0.1) wins residual VND even when integer share is smaller.
+    assert split_largest_remainder(10, [
+        ("account-major", Decimal("0.51")),
+        ("account-minor", Decimal("0.49")),
+    ]) == [5, 5]
+    assert split_largest_remainder(10, [
+        ("account-a", Decimal("0.62")),
+        ("account-b", Decimal("0.19")),
+        ("account-c", Decimal("0.19")),
+    ]) == [6, 2, 2]

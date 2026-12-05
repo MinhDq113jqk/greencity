@@ -297,9 +297,30 @@ def payment_intents(request: Request, unit_id: UUID | None = None, context: User
             "timo_demo_configured": resident(context) and settings.timo_payment_demo_available}
 
 
-def _intent_is_payable(intent, invoice):
-    return (intent.status == "PENDING" and intent.expires_at > utc_now()
-            and invoice.status in {"ISSUED", "PARTIALLY_PAID"} and invoice.outstanding_vnd == intent.amount_vnd)
+def _intent_invoice_ids(intent) -> list[UUID]:
+    if intent.invoice_ids:
+        return [UUID(str(item)) for item in intent.invoice_ids]
+    return [intent.invoice_id]
+
+
+def _intent_invoices(session, intent) -> list[BillingInvoice]:
+    ids = _intent_invoice_ids(intent)
+    rows = {row.id: row for row in session.scalars(select(BillingInvoice).where(BillingInvoice.id.in_(ids)))}
+    return [rows[i] for i in ids if i in rows]
+
+
+def _intent_is_payable(intent, invoices):
+    if isinstance(invoices, BillingInvoice) or invoices is None:
+        invoices = [invoices] if invoices is not None else []
+    expected_ids = _intent_invoice_ids(intent)
+    if intent.status != "PENDING" or intent.expires_at <= utc_now() or len(invoices) != len(expected_ids):
+        return False
+    if any(inv is None or inv.status not in {"ISSUED", "PARTIALLY_PAID"} or inv.outstanding_vnd <= 0 for inv in invoices):
+        return False
+    total_outstanding = sum(inv.outstanding_vnd for inv in invoices)
+    if intent.allow_partial:
+        return total_outstanding >= intent.amount_vnd
+    return total_outstanding == intent.amount_vnd
 
 
 @router.get("/payment-intents/{identifier}")
@@ -307,12 +328,12 @@ def payment_intent_status(identifier: UUID, request: Request, response: Response
                           context: UserContext = Depends(get_current_user_context)):
     with request.app.state.database.get_session() as session:
         row = _payment_intent(session, context, identifier)
-        invoice = session.get(BillingInvoice, row.invoice_id)
+        invoices = _intent_invoices(session, row)
         result = view(row)
         if row.status == "PENDING" and row.expires_at <= utc_now():
             result["status"] = "EXPIRED"
         response.headers["Cache-Control"] = "private, no-store"
-        return {**result, "payable": _intent_is_payable(row, invoice)}
+        return {**result, "payable": _intent_is_payable(row, invoices)}
 
 
 @router.post("/payment-intents", status_code=201)
@@ -336,50 +357,76 @@ def create_intent(body: IntentInput, request: Request, response: Response, conte
                 raise scope_not_found()
         account = session.scalar(select(BillingAccount).where(BillingAccount.unit_id == unit.id,
             *context.scope_conditions(BillingAccount)).with_for_update())
-        invoice = session.scalar(select(BillingInvoice).where(BillingInvoice.id == body.invoice_id,
-            *context.scope_conditions(BillingInvoice), BillingInvoice.billing_account_id == (account.id if account else None)).with_for_update())
-        if invoice is None:
+        requested_ids = body.target_invoice_ids
+        invoices = session.scalars(select(BillingInvoice).where(
+            BillingInvoice.id.in_(requested_ids),
+            *context.scope_conditions(BillingInvoice),
+            BillingInvoice.billing_account_id == (account.id if account else None),
+        ).order_by(
+            BillingInvoice.due_on.asc().nulls_last(),
+            BillingInvoice.issued_on.asc().nulls_last(),
+            BillingInvoice.invoice_number.asc(),
+            BillingInvoice.id.asc(),
+        ).with_for_update()).all() if account else []
+        if len(invoices) != len(requested_ids):
             raise scope_not_found()
-        if invoice.status not in {"ISSUED", "PARTIALLY_PAID"} or invoice.outstanding_vnd <= 0:
+        if any(inv.status not in {"ISSUED", "PARTIALLY_PAID"} or inv.outstanding_vnd <= 0 for inv in invoices):
             raise AppError("ERR-PAYMENT-INVOICE", "Hóa đơn không còn số tiền phải thanh toán.", 409)
-        if body.expected_amount_vnd is not None and invoice.outstanding_vnd != body.expected_amount_vnd:
+        total_outstanding = sum(inv.outstanding_vnd for inv in invoices)
+        if body.expected_amount_vnd is not None and total_outstanding != body.expected_amount_vnd:
             raise AppError("ERR-PAYMENT-AMOUNT-CHANGED", "Số tiền còn phải trả vừa thay đổi. Hãy tải lại hóa đơn.", 409)
-        if not use_vietqr and invoice.outstanding_vnd > 9999999999:
+        target_amount = body.amount_vnd if body.amount_vnd is not None else total_outstanding
+        if target_amount > total_outstanding:
+            raise AppError("ERR-PAYMENT-AMOUNT", "Số tiền thanh toán vượt tổng số còn phải trả của hóa đơn đã chọn.", 422)
+        if not use_vietqr and target_amount > 9999999999:
             raise AppError("ERR-PAYMENT-AMOUNT", "Số tiền vượt giới hạn giao thức VNPay.", 422)
         service_account = session.get(Account, service_account_id)
         if not service_account or not service_account.is_active or service_account.tenant_id != context.tenant_id:
             raise AppError("ERR-PAYMENT-NOT-CONFIGURED", "Tài khoản dịch vụ thanh toán chưa sẵn sàng.", 503)
         context_for_account(session, service_account, context.assert_active_site()).assert_building_role(unit.building_id, *FINANCE)
-        pending = session.scalar(select(PortalPaymentIntent).where(PortalPaymentIntent.invoice_id == invoice.id,
+        ordered_str_ids = [str(inv.id) for inv in invoices]
+        requested_set = set(requested_ids)
+        allow_partial = body.amount_vnd is not None and body.amount_vnd < total_outstanding
+        active_intents = session.scalars(select(PortalPaymentIntent).where(
+            PortalPaymentIntent.unit_id == unit.id,
             PortalPaymentIntent.status == "PENDING",
             PortalPaymentIntent.expires_at > utc_now(),
-        ).order_by(PortalPaymentIntent.created_at.desc(), PortalPaymentIntent.id).limit(1))
-        if pending:
-            if (pending.account_id != context.account_id or pending.amount_vnd != invoice.outstanding_vnd
-                    or pending.provider != body.provider):
-                raise AppError("ERR-PAYMENT-PENDING", "Khoản phí đang có lệnh thanh toán. Vui lòng thử lại sau.", 409)
-            return pending, "payment"
-        row = PortalPaymentIntent(**scope_values(context, unit), invoice_id=invoice.id,
+        ).order_by(PortalPaymentIntent.created_at.desc(), PortalPaymentIntent.id)).all()
+        for pending in active_intents:
+            pending_ids = _intent_invoice_ids(pending)
+            if requested_set.intersection(pending_ids):
+                if (pending.account_id != context.account_id
+                        or [str(i) for i in pending_ids] != ordered_str_ids
+                        or pending.amount_vnd != target_amount
+                        or bool(pending.allow_partial) != allow_partial
+                        or pending.provider != body.provider):
+                    raise AppError("ERR-PAYMENT-PENDING", "Khoản phí đang có lệnh thanh toán. Vui lòng thử lại sau.", 409)
+                return pending, "payment"
+        row = PortalPaymentIntent(**scope_values(context, unit), invoice_id=invoices[0].id,
+            invoice_ids=ordered_str_ids, allow_partial=allow_partial,
             provider=body.provider, reference=vietqr.order_reference() if use_vietqr else uuid4().hex,
             vietqr_bank_account=vietqr.secret_value(settings.vietqr_bank_account) if use_vietqr else None,
-            amount_vnd=invoice.outstanding_vnd, expires_at=utc_now() + timedelta(seconds=ttl))
+            amount_vnd=target_amount, expires_at=utc_now() + timedelta(seconds=ttl))
         session.add(row)
         return row, "payment"
     payload = body.model_dump(mode="json", exclude_defaults=True)
     result = command(request, context, key, "payment-intent.create", payload, execute, roles=FINANCE)
     with request.app.state.database.get_session() as session:
         row = _payment_intent(session, context, UUID(str(result["id"])), lock=use_vietqr)
-        invoice = session.get(BillingInvoice, row.invoice_id)
-        if not _intent_is_payable(row, invoice):
+        invoices = _intent_invoices(session, row)
+        if not _intent_is_payable(row, invoices):
             raise AppError("ERR-PAYMENT-PENDING", "Lệnh thanh toán đã hết hiệu lực. Hãy tải lại để kiểm tra số tiền còn phải trả.", 409)
+        if body.expected_amount_vnd is not None and sum(inv.outstanding_vnd for inv in invoices) != body.expected_amount_vnd:
+            raise AppError("ERR-PAYMENT-AMOUNT-CHANGED", "Số tiền còn phải trả vừa thay đổi. Hãy tải lại hóa đơn.", 409)
         response.headers["Cache-Control"] = "private, no-store"
         if use_vietqr:
             if row.vietqr_bank_account != vietqr.secret_value(settings.vietqr_bank_account):
                 raise AppError("ERR-PAYMENT-PENDING", "Tài khoản nhận tiền đã thay đổi. Vui lòng thử lại khi lệnh hết hạn.", 409)
             if not row.vietqr_payload:
                 row.vietqr_payload = vietqr.generate_payload(row, settings)
-                session.refresh(invoice)
-                if not _intent_is_payable(row, invoice):
+                for inv in invoices:
+                    session.refresh(inv)
+                if not _intent_is_payable(row, invoices):
                     raise AppError("ERR-PAYMENT-PENDING", "Lệnh thanh toán đã hết hiệu lực. Hãy tải lại hóa đơn.", 409)
             image = segno.make_qr(row.vietqr_payload).png_data_uri(scale=6, light="white", dark="black")
             result = {**view(row), "qr_image": image, "transfer_content": row.reference, "payable": True}
@@ -419,7 +466,7 @@ def _settle(session, intent, settings, *, period_id=None, actor_context=None):
         source_reference=f"{intent.provider}:{intent.provider_transaction}",
         receipt_number=("VQR-" + intent.reference) if use_vietqr else ("VP-" + intent.provider_transaction),
         amount_vnd=intent.provider_amount_vnd, received_at=intent.provider_received_at, actor_id=context.account_id)
-    allocate_payment(session, payment, context.account_id, invoice_id=intent.invoice_id)
+    allocate_payment(session, payment, context.account_id, invoice_ids=_intent_invoice_ids(intent))
     intent.payment_id = payment.id; intent.status = "PAID"; intent.version += 1
     return context
 

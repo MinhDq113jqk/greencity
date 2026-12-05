@@ -22,8 +22,8 @@ CUE_PATTERNS = {
     "CSKH_DIRECT": re.compile(r"\b(?:hoi quy dinh|hoi thu tuc|huong dan thu tuc|giai dap|hoi gio mo cua|gop y quy trinh|cap lai the|giai thich chi so)\b"),
 }
 DEPARTMENT_EXECUTION_ROLES = {
-    "CLEANING": ("cleaning", "admin", "director"),
-    "SECURITY": ("security", "admin", "director"),
+    "CLEANING": ("cleaning", "director"),
+    "SECURITY": ("security", "director"),
     "CSKH_DIRECT": ("cskh",),
 }
 

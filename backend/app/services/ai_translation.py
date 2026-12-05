@@ -324,6 +324,8 @@ def load_authorized_source(
                 PortalContent.id == resource_id
             )
             row = session.scalar(statement)
+            if row is not None and not grounded_assistant._row_allowed_for_actor(row, context):
+                row = None
         if row is None:
             raise scope_not_found()
         return AuthorizedSource(

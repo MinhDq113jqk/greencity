@@ -8,7 +8,7 @@ from app.models.service import ServiceCategory, ServiceCategorySkillRule, Servic
 from app.schemas.r2 import WorkOrderSkillRequirement
 
 
-SKILL_SETTINGS_ROLES = ("admin", "director")
+SKILL_SETTINGS_ROLES = ("admin", "director", "technical_lead")
 SKILL_SNAPSHOT = "work_order_skill_requirement"
 SKILL_SOURCE = "work_order_skill_source"
 

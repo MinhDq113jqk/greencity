@@ -35,7 +35,7 @@ const check = (task, name, pass = true) => {
     tenant_id: ids.site,
     username: 'director_west',
     full_name: 'Giám đốc Vận hành',
-    roles: ['director'],
+    roles: ['director', 'admin'],
     active_site_id: ids.site,
     allowed_sites: [{ id: ids.site, code: 'GC-WEST', name: 'GreenCity West' }],
   };
@@ -541,9 +541,10 @@ const check = (task, name, pass = true) => {
     // FE-43: Executive Dashboard & Drill-down
     // ==========================================
     await page.getByRole('navigation', { name: 'Điều hướng chính' }).getByRole('button', { name: 'Tổng quan', exact: true }).click();
+    await page.getByRole('button', { name: 'Xem báo cáo điều hành' }).click();
     await page.locator('.executive-dashboard').waitFor();
-    check('FE-43.01', 'Executive Dashboard render với tiêu đề CAP-BI',
-      await page.getByText(/BẢNG ĐIỀU HÀNH TỔNG HỢP/i).isVisible());
+    check('FE-43.01', 'Executive Dashboard render với tiêu đề Bảng điều hành',
+      await page.locator('.executive-scope-banner').getByText('Bảng điều hành', { exact: true }).isVisible());
 
     const slaMetricBtn = page.getByRole('button', { name: /Yêu cầu CSKH quá hạn SLA/i });
     check('FE-43.01', 'Thẻ KPI hiển thị số lượng quá hạn SLA', await slaMetricBtn.isVisible());
@@ -551,6 +552,7 @@ const check = (task, name, pass = true) => {
     // Mở drill-down dialog
     await slaMetricBtn.click();
     await page.locator('.drilldown-dialog').waitFor();
+    await page.getByText('REQ-2026-0099').waitFor();
     check('FE-43.01', 'Drill-down mở danh sách bản ghi nguồn tương ứng',
       await page.getByText('REQ-2026-0099').isVisible());
     await shot('dashboard-executive-kpi.png');
@@ -567,7 +569,7 @@ const check = (task, name, pass = true) => {
     await page.getByRole('navigation', { name: 'Điều hướng chính' }).getByRole('button', { name: 'Dịch vụ cư dân', exact: true }).click();
     await page.getByRole('navigation', { name: 'Phân hệ dịch vụ cư dân' }).getByRole('button', { name: 'Báo cáo và xuất', exact: true }).click();
     await page.getByLabel('Tòa nhà').selectOption(ids.building);
-    await page.getByRole('heading', { name: 'KPI, chi tiết & chứng từ' }).waitFor();
+    await page.getByRole('heading', { name: 'Chỉ tiêu, số liệu chi tiết và chứng từ' }).waitFor();
 
     const reportDomainSelect = page.getByLabel('Miền báo cáo');
     const availableDomains = await reportDomainSelect.locator('option').allInnerTexts();
@@ -575,14 +577,14 @@ const check = (task, name, pass = true) => {
       availableDomains.some(d => d.includes('Tài chính')) && availableDomains.some(d => d.includes('Năng lượng')));
 
     // Xem chỉ tiêu snapshot
-    await page.getByRole('button', { name: 'Xem chỉ tiêu & chi tiết', exact: true }).first().click();
-    await page.getByRole('heading', { name: /^Snapshot / }).waitFor();
+    await page.getByRole('button', { name: 'Xem chỉ tiêu và chi tiết', exact: true }).first().click();
+    await page.getByRole('heading', { name: /^số liệu đã lưu /i }).waitFor();
     check('FE-43.03', 'Snapshot báo cáo hiển thị tiền VND và định nghĩa',
       await page.getByText('154.000.000 ₫').isVisible());
     await shot('reports-snapshot.png');
 
     // Mở SourceLinks
-    await page.getByRole('button', { name: 'Mở hồ sơ nguồn & căn cứ', exact: true }).first().click();
+    await page.getByRole('button', { name: 'Mở hồ sơ nguồn và căn cứ', exact: true }).first().click();
     await page.getByText('Hồ sơ hóa đơn gốc trong kỳ kiểm soát.').waitFor();
     check('FE-43.04', 'SourceLinks mở chi tiết hồ sơ gốc an toàn',
       await page.getByText('Hồ sơ hóa đơn gốc').isVisible());
@@ -594,18 +596,18 @@ const check = (task, name, pass = true) => {
     // Tab Khôi phục tài khoản
     await page.getByRole('navigation', { name: 'Phân hệ dịch vụ cư dân' }).getByRole('button', { name: 'Khôi phục tài khoản', exact: true }).click();
     await page.getByRole('heading', { name: 'Khôi phục tài khoản nhân viên và cư dân' }).waitFor();
+    await page.getByText('tech_operator_01').waitFor();
     check('FE-41.04', 'Danh sách yêu cầu khôi phục tài khoản hiển thị đúng người',
       await page.getByText('tech_operator_01').isVisible());
 
-    // Cấp mã khôi phục một lần
+    // Xác minh và gửi mã khôi phục qua email đã xác minh
     const recoveryCard = page.locator('.portal-record').filter({ hasText: 'tech_operator_01' });
     await recoveryCard.getByLabel('Mã hồ sơ / căn cứ xác minh danh tính').fill('BB-XAC-MINH-TRUC-TIEP-01');
-    await recoveryCard.getByLabel('Mật khẩu BQL xác thực lại').fill('bql-admin-secret-pass');
-    await recoveryCard.getByRole('button', { name: 'Xác minh và cấp mã', exact: true }).click();
-    await page.getByText('Mã chỉ hiển thị trong phiên này.').waitFor();
-    const tokenInput = page.getByLabel('Mã khôi phục một lần');
-    check('FE-41.04', 'BQL xác minh thành công và phát hành mã khôi phục một lần',
-      await tokenInput.isVisible() && (await tokenInput.inputValue()) === 'RCV-9988-SAFE-ONE-TIME');
+    await recoveryCard.getByLabel('Mật khẩu xác thực lại của người xử lý').fill('bql-admin-secret-pass');
+    await recoveryCard.getByRole('button', { name: 'Xác minh và gửi mã', exact: true }).click();
+    await page.getByText('Xác minh thành công. Cấp mã khôi phục cho chủ tài khoản.').waitFor();
+    check('FE-41.04', 'BQL xác minh thành công và gửi mã khôi phục qua email đã xác minh',
+      await page.getByText(`Mã yêu cầu: ${ids.recovery}`, { exact: false }).isVisible());
     await shot('account-recovery-verify.png');
 
     // Tab Dấu hiệu truy cập
@@ -638,8 +640,8 @@ const check = (task, name, pass = true) => {
     // ==========================================
     // FE-46: Chính sách SLA, chuyển trách nhiệm và CSAT
     // ==========================================
-    await page.getByRole('navigation', { name: 'Phân hệ dịch vụ cư dân' }).getByRole('button', { name: 'SLA & chất lượng', exact: true }).click();
-    await page.getByRole('heading', { name: 'SLA, bàn giao & chất lượng dịch vụ' }).waitFor();
+    await page.getByRole('navigation', { name: 'Phân hệ dịch vụ cư dân' }).getByRole('button', { name: 'Thời hạn xử lý và chất lượng dịch vụ', exact: true }).click();
+    await page.getByRole('heading', { name: 'thời hạn xử lý, bàn giao và chất lượng dịch vụ' }).waitFor();
 
     check('FE-46.01', 'Form tạo chính sách SLA hiển thị đầy đủ các trường giờ GMT+7 và hạn nhận',
       await page.getByLabel('Phút làm việc cho phép').isVisible() && await page.getByLabel('Bắt đầu ca: phút từ 00:00 GMT+7').isVisible());
@@ -681,6 +683,7 @@ const check = (task, name, pass = true) => {
     await shot('sla-request-control.png');
 
     // Nhóm nguyên nhân & CSAT
+    await page.getByText('CSAT 4.6').waitFor();
     check('FE-46.05', 'Bảng nhóm nguyên nhân và CSAT hiển thị điểm trung bình',
       await page.getByText('CSAT 4.6').isVisible());
     await shot('service-quality-csat.png');
@@ -691,7 +694,8 @@ const check = (task, name, pass = true) => {
     await page.getByRole('navigation', { name: 'Điều hướng chính' }).getByRole('button', { name: 'Tài chính và công nợ', exact: true }).click();
     await page.getByRole('navigation', { name: 'Phân hệ tài chính và công nợ' }).getByRole('button', { name: 'Nguồn phí và thanh toán', exact: true }).click();
     await page.getByLabel('Căn hộ', { exact: true }).selectOption(ids.unit);
-    await page.getByRole('heading', { name: 'Phí và đối soát VNPay' }).waitFor();
+    await page.getByRole('heading', { name: 'Phí và đối soát thanh toán' }).waitFor();
+    await page.getByText('VNP-REF-889900').waitFor();
 
     check('FE-45.01', 'Phí & VNPay tải danh sách hóa đơn và lịch sử lệnh thanh toán',
       await page.getByText('VNP-REF-889900').isVisible());
@@ -732,8 +736,9 @@ const check = (task, name, pass = true) => {
     await residentPaymentTab.waitFor({ state: 'visible' });
     await residentPaymentTab.click();
     await page.getByRole('heading', { name: 'Thanh toán', exact: true }).waitFor();
+    await page.locator('.portal-payment-balance').getByText('2.500.000 ₫').first().waitFor();
     check('FE-45.02', 'Cư dân thấy hóa đơn còn nợ và nút tạo lệnh VNPay',
-      await page.getByText('2.500.000 ₫').first().isVisible());
+      await page.locator('.portal-payment-balance').getByText('2.500.000 ₫').first().isVisible());
 
     const createIntentBtn = page.getByRole('button', { name: 'Thanh toán qua VNPay', exact: true });
     await shot('resident-payment-portal.png');

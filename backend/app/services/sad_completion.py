@@ -18,7 +18,11 @@ def notify_content_change(session, context, request, row, reason):
     from sqlalchemy import or_
     from app.models.person import UnitPersonRelationship
     from app.services.outbox import enqueue_notification
+    allowed_roles = row.policy.get('allowed_roles') if isinstance(row.policy, dict) else None
+    if isinstance(allowed_roles, list) and allowed_roles and 'resident' not in allowed_roles:
+        return
     conditions = [UnitPersonRelationship.tenant_id == row.tenant_id, UnitPersonRelationship.site_id == row.site_id,
+        UnitPersonRelationship.limited_access.is_(False),
         UnitPersonRelationship.valid_from <= utc_now().date(), or_(UnitPersonRelationship.valid_to.is_(None), UnitPersonRelationship.valid_to > utc_now().date())]
     if row.building_id: conditions.append(UnitPersonRelationship.building_id == row.building_id)
     if row.unit_id: conditions.append(UnitPersonRelationship.unit_id == row.unit_id)

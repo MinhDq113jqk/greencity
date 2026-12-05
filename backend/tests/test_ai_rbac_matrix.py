@@ -237,12 +237,12 @@ def test_role_matrix_forbidden_across_specialized_ai_positions_ai03_to_ai12():
             None,
             {"admin", "director"},
         ),
-        # AI-12c Security Shift Handoff -> security, admin, director ONLY
+        # AI-12c Security Shift Handoff -> security, director ONLY
         (
             "POST",
             "/api/v1/ai/security/shift-handoff-summary",
             {"shift_id": sample_id, "expected_version": 1},
-            {"security", "admin", "director"},
+            {"security", "director"},
         ),
     ]
 
@@ -260,13 +260,13 @@ def test_workflow_worker_rbac_staff_tabs_limited_resident_and_revoked_slot(monke
     site_id = uuid4()
     bld_id = uuid4()
 
-    # 1. Finance tab shortcut ONLY emitted for finance-authorized staff (admin, director, accountant)
-    for role in ("admin", "director", "accountant"):
+    # 1. Finance tab shortcut ONLY emitted for finance-authorized staff (director, accountant)
+    for role in ("director", "accountant"):
         b = wf.WorkerBundle()
         wf._worker_unit_billing(MagicMock(), _make_ctx([role], site_id, bld_id), None, b)
         assert b.proposed_action is not None and b.proposed_action.target_tab == "finance"
 
-    for non_fin_role in ("cskh", "technical_lead", "technician", "cleaning", "security"):
+    for non_fin_role in ("admin", "cskh", "technical_lead", "technician", "cleaning", "security"):
         b = wf.WorkerBundle()
         wf._worker_unit_billing(MagicMock(), _make_ctx([non_fin_role], site_id, bld_id), None, b)
         assert b.proposed_action is None

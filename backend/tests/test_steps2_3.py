@@ -658,22 +658,27 @@ def test_controlled_void_and_invalid_policy_supplement(controlled_case):
     assert r.status_code==422,r.text
 
 
-def test_renovation_operation_restrictions_are_manager_decisions(controlled_case,monkeypatch):
+def test_renovation_operation_restrictions_are_manager_decisions(controlled_case, monkeypatch):
+    from datetime import timezone
     c=controlled_case
-    monkeypatch.setattr('app.services.portal_finance.business_date',lambda:date.today())
+    today=datetime.now(timezone(timedelta(hours=7))).date()
+    monkeypatch.setattr('app.services.portal_finance.business_date',lambda:today)
+    monkeypatch.setattr('app.services.property.business_date',lambda:today)
     from test_portal_workflows import resource
     service=resource(c,'SERVICE')
     pending=post(c,'/enrollments',{'unit_id':str(c['unit'].id),'resource_id':service['id']},'resident')
     assert pending.status_code==201,pending.text
-    row=dossier(c,'RENOVATION',{'description':'Synthetic works','contractor':'Synthetic company'},start='2026-10-01',end='2026-10-20')
+    row=dossier(c,'RENOVATION',{'description':'Synthetic works','contractor':'Synthetic company'},
+                start=(today-timedelta(days=5)).isoformat(),end=(today+timedelta(days=15)).isoformat())
     r=action(c,f"/dossiers/{row['id']}/deposit",row,'SET','accountant',{'required_vnd':0});assert r.status_code==200,r.text
     row=approve_dossier(c,row)
     r=action(c,f"/dossiers/{row['id']}/actions",row,'START','checker',{'allowed_operations':['LEASE']});assert r.status_code==200,r.text
-    blocked=action(c,f"/enrollments/{pending.json()['id']}/actions",pending.json(),'APPROVE','accountant',{'effective_on':date.today().isoformat()})
+    blocked=action(c,f"/enrollments/{pending.json()['id']}/actions",pending.json(),'APPROVE','accountant',{'effective_on':today.isoformat()})
     assert blocked.status_code==409 and blocked.json()['error']['code']=='ERR-RENOVATION-RESTRICTED',blocked.text
     assert post(c,'/dossiers',{'unit_id':str(c['unit'].id),'kind':'MOVE_IN','title':'Synthetic blocked move',
-        'valid_from':'2026-10-10','data':{'target_person_id':str(c['payer'].id)}},'resident').status_code==409
-    allowed=dossier(c,'LEASE',{'target_person_id':str(c['payer'].id),'contract_reference':'SYN-ALLOWED'},end='2026-11-01')
+        'valid_from':today.isoformat(),'data':{'target_person_id':str(c['payer'].id)}},'resident').status_code==409
+    allowed=dossier(c,'LEASE',{'target_person_id':str(c['payer'].id),'contract_reference':'SYN-ALLOWED'},
+                    start=today.isoformat(),end=(today+timedelta(days=20)).isoformat())
     approve_dossier(c,allowed)
 
 
@@ -782,3 +787,64 @@ def test_delegation_context_filters_grantors_and_preserves_merged_ownership(cont
         consulted.clear()
         assert context_for_account(session, delegate, c['site'].id).resident_delegations == ()
         assert owner_account.person_id not in consulted
+
+
+def test_credit_exceeding_outstanding_creates_overpayment_and_allows_account_close(controlled_case, monkeypatch):
+    from app.models.billing import AccountingPeriod, OverpaymentCredit
+    c = controlled_case
+    invoice_id = issue(c, draft(c))['issued_invoice_ids'][0]
+    with c['database'].get_session() as s:
+        issued_invoice = s.get(BillingInvoice, UUID(invoice_id))
+        assert issued_invoice.due_on == issued_invoice.issued_on + timedelta(days=15)
+    p1 = payment(c, 2000)
+    p2 = payment(c, 3000)
+    execute(c, finance(c, 'ALLOCATE', p1['id'], data={'allocations': [{'invoice_id': invoice_id, 'amount_vnd': 2000}]}))
+    execute(c, finance(c, 'ALLOCATE', p2['id'], data={'allocations': [{'invoice_id': invoice_id, 'amount_vnd': 3000}]}))
+    # Credit 3500 > 0 outstanding splits across p2 (3000) and p1 (500) so neither exceeds its paid amount.
+    execute(c, finance(c, 'CREDIT', invoice_id, 3500))
+    with c['database'].get_session() as s:
+        inv = s.get(BillingInvoice, UUID(invoice_id))
+        pay1 = s.get(Payment, UUID(p1['id']))
+        pay2 = s.get(Payment, UUID(p2['id']))
+        cr1 = s.scalar(select(OverpaymentCredit).where(OverpaymentCredit.payment_id == pay1.id))
+        cr2 = s.scalar(select(OverpaymentCredit).where(OverpaymentCredit.payment_id == pay2.id))
+        ledger_net = s.scalar(select(func.coalesce(func.sum(ArLedgerEntry.debit_vnd - ArLedgerEntry.credit_vnd), 0)).where(
+            ArLedgerEntry.billing_account_id == c['billing_account'].id))
+        assert inv.outstanding_vnd == 0 and inv.status == 'PAID'
+        assert pay1.status == 'OVERPAID' and pay2.status == 'OVERPAID'
+        assert cr2 is not None and cr2.remaining_vnd == 3000 and cr2.original_vnd <= pay2.amount_vnd
+        assert cr1 is not None and cr1.remaining_vnd == 500 and cr1.original_vnd <= pay1.amount_vnd
+        assert ledger_net == 0
+    for pid in (p1['id'], p2['id']):
+        rev = post(c, '/finance/commands', {'kind': 'PAYMENT_REVERSE', 'period_id': str(c['period'].id), 'target_id': pid,
+            'amount_vnd': 0, 'reason': 'Synthetic reverse blocked', 'evidence_reference': 'SYN-REV'}, 'accountant')
+        assert rev.status_code == 409
+    next_period = c['client'].post('/api/v1/billing/periods', headers={**c['auth']['accountant'], 'Idempotency-Key': uuid4().hex}, json={
+        'building_id': str(c['building'].id), 'period_key': '2026-10',
+        'period_start': '2026-10-01', 'period_end': '2026-10-31', 'cutoff_at': '2026-10-20T00:00:00Z',
+    })
+    assert next_period.status_code == 201, next_period.text
+    oct_period_id = next_period.json()['id']
+    # Refund in October against September receipts; verify cross-period FINANCIAL report captures both refunds!
+    monkeypatch.setattr('app.services.financial_control.utc_now', lambda: datetime(2026, 10, 15, 8, 0, tzinfo=UTC))
+    monkeypatch.setattr('app.api.operational_reports.utc_now', lambda: datetime(2026, 10, 15, 8, 0, tzinfo=UTC))
+    for pid, amt in ((p2['id'], 3000), (p1['id'], 500)):
+        ref_cmd = post(c, '/finance/commands', {
+            'kind': 'PAYMENT_REFUND', 'period_id': oct_period_id, 'target_id': pid,
+            'amount_vnd': amt, 'reason': 'Hoàn tiền thừa kỳ sau', 'evidence_reference': 'SYN-REF-' + pid[:6],
+        }, 'accountant')
+        assert ref_cmd.status_code == 201, ref_cmd.text
+        execute(c, ref_cmd.json())
+    rep = post(c, '/control/reports', {'building_id': str(c['building'].id), 'kind': 'FINANCIAL', 'period_id': oct_period_id}, 'accountant')
+    assert rep.status_code == 201, rep.text
+    assert rep.json()['metrics']['cash_refunded_vnd']['value'] == 3500
+    monkeypatch.setattr('app.services.portal_finance.business_date', lambda: date(2026, 10, 15))
+    close_cmd = post(c, '/finance/commands', {
+        'kind': 'ACCOUNT_CLOSE', 'period_id': oct_period_id, 'target_id': str(c['billing_account'].id),
+        'amount_vnd': 0, 'reason': 'Chốt sổ đóng tài khoản', 'evidence_reference': 'SYN-CLOSE',
+        'data': {'effective_on': '2026-10-10'},
+    }, 'accountant')
+    assert close_cmd.status_code == 201, close_cmd.text
+    execute(c, close_cmd.json())
+    with c['database'].get_session() as s:
+        assert s.get(BillingAccount, c['billing_account'].id).status == 'CLOSED'

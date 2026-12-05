@@ -1,10 +1,11 @@
 """Money metrics are computed from the frozen rows, never separate live queries."""
 from collections import Counter
-from datetime import datetime, UTC
+from datetime import datetime, timedelta, timezone, UTC
 from decimal import Decimal
 
 
 DEFINITION = 'SAD-1'
+VN_TIMEZONE = timezone(timedelta(hours=7))
 
 
 def number_safe_json(value):
@@ -41,16 +42,26 @@ def metrics(kind, rows, *, as_of=None):
             result['paid_vnd'] = metric(sum(r['data']['outcome']['amount_vnd'] for r in records if r['kind']=='INSURANCE_CLAIM' and r['status']=='PAID'),'VND','Khoản bảo hiểm đã có chứng từ chi trả.')
         return result
     if kind=='FINANCIAL':
-        cutoff=(as_of or datetime.now(UTC)).date().isoformat()
+        cutoff=(as_of or datetime.now(UTC)).astimezone(VN_TIMEZONE).date().isoformat()
         invoices=[r for r in by.get('billing_invoices',[]) if r['status'] in ('ISSUED','PARTIALLY_PAID','PAID')]
-        payments=[r for r in by.get('payments',[]) if r['status'] in ('RECEIVED','PARTIALLY_ALLOCATED','ALLOCATED','UNMATCHED')]
+        payments=[r for r in by.get('payments',[]) if r['status'] in ('RECEIVED','PARTIALLY_ALLOCATED','ALLOCATED','OVERPAID','UNMATCHED')]
         allocations=by.get('payment_allocations',[])
+        credit_allocations=by.get('credit_use_allocations',[])
         reversals=by.get('payment_allocation_reversals',[])
         expenses=[r for r in by.get('operational_expenses',[]) if r['status'] in ('APPROVED','PART_PAID','PAID','SETTLED')]
         settlements={r['data']['expense_id']:r['data']['actual_vnd'] for r in by.get('operations_records',[]) if r['kind']=='ADVANCE_SETTLEMENT' and r['status']=='COMPLETED'}
         actual=sum(r['paid_vnd'] for r in expenses if r['kind']!='ADVANCE')+sum(settlements.get(r['id'],0) for r in expenses if r['kind']=='ADVANCE' and r['status']=='SETTLED')
         missing_settlements=[r['id'] for r in expenses if r['kind']=='ADVANCE' and r['status']=='SETTLED' and r['id'] not in settlements]
-        refunds=sum(r['amount_vnd'] for r in by.get('finance_commands',[]) if r['kind']=='PAYMENT_REFUND' and r['status']=='EXECUTED')
+        refunds=(
+            sum(r['amount_vnd'] for r in by.get('finance_commands',[]) if r['kind']=='PAYMENT_REFUND' and r['status']=='EXECUTED')
+            +sum(r['amount_vnd'] for r in by.get('portal_financial_adjustments',[]) if r['kind']=='REFUND' and r['status']=='COMPLETED')
+        )
+        written_off=sum(r['amount_vnd'] for r in by.get('finance_commands',[]) if r['kind']=='WRITE_OFF' and r['status']=='EXECUTED')
+        allocated_net=(
+            sum(r['amount_vnd'] for r in allocations)
+            +sum(r['amount_vnd'] for r in credit_allocations)
+            -sum(r['amount_vnd'] for r in reversals if r.get('allocation_id') or r.get('credit_allocation_id'))
+        )
         funds=[r for r in by.get('treasury_accounts',[]) if r['kind']=='FUND' and r['status']=='ACTIVE']
         budgets=[r for r in by.get('treasury_accounts',[]) if r['kind']=='BUDGET' and r['status']=='ACTIVE']
         def metric(value,definition,window='FILTERED_ROWS'):
@@ -59,10 +70,12 @@ def metrics(kind, rows, *, as_of=None):
         result.update({
             'invoiced_vnd':metric(sum(r['total_vnd'] for r in invoices),'Tổng hóa đơn phát hành trong bộ lọc.'),
             'receivable_vnd':metric(sum(r['outstanding_vnd'] for r in invoices),'Số còn phải thu của các hóa đơn đã chọn tại mốc chụp.'),
-            'cash_received_vnd':metric(sum(r['amount_vnd'] for r in payments),'Tiền nhận có trạng thái hợp lệ; không phải tổng phân bổ.'),
-            'cash_refunded_vnd':metric(refunds,'Hoàn tiền đã thực thi trong bộ lọc cho các khoản thu đã chọn.'),
+            'cash_received_vnd':metric(sum(r['amount_vnd'] for r in payments),'Tiền nhận có trạng thái hợp lệ (kể cả khoản thu dư); không phải tổng phân bổ.'),
+            'cash_refunded_vnd':metric(refunds,'Hoàn tiền đã thực thi trong bộ lọc cho các khoản thu và cổng thanh toán.'),
             'cash_net_received_vnd':metric(sum(r['amount_vnd'] for r in payments)-refunds,'Tiền nhận hợp lệ trừ hoàn tiền thực thi cùng dataset; đảo nguồn thu được loại theo trạng thái.'),
-            'allocated_vnd':metric(sum(r['amount_vnd'] for r in allocations)-sum(r['amount_vnd'] for r in reversals if r.get('allocation_id')),'Phân bổ tiền thu trừ đảo phân bổ có trong snapshot.'),
+            'allocated_vnd':metric(allocated_net,'Phân bổ tiền thu và số dư có trừ đảo phân bổ có trong snapshot.'),
+            'written_off_vnd':metric(written_off,'Nợ khó đòi đã xóa theo hồ sơ duyệt thực thi trong bộ lọc.'),
+            'overpayment_balance_vnd':metric(sum(r['remaining_vnd'] for r in by.get('overpayment_credits',[]) if r['status']=='OPEN'),'Số dư tiền thừa khả dụng của các biên lai trong bộ lọc.'),
             'fund_balance_vnd':metric(sum(r['balance_vnd'] for r in funds),'Số dư quỹ hoạt động theo mục đích tại mốc chụp.','AT_CAPTURE'),
             'budget_commitment_vnd':metric(sum(r['reserved_vnd'] for r in budgets),'Ngân sách đã giữ cho cam kết chưa chi.','AT_CAPTURE'),
             'actual_expense_vnd':metric(None if missing_settlements else actual,'Chi phí đã trả của chứng từ chọn; tạm ứng đã quyết toán dùng actual_vnd, chưa quyết toán được tách riêng.'),
@@ -73,9 +86,9 @@ def metrics(kind, rows, *, as_of=None):
             'external_accounting':{'value':None,'data_status':'NOT_CONFIGURED','definition':'Chưa chọn hợp đồng hệ thống kế toán đích.'}})
         result['funds_by_purpose']=[{'id':r['id'],'purpose':r['purpose'],'balance_vnd':r['balance_vnd']} for r in funds]
         if missing_settlements:result['actual_expense_vnd'].update({'data_status':'MISSING','missing_source_ids':missing_settlements})
-        missing_due=any(r['outstanding_vnd'] and not r.get('due_on') for r in invoices)
-        result['overdue_receivable_vnd']=metric(None if missing_due else sum(r['outstanding_vnd'] for r in invoices if r.get('due_on') and r['due_on']<cutoff),'Nợ quá hạn của hóa đơn chọn, dựa vào due_on tại mốc chụp; thiếu hạn trả được báo thiếu nguồn.')
-        if missing_due:result['overdue_receivable_vnd']['data_status']='MISSING'
+        no_due_vnd=sum(r['outstanding_vnd'] for r in invoices if r['outstanding_vnd'] and not r.get('due_on'))
+        result['overdue_receivable_vnd']=metric(sum(r['outstanding_vnd'] for r in invoices if r.get('due_on') and r['due_on']<cutoff),'Nợ quá hạn của hóa đơn có due_on tại mốc chụp; khoản chưa có hạn trả được tách riêng.')
+        result['no_due_date_receivable_vnd']=metric(no_due_vnd,'Khoản còn phải thu chưa có hạn thanh toán (due_on); tách riêng khỏi nợ quá hạn.')
     elif kind=='SERVICE':
         requests=by.get('service_requests',[]); scores=[r['csat_score'] for r in requests if r.get('csat_score') is not None]
         result['csat']={'value':sum(scores)/len(scores) if scores else None,'data_status':'AVAILABLE' if scores else 'MISSING','definition':'Điểm CSAT trung bình của yêu cầu có đánh giá trong snapshot.'}

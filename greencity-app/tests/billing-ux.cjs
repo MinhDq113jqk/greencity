@@ -16,7 +16,7 @@ const user = {
   account_id: randomUUID(), tenant_id: randomUUID(), username: 'accountant.browser', full_name: 'Kế toán',
   roles: ['accountant'], active_site_id: siteId, allowed_sites: [{ id: siteId, code: 'CENTRAL', name: 'GreenCity Central' }],
 };
-const checker = { ...user, account_id: randomUUID(), username: 'checker.browser', full_name: 'Người duyệt', roles: ['admin'] };
+const checker = { ...user, account_id: randomUUID(), username: 'checker.browser', full_name: 'Người duyệt', roles: ['director'] };
 const billingAccount = {
   id: billingAccountId, tenant_id: user.tenant_id, site_id: siteId, building_id: buildingId, unit_id: randomUUID(),
   account_number: 'BA-0101', status: 'ACTIVE', opened_on: '2026-01-01', version: 1,
@@ -238,7 +238,7 @@ function invoiceFor(run) {
       if (!review) return reject('Không tìm thấy bản tính', 404);
       if (body.expected_version !== review.version) return reject('Phiên bản đã thay đổi', 409);
       if (body.action === 'SUBMIT' && review.status === 'DRAFT' && actor.account_id === review.account_id) review.status = 'SUBMITTED';
-      else if (body.action === 'APPROVE' && review.status === 'SUBMITTED' && actor.account_id !== review.account_id && actor.roles.includes('admin')) {
+      else if (body.action === 'APPROVE' && review.status === 'SUBMITTED' && actor.account_id !== review.account_id && actor.roles.some(role => ['admin', 'director'].includes(role))) {
         review.status = 'APPROVED'; review.approved_by_id = actor.account_id;
       } else if (body.action === 'ISSUE' && review.status === 'APPROVED') {
         const run = runs.find(row => row.id === review.billing_run_id);

@@ -398,7 +398,8 @@ def apply_resident_rows(
             valid_from=cand.valid_from,
             valid_to=None,
         ))
-        if cand.relationship_type == "owner" and cand.open_billing_account and cand.unit_id not in existing_ba_units:
+        can_open_ba = bool({"admin", "director", "accountant"}.intersection(context.roles))
+        if can_open_ba and cand.relationship_type == "owner" and cand.open_billing_account and cand.unit_id not in existing_ba_units:
             owner_ba_pending.setdefault(cand.unit_id, (cand.unit_number, cand.valid_from))
 
     for unit_id, (unit_number, opened_on) in owner_ba_pending.items():

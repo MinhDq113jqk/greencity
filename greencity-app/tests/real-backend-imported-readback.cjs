@@ -32,6 +32,7 @@ const importedRole = role => {
   return matches[0];
 };
 const actorNames = {
+  admin_west: importedRole('admin'),
   techlead_west: importedRole('technical_lead'),
   technician_west: importedRole('technician'),
   director_west: importedRole('director'),
@@ -113,6 +114,56 @@ async function apiCommand(username, method, route, body, expectedStatus = 200, k
 
 const apiPost = (username, route, body, key) => apiCommand(username, 'POST', route, body, 200, key);
 const atHours = hours => new Date(Date.now() + hours * 3_600_000).toISOString();
+const preparedBuildings = new Set();
+
+async function approveOpsRecord(buildingId, kind, title, data) {
+  let row = await apiCommand('admin_west', 'POST', '/portal/operations/records',
+    { building_id: buildingId, kind, title, data }, 201);
+  row = await apiPost('admin_west', `/portal/operations/records/${row.id}/actions`,
+    { action: 'SUBMIT', expected_version: row.version, reason: 'Trình duyệt dữ liệu rehearsal.' });
+  return apiPost('director_west', `/portal/operations/records/${row.id}/actions`,
+    { action: 'APPROVE', expected_version: row.version, reason: 'Phê duyệt độc lập dữ liệu rehearsal.' });
+}
+
+async function prepareImportedWorkforce(buildingId) {
+  if (preparedBuildings.has(buildingId)) return;
+  const catalogs = [];
+  for (const [catalog, code] of [['TEAM', 'SynTeam'], ['POSITION', 'SynPos'], ['TERRITORY', 'SynZone']]) {
+    const row = await approveOpsRecord(buildingId, 'MASTER_DATA', `Rehearsal ${catalog}`, {
+      code: `${catalog}-${randomUUID().slice(0, 8)}`, revision: 1, valid_from: '2025-01-01',
+      body: 'Danh mục nhân sự rehearsal', confirmed_rule_reference: 'SYN-CAT',
+      catalog, entries: [{ code, name: code }],
+    });
+    catalogs.push(row.id);
+  }
+  const startsAt = atHours(-2);
+  const endsAt = atHours(12);
+  for (const [actor, skill] of [['technician_west', 'repair'], ['cleaning_west', 'cleaning'], ['security_west', 'security']]) {
+    const staff = await approveOpsRecord(buildingId, 'STAFF', `Rehearsal staff ${actor}`, {
+      account_id: sessions.get(actor).user.account_id, team: 'SynTeam', position: 'SynPos',
+      territory: 'SynZone', catalog_ids: catalogs, skills: [skill],
+    });
+    await approveOpsRecord(buildingId, 'ROSTER', `Rehearsal roster ${actor}`, {
+      staff_id: staff.id, starts_at: startsAt, ends_at: endsAt,
+      required_skill: skill, task: `Ca trực rehearsal ${actor}`,
+    });
+  }
+  preparedBuildings.add(buildingId);
+}
+
+async function acceptApiWork(workerName, targetId, { technical = false } = {}) {
+  const inbox = await api(workerName, '/portal/operations/my-work');
+  const offer = inbox.items.find(row =>
+    row.kind === 'WORK_ASSIGNMENT' && row.status === 'APPROVED' && row.data?.target_id === String(targetId));
+  assert.ok(offer, `Missing pending WORK_ASSIGNMENT offer for ${workerName} on ${targetId}`);
+  const body = technical
+    ? { action: 'ACCEPT_TECHNICAL_WORK', expected_version: offer.version, reason: 'Xác nhận tiếp nhận phiếu kỹ thuật rehearsal.' }
+    : {
+      action: 'ACCEPT_WORK', expected_version: offer.version, reason: 'Xác nhận tiếp nhận công việc rehearsal.',
+      data: { result: 'Đã tiếp nhận phân công rehearsal', evidence_reference: `SYN-ACK-${offer.id}` },
+    };
+  return apiPost(workerName, `/portal/operations/my-work/${offer.id}/acknowledge`, body);
+}
 
 async function openRole(browser, username, menu, heading) {
   const context = await browser.newContext({ viewport: { width: 1440, height: 900 }, locale: 'vi-VN' });
@@ -139,7 +190,7 @@ async function openResident(browser, username) {
   await page.locator('#staff-username').fill(sessions.get(username).actualUsername);
   await page.locator('#staff-password').fill(sessions.get(username).password);
   await page.getByRole('button', { name: 'Đăng nhập', exact: true }).click();
-  await page.getByRole('tab', { name: 'Công nợ & hóa đơn', exact: true }).waitFor({ timeout: 20000 });
+  await page.getByRole('tab', { name: 'Công nợ và hóa đơn', exact: true }).waitFor({ timeout: 20000 });
   return { context, page };
 }
 
@@ -175,26 +226,28 @@ async function gf03(browser) {
       && item.work_order_id === occurrence.work_order_id && item.replayed)
     && afterScheduler.items.length === match.occurrences.items.length
     && afterScheduler.items.some(item => item.id === occurrence.id && item.work_order_id === occurrence.work_order_id));
-  const { context, page } = await openRole(browser, 'techlead_west', 'Kỹ thuật & Bảo trì', 'Kỹ thuật & Bảo trì');
+  await prepareImportedWorkforce(match.building.id);
+  const { context, page } = await openRole(browser, 'techlead_west', 'Kỹ thuật và bảo trì', 'Kỹ thuật và bảo trì');
   try {
     await page.getByLabel('Tòa nhà').selectOption(match.building.id);
     await page.locator('.maintenance-asset').filter({ hasText: match.asset.code }).waitFor();
     check('GF03 browser renders the imported Asset from PostgreSQL', true);
     const row = page.locator('.maintenance-occurrence-row').filter({ hasText: occurrence.id.slice(0, 8) });
-    await row.getByRole('button', { name: 'Mở Work Order' }).click();
+    await row.getByRole('button', { name: 'Mở phiếu giao việc' }).click();
     const workOrderCode = (await page.locator('.maintenance-work-detail h3').innerText()).split(' · ')[0];
     await page.getByLabel('Giao cho kỹ thuật viên').selectOption(sessions.get('technician_west').user.account_id);
     const assign = page.waitForResponse(response => response.url().includes(`/work-orders/${occurrence.work_order_id}/assign`)
       && response.request().method() === 'POST');
     await page.getByRole('button', { name: 'Phân công', exact: true }).click();
     check('GF03 assignment reaches the real backend', (await assign).status() === 200);
-    await page.getByText('Đã phân công Work Order.', { exact: true }).waitFor();
+    await page.getByText('Đã giao phiếu. Kỹ thuật viên có thể nhận việc từ Thông báo.', { exact: true }).waitFor();
     check('GF03 imported Work Order is assigned by its technical lead through the browser', true);
+    await acceptApiWork('technician_west', occurrence.work_order_id, { technical: true });
 
-    const technician = await openRole(browser, 'technician_west', 'Kỹ thuật & Bảo trì', 'Bảo trì của tôi');
+    const technician = await openRole(browser, 'technician_west', 'Kỹ thuật và bảo trì', 'Bảo trì của tôi');
     try {
       const card = technician.page.locator('.maintenance-work-card').filter({ hasText: workOrderCode });
-      await card.getByRole('button', { name: 'Mở Work Order' }).click();
+      await card.getByRole('button', { name: 'Mở phiếu giao việc' }).click();
       const start = technician.page.waitForResponse(response => response.url().includes(`/work-orders/${occurrence.work_order_id}/start`)
         && response.request().method() === 'POST');
       await technician.page.getByRole('button', { name: 'Bắt đầu xử lý' }).click();
@@ -210,7 +263,7 @@ async function gf03(browser) {
           && response.request().method() === 'PATCH');
         await item.locator('input[type="checkbox"]').click();
         check(`GF03 checklist item ${index + 1} is persisted`, (await update).status() === 200);
-        await technician.page.getByText('Đã lưu checklist.', { exact: true }).waitFor();
+        await technician.page.getByText('Đã lưu kết quả kiểm tra.', { exact: true }).waitFor();
       }
       const png = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=', 'base64');
       const upload = technician.page.waitForResponse(response => response.url().includes('/evidence')
@@ -224,15 +277,15 @@ async function gf03(browser) {
         && response.request().method() === 'POST');
       await technician.page.getByRole('button', { name: 'Gửi nghiệm thu' }).click();
       check('GF03 technician submit reaches the real backend', (await submit).status() === 200);
-      await technician.page.getByText('Đã gửi Work Order nghiệm thu.', { exact: true }).waitFor();
+      await technician.page.getByText('Đã gửi phiếu giao việc để nghiệm thu.', { exact: true }).waitFor();
       check('GF03 technician submits the persisted Work Order for acceptance', true);
     } finally { await technician.context.close(); }
 
-    const acceptor = await openRole(browser, 'techlead_west', 'Kỹ thuật & Bảo trì', 'Kỹ thuật & Bảo trì');
+    const acceptor = await openRole(browser, 'techlead_west', 'Kỹ thuật và bảo trì', 'Kỹ thuật và bảo trì');
     try {
       await acceptor.page.getByLabel('Tòa nhà').selectOption(match.building.id);
       const acceptedRow = acceptor.page.locator('.maintenance-occurrence-row').filter({ hasText: occurrence.id.slice(0, 8) });
-      await acceptedRow.getByRole('button', { name: 'Mở Work Order' }).click();
+      await acceptedRow.getByRole('button', { name: 'Mở phiếu giao việc' }).click();
       const accept = acceptor.page.waitForResponse(response => response.url().includes(`/work-orders/${occurrence.work_order_id}/accept`)
         && response.request().method() === 'POST');
       await acceptor.page.getByRole('button', { name: 'Nghiệm thu kỹ thuật' }).click();
@@ -247,7 +300,7 @@ async function gf03(browser) {
       await acceptor.page.locator('#staff-password').fill(sessions.get('techlead_west').password);
       await acceptor.page.getByRole('button', { name: 'Đăng nhập', exact: true }).click();
       await acceptor.page.getByRole('navigation', { name: 'Điều hướng chính' })
-        .getByRole('button', { name: 'Kỹ thuật & Bảo trì', exact: true }).click();
+        .getByRole('button', { name: 'Kỹ thuật và bảo trì', exact: true }).click();
       await acceptor.page.getByLabel('Tòa nhà').selectOption(match.building.id);
       await acceptor.page.locator('.maintenance-asset').filter({ hasText: match.asset.code }).click();
       await acceptor.page.locator('.maintenance-history-row').first().waitFor();
@@ -278,16 +331,18 @@ async function gf04(browser) {
   const cleaner = sessions.get('cleaning_west').user.account_id;
   check('GF04 imported cleaning account can be assigned at the source building',
     assignees.some(item => item.id === cleaner));
+  await prepareImportedWorkforce(sourceTasks[0].building_id);
   const shift = await apiCommand('director_west', 'POST', '/cleaning/shifts', {
-    route_id: sourceRoute, scheduled_start_at: atHours(1), scheduled_end_at: atHours(2),
+    route_id: sourceRoute, scheduled_start_at: atHours(-1), scheduled_end_at: atHours(2),
   }, 201);
   check('GF04 source route produces a new snapshotted task on imported data',
     shift.tasks.length > 0 && shift.tasks.every(item => item.route_id === sourceRoute));
   let task = shift.tasks[0];
   task = await apiPost('director_west', `/cleaning/tasks/${task.id}/assign`,
     { expected_version: task.version, assignee_id: cleaner });
+  await acceptApiWork('cleaning_west', task.id);
   task = await apiPost('cleaning_west', `/cleaning/tasks/${task.id}/start`,
-    { expected_version: task.version });
+    { expected_version: task.version + 1 });
   for (const item of task.checklist) {
     task = await apiCommand('cleaning_west', 'PATCH',
       `/cleaning/tasks/${task.id}/checklist/${item.id}`,
@@ -303,13 +358,14 @@ async function gf04(browser) {
   check('GF04 synthetic task acceptance persists on the same PostgreSQL backend',
     task.status === 'ACCEPTED' && accepted.status === 'ACCEPTED');
   const failedShift = await apiCommand('director_west', 'POST', '/cleaning/shifts', {
-    route_id: sourceRoute, scheduled_start_at: atHours(3), scheduled_end_at: atHours(4),
+    route_id: sourceRoute, scheduled_start_at: atHours(2.5), scheduled_end_at: atHours(5),
   }, 201);
   let failedTask = failedShift.tasks[0];
   failedTask = await apiPost('director_west', `/cleaning/tasks/${failedTask.id}/assign`,
     { expected_version: failedTask.version, assignee_id: cleaner });
+  await acceptApiWork('cleaning_west', failedTask.id);
   failedTask = await apiPost('cleaning_west', `/cleaning/tasks/${failedTask.id}/start`,
-    { expected_version: failedTask.version });
+    { expected_version: failedTask.version + 1 });
   for (const [index, item] of failedTask.checklist.entries()) {
     failedTask = await apiCommand('cleaning_west', 'PATCH',
       `/cleaning/tasks/${failedTask.id}/checklist/${item.id}`,
@@ -356,14 +412,16 @@ async function gf05(browser) {
   const guard = sessions.get('security_west').user.account_id;
   check('GF05 imported building has a scoped patrol point and security account',
     patrolPoints.length > 0 && assignees.some(item => item.id === guard));
+  await prepareImportedWorkforce(sourceBuilding);
   let shift = await apiCommand('director_west', 'POST', '/security/shifts', {
     building_id: sourceBuilding, assignee_id: guard,
-    scheduled_start_at: atHours(3), scheduled_end_at: atHours(5),
+    scheduled_start_at: atHours(-1), scheduled_end_at: atHours(3),
     patrol_windows: [{ patrol_point_id: patrolPoints[0].id,
-      window_start_at: atHours(3.5), window_end_at: atHours(4.5) }],
+      window_start_at: atHours(-0.5), window_end_at: atHours(2) }],
   }, 201);
+  await acceptApiWork('security_west', shift.id);
   shift = await apiPost('security_west', `/security/shifts/${shift.id}/start`,
-    { expected_version: shift.version });
+    { expected_version: shift.version + 1 });
   let window = shift.patrol_windows[0];
   window = await apiCommand('security_west', 'POST', `/security/patrol-windows/${window.id}/logs`,
     { event_type: 'CHECK_IN', note: 'Synthetic patrol check-in.', occurred_at: new Date().toISOString() }, 201);
@@ -409,7 +467,7 @@ async function gf05(browser) {
     unrelatedRole.status === 403);
   counts.GF05 = { shifts: sourceShifts.length, securityDashboardIncidents: sourceIncidents.length,
     executiveDrillIncidents: sourceDrillRows.length };
-  const { context, page } = await openRole(browser, 'director_west', 'An ninh & Tuần tra', 'Điều phối an ninh và tuần tra');
+  const { context, page } = await openRole(browser, 'director_west', 'An ninh và tuần tra', 'Điều phối an ninh và tuần tra');
   try {
     await page.locator('.security-shift-card').first().waitFor();
     check('GF05 browser renders security shifts from the live backend', true);
@@ -475,7 +533,7 @@ async function gf06(browser) {
   check('GF06 synthetic exception persists its terminal state and reason',
     exception.status === 'LOST' && exception.exception_reason === 'Synthetic missing parcel.');
   counts.GF06 = { parcels: sourceParcels.length, timeline: timeline.items.length };
-  const { context, page } = await openRole(browser, 'cskh_west', 'Bưu phẩm & Bàn giao', 'Tiếp nhận và bàn giao bưu phẩm');
+  const { context, page } = await openRole(browser, 'cskh_west', 'Bưu phẩm và bàn giao', 'Tiếp nhận và bàn giao bưu phẩm');
   try {
     await page.getByText(parcel.parcel_code, { exact: true }).first().waitFor();
     check('GF06 browser renders an imported parcel from PostgreSQL', true);
@@ -565,14 +623,17 @@ async function gf07(browser) {
   try {
     await page.getByRole('navigation', { name: 'Phân hệ tài chính và công nợ' })
       .getByRole('button', { name: 'Hóa đơn và công nợ', exact: true }).click();
-    await page.getByText(live.invoices[0].invoice_number, { exact: true }).first().waitFor();
+    const lookup = page.getByRole('search', { name: 'Tra cứu trong tài chính' });
+    await lookup.getByLabel('Số hóa đơn, số biên lai, mã căn hộ hoặc mã tài khoản phí').fill(live.invoices[0].invoice_number);
+    await lookup.getByRole('button', { name: 'Tra cứu', exact: true }).click();
+    await page.getByRole('heading', { name: live.invoices[0].invoice_number, exact: true }).waitFor();
     check('GF07 browser renders a PostgreSQL invoice snapshot', true);
     await page.getByText(payment.receipt_number, { exact: true }).first().waitFor();
     check('GF07 browser renders the synthetic receipt allocated against imported debt', true);
   } finally { await context.close(); }
   const residentBrowser = await openResident(browser, residentLink.username);
   try {
-    await residentBrowser.page.getByRole('tab', { name: 'Công nợ & hóa đơn', exact: true }).click();
+    await residentBrowser.page.getByRole('tab', { name: 'Công nợ và hóa đơn', exact: true }).click();
     await residentBrowser.page.getByText(invoice.invoice_number, { exact: true }).waitFor();
     await residentBrowser.page.getByText(payment.receipt_number, { exact: true }).waitFor();
     check('GF07 imported resident portal renders the same invoice and synthetic payment', true);
@@ -625,6 +686,7 @@ async function gf08(browser) {
   };
   const { context, page } = await openRole(browser, 'director_west', null, null);
   try {
+    await page.getByRole('button', { name: 'Xem báo cáo điều hành' }).click();
     await page.locator('[aria-label="5 Chỉ số điều hành cốt lõi"] .kpi-card').first().waitFor();
     check('GF08 browser renders all five live dashboard KPIs',
       await page.locator('[aria-label="5 Chỉ số điều hành cốt lõi"] .kpi-card').count() === 5);
@@ -661,7 +723,7 @@ async function gf08(browser) {
 }
 
 async function main() {
-  for (const username of ['techlead_west', 'technician_west', 'director_west', 'cskh_west',
+  for (const username of ['admin_west', 'techlead_west', 'technician_west', 'director_west', 'cskh_west',
     'accountant_west', 'cleaning_west', 'security_west']) {
     await loginApi(username);
   }

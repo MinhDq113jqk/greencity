@@ -6,9 +6,8 @@ import { GreenPet } from './assistant/GreenPet';
 
 const icons = { LayoutDashboard, CalendarDays, CheckSquare, Wrench, Sparkles, ShieldCheck, Package, Users, BadgePercent, Upload, Bell };
 const groups = [
-  { label: 'Không gian làm việc', ids: ['overview', 'schedule', 'tasks', 'workforce', 'assistant'] },
-  { label: 'Vận hành khu đô thị', ids: ['maintenance', 'cleaning', 'security', 'parcels', 'residents', 'portal', 'finance'] },
-  { label: 'Dữ liệu căn hộ', ids: ['imports'] },
+  { label: 'Không gian làm việc', ids: ['overview', 'schedule', 'workforce', 'assistant'] },
+  { label: 'Vận hành khu đô thị', ids: ['tasks', 'maintenance', 'cleaning', 'security', 'parcels', 'residents', 'portal', 'finance', 'imports'] },
   { label: 'Thông báo', ids: ['notifications'] },
 ];
 

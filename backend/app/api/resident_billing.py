@@ -1,4 +1,4 @@
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta, timezone
 from uuid import UUID
 
 from fastapi import APIRouter, Depends, Query, Request
@@ -22,6 +22,7 @@ from app.services.issued_invoices import electronic_invoice_available
 
 
 router = APIRouter(tags=["R6 resident billing"])
+VN_TIMEZONE = timezone(timedelta(hours=7))
 
 
 def _assert_resident_scope(context: UserContext) -> None:
@@ -125,10 +126,11 @@ def list_resident_billing_invoices(
         ).where(
             *current_user.scope_conditions(BillingInvoice),
             *_resident_account_conditions(current_user, unit_id),
+            BillingInvoice.status.not_in(("DRAFT", "VOID")),
             BillingInvoice.issued_on.is_not(None),
-            # Invoices retain a date rather than an issuance timestamp.  The cutoff
-            # semantics are therefore calendar-day based; AR stays timestamp exact.
-            BillingInvoice.issued_on <= cutoff.date(),
+            # Invoices retain a Vietnam business date rather than an issuance timestamp.
+            # Cutoff day semantics therefore use Vietnam local calendar date; AR stays timestamp exact.
+            BillingInvoice.issued_on <= cutoff.astimezone(VN_TIMEZONE).date(),
         ).order_by(
             BillingInvoice.issued_on.desc(), BillingInvoice.invoice_number.desc(), BillingInvoice.id.desc(),
         )).all()

@@ -68,6 +68,32 @@ def test_money_metrics_do_not_count_rows_or_coerce_missing_to_zero():
     assert huge['cash_received_vnd']['value']=='9007199254740993'
 
 
+def test_financial_metrics_include_overpaid_credit_use_gateway_refund_and_split_overdue():
+    as_of = datetime(2026, 10, 20, 10, 0, tzinfo=UTC)
+    rows = [
+        {'source': 'billing_invoices', 'data': {'status': 'ISSUED', 'total_vnd': 1000, 'outstanding_vnd': 600, 'due_on': '2026-10-15'}},
+        {'source': 'billing_invoices', 'data': {'status': 'ISSUED', 'total_vnd': 500, 'outstanding_vnd': 500, 'due_on': None}},
+        {'source': 'payments', 'data': {'status': 'OVERPAID', 'amount_vnd': 1200}},
+        {'source': 'overpayment_credits', 'data': {'status': 'OPEN', 'remaining_vnd': 350, 'original_vnd': 500}},
+        {'source': 'payment_allocations', 'data': {'amount_vnd': 400}},
+        {'source': 'credit_use_allocations', 'data': {'amount_vnd': 150}},
+        {'source': 'payment_allocation_reversals', 'data': {'credit_allocation_id': 'rev-credit', 'amount_vnd': 50}},
+        {'source': 'finance_commands', 'data': {'kind': 'PAYMENT_REFUND', 'status': 'EXECUTED', 'amount_vnd': 200}},
+        {'source': 'finance_commands', 'data': {'kind': 'WRITE_OFF', 'status': 'EXECUTED', 'amount_vnd': 100}},
+        {'source': 'portal_financial_adjustments', 'data': {'kind': 'REFUND', 'status': 'COMPLETED', 'amount_vnd': 300}},
+    ]
+    result = metrics('FINANCIAL', rows, as_of=as_of)
+    assert result['cash_received_vnd']['value'] == 1200
+    assert result['cash_refunded_vnd']['value'] == 500
+    assert result['cash_net_received_vnd']['value'] == 700
+    assert result['allocated_vnd']['value'] == 500
+    assert result['written_off_vnd']['value'] == 100
+    assert result['overpayment_balance_vnd']['value'] == 350
+    assert result['overdue_receivable_vnd']['value'] == 600
+    assert result['overdue_receivable_vnd']['data_status'] == 'AVAILABLE'
+    assert result['no_due_date_receivable_vnd']['value'] == 500
+
+
 def test_domain_metrics_keep_units_separate_and_missing_meter_units_explicit():
     rows=[{'source':'operational_stock_items','data':{'uom':uom,'quantity':'2.2500','reserved':'0.2500','damaged_quantity':'0','minimum':'3'}} for uom in ('kg','piece')]
     kpis=metrics('STOCK',rows)
@@ -96,6 +122,75 @@ def test_capabilities_use_configuration_guards_without_provider_calls():
     assert states()['VNPay']==states()['SMTP email']=='CONFIGURED'
     settings.vnpay_tenant_id=uuid4();settings.smtp_username='synthetic';settings.smtp_password=None
     assert states()['VNPay']==states()['SMTP email']=='NOT_CONFIGURED'
+
+
+def test_capabilities_include_vietqr_exchange_counts_and_hide_env_hints_from_non_admins():
+    from app.api.sad_completion import capabilities
+    from app.core.config import Settings
+    from pydantic import SecretStr
+    from unittest.mock import MagicMock
+
+    tenant = uuid4()
+    service_account = uuid4()
+    settings = Settings(
+        _env_file=None,
+        app_env='test',
+        database_url='postgresql://fixture@127.0.0.1/fixture?sslmode=require',
+        vietqr_enabled=True,
+        vietqr_environment='sandbox',
+        vietqr_tenant_id=tenant,
+        vietqr_service_account_id=service_account,
+        vietqr_api_username='synthetic-user',
+        vietqr_api_password=SecretStr('synthetic-password'),
+        vietqr_bank_code='970436',
+        vietqr_bank_account=SecretStr('0123456789'),
+        vietqr_bank_name_on_account='GREENCITY TEST',
+        vietqr_callback_username='vietqr-cb',
+        vietqr_callback_password=SecretStr('p' * 32),
+        vietqr_callback_signing_key=SecretStr('k' * 32),
+    )
+    endpoints = [
+        SimpleNamespace(kind='ACCESS', status='ACTIVE'),
+        SimpleNamespace(kind='ACCOUNTING', status='DISABLED'),
+        SimpleNamespace(kind='METER', status='ACTIVE'),
+    ]
+    database = MagicMock()
+    database.get_session.return_value.__enter__.return_value.scalars.return_value.all.return_value = endpoints
+    request = SimpleNamespace(app=SimpleNamespace(state=SimpleNamespace(settings=settings, database=database)))
+
+    admin_context = SimpleNamespace(
+        tenant_id=tenant,
+        assert_role=lambda *roles: None,
+        roles=('admin',),
+        scope_conditions=lambda model: (),
+        role_grants=[SimpleNamespace(role='admin', building_id=None)],
+    )
+    admin_result = capabilities(request, admin_context)
+    by_key = {item['key']: item for item in admin_result['items']}
+    assert by_key['vietqr']['status'] == 'CONFIGURED'
+    assert by_key['vnpay']['status'] == 'NOT_CONFIGURED'
+    assert 'VNPAY_ENABLED' in by_key['vnpay']['missing_keys']
+    assert by_key['access_json']['status'] == 'CONFIGURED'
+    assert by_key['access_json']['active_count'] == 1
+    assert by_key['accounting_json']['status'] == 'NOT_CONFIGURED'
+    assert by_key['accounting_json']['disabled_count'] == 1
+    assert by_key['accounting_json']['target_operation'] == 'integrations'
+    assert by_key['meter_json']['status'] == 'CONFIGURED'
+    assert by_key['bank_json']['status'] == 'NOT_CONFIGURED'
+    assert by_key['grounded_assistant']['status'] == 'CONFIGURED'
+    assert admin_result['summary'] == {'total': 8, 'configured': 4, 'not_configured': 4}
+
+    cskh_context = SimpleNamespace(
+        tenant_id=tenant,
+        assert_role=lambda *roles: None,
+        roles=('cskh',),
+        scope_conditions=lambda model: (),
+        role_grants=[SimpleNamespace(role='cskh', building_id=uuid4())],
+    )
+    cskh_result = capabilities(request, cskh_context)
+    cskh_by_key = {item['key']: item for item in cskh_result['items']}
+    assert cskh_by_key['vnpay']['missing_keys'] == []
+    assert cskh_by_key['accounting_json']['target_operation'] is None
 
 
 @isolated

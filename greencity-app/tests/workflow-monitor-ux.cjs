@@ -246,15 +246,15 @@ fs.mkdirSync(output, { recursive: true });
   await context.route('**/api/v1/**', async route => {
     const url = new URL(route.request().url());
     const p = url.pathname;
-    if (p.endsWith('/auth/login')) return route.fulfill(json({ access_token: 'token-admin' }));
+    if (p.endsWith('/auth/login')) return route.fulfill(json({ access_token: 'token-director' }));
     if (p.endsWith('/auth/me')) return route.fulfill(json({
-      account_id: adminId, tenant_id: tenantId, username: 'admin.ux', full_name: 'Quản trị GreenCity',
-      roles: ['admin'], active_site_id: siteId, must_change_password: false,
+      account_id: adminId, tenant_id: tenantId, username: 'director.ux', full_name: 'Giám đốc GreenCity',
+      roles: ['director'], active_site_id: siteId, must_change_password: false,
       allowed_sites: [{ id: siteId, code: 'WEST', name: 'GreenCity West' }],
     }));
     if (p.endsWith('/notifications')) return route.fulfill(json({ items: [] }));
     if (p.endsWith('/staff/overview')) return route.fulfill(json({
-      role: 'admin', queues: { staff_review: 0, rules_review: 0, resident_review: 0 },
+      role: 'director', queues: { staff_review: 0, rules_review: 0, resident_review: 0 },
       productivity: [], previous_productivity: {}, team: [], orders: {}, as_of: new Date().toISOString(),
     }));
     if (p.endsWith('/service-requests')) {

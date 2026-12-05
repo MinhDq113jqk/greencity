@@ -1,32 +1,33 @@
 import { navItems } from './navigation.js';
 
 const SERVICE_REQUEST_ROLES = new Set([
-  'admin', 'director', 'accountant', 'cskh', 'technical_lead', 'technician',
+  'director', 'cskh', 'technical_lead', 'technician',
 ]);
 
 const UNIT_360_ROLES = new Set([
   'admin', 'director', 'accountant', 'cskh', 'technical_lead', 'security',
 ]);
 
-const CLEANING_ROLES = new Set(['admin', 'director', 'cleaning']);
-const CLEANING_MANAGER_ROLES = new Set(['admin', 'director']);
-const SECURITY_ROLES = new Set(['admin', 'director', 'security']);
-const SECURITY_MANAGER_ROLES = new Set(['admin', 'director']);
-const PARCEL_ROLES = new Set(['admin', 'director', 'cskh', 'security']);
-const BILLING_ROLES = new Set(['admin', 'director', 'accountant']);
+const CLEANING_ROLES = new Set(['director', 'cleaning']);
+const CLEANING_MANAGER_ROLES = new Set(['director']);
+const SECURITY_ROLES = new Set(['director', 'security']);
+const SECURITY_MANAGER_ROLES = new Set(['director']);
+const PARCEL_ROLES = new Set(['director', 'cskh', 'security']);
+const BILLING_ROLES = new Set(['director', 'accountant']);
 const OUTBOX_ROLES = new Set(['admin', 'director']);
 const EXECUTIVE_ROLES = new Set(['admin', 'director']);
 const AUDIT_ROLES = new Set(['admin', 'director', 'accountant']);
-const IMPORT_ROLES = new Set(['admin', 'cskh']);
-const MAINTENANCE_ROLES = new Set(['technical_lead', 'technician']);
+const IMPORT_ROLES = new Set(['admin', 'director', 'cskh']);
+const MAINTENANCE_ROLES = new Set(['director', 'technical_lead', 'technician']);
+const PORTAL_UI_ROLES = new Set(['admin', 'director', 'cskh']);
 const STAFF_WORKSPACE_TABS = new Set([
   'settings', 'workforce', 'overview', 'executive-report', 'schedule', 'tasks', 'maintenance', 'cleaning', 'security', 'parcels', 'residents', 'finance', 'imports', 'notifications', 'portal', 'assistant',
 ]);
 
 const ROLE_POLICIES = {
-  admin: { label: 'Admin', title: 'Tổng quan yêu cầu dịch vụ', summary: 'Theo dõi yêu cầu trong site đang hoạt động.' },
-  director: { label: 'Giám đốc', title: 'Tổng quan điều hành', summary: 'Theo dõi yêu cầu trong phạm vi điều hành hiện tại.' },
-  accountant: { label: 'Kế toán', title: 'Yêu cầu dịch vụ trong site', summary: 'Đọc danh sách yêu cầu thuộc site đang hoạt động.' },
+  admin: { label: 'Quản trị hệ thống', title: 'Quản trị hệ thống và tài khoản', summary: 'Quản lý tài khoản, phân quyền, nội quy và cấu hình hệ thống.' },
+  director: { label: 'Giám đốc', title: 'Tổng quan điều hành', summary: 'Theo dõi vận hành, tài chính và chất lượng dịch vụ trong phạm vi điều hành.' },
+  accountant: { label: 'Kế toán', title: 'Tài chính và công nợ', summary: 'Quản lý thu phí, đối soát khoản thu và công nợ trong phạm vi được phân quyền.' },
   cskh: { label: 'CSKH', title: 'Tiếp nhận & chăm sóc cư dân', summary: 'Theo dõi yêu cầu tại các tòa nhà được phân quyền.' },
   technical_lead: { label: 'Trưởng kỹ thuật', title: 'Điều phối yêu cầu kỹ thuật', summary: 'Theo dõi yêu cầu tại các tòa nhà được phân quyền.' },
   technician: { label: 'Kỹ thuật viên', title: 'Yêu cầu liên quan công việc của tôi', summary: 'Chỉ đọc yêu cầu có công việc được giao cho bạn.' },
@@ -76,6 +77,7 @@ export function createAuthenticatedAccount(user) {
   const canViewExecutive = roles.some(role => EXECUTIVE_ROLES.has(role));
   const canViewAudit = roles.some(role => AUDIT_ROLES.has(role));
   const canCreateRequests = roles.includes('cskh');
+  const canViewPortal = roles.some(role => PORTAL_UI_ROLES.has(role));
   const menu = ['overview'];
   if (canListRequests) menu.push('tasks');
   if (canViewMaintenance) menu.push('maintenance');
@@ -85,7 +87,7 @@ export function createAuthenticatedAccount(user) {
   if (canViewBilling) menu.push('finance');
   if (canViewUnits) menu.push('residents');
   if (canImportUnits) menu.push('imports');
-  if (roles.some(r => ['admin', 'director', 'cskh', 'accountant', 'security', 'technical_lead', 'cleaning'].includes(r))) menu.push('portal');
+  if (canViewPortal) menu.push('portal');
   if (roles.some(r => ['admin', 'director', 'cskh', 'accountant', 'technical_lead', 'technician', 'cleaning', 'security'].includes(r))) menu.push('assistant');
   if (roles.some(r => ['admin', 'director', 'accountant', 'cskh', 'technical_lead', 'technician', 'cleaning', 'security'].includes(r))) menu.push('workforce', 'schedule');
   if (policies.length) menu.push('settings');
@@ -107,8 +109,8 @@ export function createAuthenticatedAccount(user) {
     summary: primary.summary,
     site: activeSite?.name || 'Chưa có site đang hoạt động',
     menu,
-    primary: canListRequests ? 'tasks' : canViewCleaning ? 'cleaning' : canViewSecurity ? 'security' : canViewUnits ? 'residents' : 'notifications',
-    primaryLabel: canListRequests ? 'Mở danh sách yêu cầu' : canViewCleaning ? 'Mở ca vệ sinh' : canViewSecurity ? 'Mở ca trực an ninh' : canViewUnits ? 'Tra cứu căn hộ 360°' : 'Xem thông báo phiên',
+    primary: canListRequests ? 'tasks' : canViewBilling ? 'finance' : canViewCleaning ? 'cleaning' : canViewSecurity ? 'security' : canViewPortal ? 'portal' : canViewUnits ? 'residents' : 'notifications',
+    primaryLabel: canListRequests ? 'Mở danh sách yêu cầu' : canViewBilling ? 'Mở tài chính & công nợ' : canViewCleaning ? 'Mở ca vệ sinh' : canViewSecurity ? 'Mở ca trực an ninh' : canViewPortal ? 'Mở quản trị hệ thống' : canViewUnits ? 'Tra cứu căn hộ 360°' : 'Xem thông báo phiên',
     canViewServiceRequests: canListRequests,
     canCreateServiceRequests: canCreateRequests,
     canViewUnit360: canViewUnits,
@@ -128,6 +130,8 @@ export function createAuthenticatedAccount(user) {
     residentUnitIds: Array.isArray(user.resident_unit_ids) ? [...user.resident_unit_ids] : [],
     allowed: canListRequests
       ? ['Đọc yêu cầu trong phạm vi máy chủ cho phép', ...(canViewUnits ? ['Tra cứu căn hộ theo Unit ID trong phạm vi phiên'] : []), ...(canViewCleaning ? ['Xem ca vệ sinh theo API của phiên'] : []), ...(canViewBilling ? ['Cấu hình phí và xem hóa đơn theo API kế toán'] : []), 'Lọc trạng thái và phân trang trên API']
+      : canViewBilling
+        ? ['Cấu hình phí, đối soát khoản thu, kiểm soát tài chính và công nợ theo phạm vi máy chủ cấp', ...(canViewUnits ? ['Tra cứu căn hộ theo Unit ID trong phạm vi phiên'] : [])]
       : canViewCleaning
         ? ['Xem và thực hiện ca vệ sinh theo phân công của máy chủ']
       : canViewSecurity

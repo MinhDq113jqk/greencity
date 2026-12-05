@@ -53,7 +53,11 @@ OUTBOX_OPERATOR_ROLES = frozenset({"admin", "director"})
 FINANCIAL_AUDIT_RESOURCE_TYPES = frozenset({
     "AccountingPeriod", "BillingAccount", "BillingInvoice", "BillingRun",
     "FeePolicy", "FeePolicyVersion", "OverpaymentCredit", "Payment",
-    "PaymentAllocation", "UnmatchedPayment",
+    "PaymentAllocation", "UnmatchedPayment", "BillingReview", "FinanceCommand",
+    "FinancePolicy", "ArCase", "PortalPaymentIntent", "PortalDeposit",
+    "PortalFinancialAdjustment", "PortalFeeSource", "TreasuryAccount",
+    "TreasuryMovement", "Expense", "CommercialLedger", "PendingCharge",
+    "UtilityBillAlertSetting",
 })
 
 
@@ -532,14 +536,30 @@ def list_audit_events(
     if as_of is not None:
         as_of = _as_of_utc(as_of)
     with request.app.state.database.get_session() as session:
+        full_grants = [g for g in current_user.role_grants if g.role in {"admin", "director"}]
+        fin_grants = [g for g in current_user.role_grants if g.role == "accountant"]
+        branches = []
+        if full_grants:
+            if any(g.building_id is None for g in full_grants):
+                branches.append(text("true"))
+            else:
+                branches.append(AuditEvent.building_id.in_([g.building_id for g in full_grants if g.building_id is not None]))
+        if fin_grants:
+            fin_scope = (
+                AuditEvent.resource_type.in_(FINANCIAL_AUDIT_RESOURCE_TYPES)
+                if any(g.building_id is None for g in fin_grants)
+                else and_(
+                    AuditEvent.resource_type.in_(FINANCIAL_AUDIT_RESOURCE_TYPES),
+                    or_(AuditEvent.building_id.is_(None), AuditEvent.building_id.in_([g.building_id for g in fin_grants if g.building_id is not None])),
+                )
+            )
+            branches.append(fin_scope)
+        if not branches:
+            raise scope_not_found()
         statement = select(AuditEvent).where(
             *current_user.scope_conditions(AuditEvent),
-            *_building_visibility_conditions(current_user, AuditEvent, AUDIT_READ_ROLES),
+            or_(*branches),
         )
-        # Accountant may inspect the financial trail granted to them, but does
-        # not gain a global operational audit feed merely by holding that role.
-        if not ({"admin", "director"} & set(current_user.roles)):
-            statement = statement.where(AuditEvent.resource_type.in_(FINANCIAL_AUDIT_RESOURCE_TYPES))
         if correlation_id is not None:
             statement = statement.where(AuditEvent.correlation_id == correlation_id)
         if resource_type is not None:
@@ -576,12 +596,19 @@ def list_notifications(
         records = session.scalars(statement.order_by(
             NotificationReadModel.created_at.desc(), NotificationReadModel.id.desc(),
         )).all()
+        from app.services.resident_portal import resident as is_pure_resident
+        if is_pure_resident(current_user):
+            from app.api.resident_notifications import FOLLOWUP_CODES, _visible_followup_request_ids
+            visible_reqs = _visible_followup_request_ids(session, current_user, records)
+            records = [
+                r for r in records
+                if r.template_code not in FOLLOWUP_CODES
+                or (isinstance(r.template_snapshot, dict) and r.template_snapshot.get("request_id") in visible_reqs)
+            ]
         utility = visible_utility_notices(session, current_user, records)
-        active = set()
-        if include_read:
-            active = (active_technical_notifications(session, current_user, records)
-                      | active_billing_review_notifications(session, current_user, records)
-                      | active_finance_command_notifications(session, current_user, records))
+        active = (active_technical_notifications(session, current_user, records)
+                  | active_billing_review_notifications(session, current_user, records)
+                  | active_finance_command_notifications(session, current_user, records))
         return NotificationListResponse(items=[
             NotificationView.model_validate(record).model_copy(update={
                 "requires_work": record.id in active,

@@ -16,15 +16,19 @@ from app.services.operational_control import load, as_uuid, state, data_model, i
 from app.services.resident_portal import scope_values
 from app.services.r2 import require_version, utc_now
 
-ROLES = (*MANAGEMENT, 'accountant', 'technical_lead')
+EXEC_MANAGEMENT = ('admin', 'director')
+PROJECT_ROLES = (*EXEC_MANAGEMENT, 'technical_lead')
+PROJECT_SETTLEMENT_ROLES = (*EXEC_MANAGEMENT, 'accountant', 'technical_lead')
+COMMERCIAL_ROLES = (*EXEC_MANAGEMENT, 'accountant')
+ROLES = (*EXEC_MANAGEMENT, 'accountant', 'technical_lead')
 RECORDS = {
-    'INSURANCE_POLICY': (s.InsurancePolicy, MANAGEMENT), 'INSURANCE_CLAIM': (s.InsuranceClaim, MANAGEMENT),
-    'PROJECT': (s.Project, ROLES), 'PROJECT_CHANGE': (s.ProjectChange, ROLES),
-    'PROJECT_ACCEPTANCE': (s.ProjectAcceptance, ROLES), 'PROJECT_HANDOVER': (s.ProjectHandover, ROLES),
-    'PROJECT_PROGRESS': (s.ProjectProgress, ROLES), 'PROJECT_DEFECT_RESOLUTION': (s.ProjectDefectResolution, ROLES),
-    'PROJECT_SETTLEMENT': (s.ProjectSettlement, ROLES),
-    'COMMERCIAL_SPACE': (s.CommercialSpace, MANAGEMENT), 'COMMERCIAL_PROPOSAL': (s.CommercialProposal, ROLES),
-    'COMMERCIAL_LEASE': (s.CommercialLease, ROLES), 'LEASE_AMENDMENT': (s.LeaseAmendment, ROLES),
+    'INSURANCE_POLICY': (s.InsurancePolicy, EXEC_MANAGEMENT), 'INSURANCE_CLAIM': (s.InsuranceClaim, EXEC_MANAGEMENT),
+    'PROJECT': (s.Project, PROJECT_ROLES), 'PROJECT_CHANGE': (s.ProjectChange, PROJECT_ROLES),
+    'PROJECT_ACCEPTANCE': (s.ProjectAcceptance, PROJECT_ROLES), 'PROJECT_HANDOVER': (s.ProjectHandover, PROJECT_ROLES),
+    'PROJECT_PROGRESS': (s.ProjectProgress, PROJECT_ROLES), 'PROJECT_DEFECT_RESOLUTION': (s.ProjectDefectResolution, PROJECT_ROLES),
+    'PROJECT_SETTLEMENT': (s.ProjectSettlement, PROJECT_SETTLEMENT_ROLES),
+    'COMMERCIAL_SPACE': (s.CommercialSpace, EXEC_MANAGEMENT), 'COMMERCIAL_PROPOSAL': (s.CommercialProposal, COMMERCIAL_ROLES),
+    'COMMERCIAL_LEASE': (s.CommercialLease, COMMERCIAL_ROLES), 'LEASE_AMENDMENT': (s.LeaseAmendment, COMMERCIAL_ROLES),
     'COMMERCIAL_CHARGE': (s.CommercialCharge, FINANCIAL), 'COMMERCIAL_MOVEMENT': (s.CommercialMovement, FINANCIAL),
     'ENERGY_TARGET': (s.EnergyTarget, TECHNICAL), 'ENERGY_REPORT': (s.EnergyReport, TECHNICAL),
     'ENERGY_MEASURE': (s.EnergyMeasure, TECHNICAL), 'ENERGY_RESULT': (s.EnergyResult, TECHNICAL),

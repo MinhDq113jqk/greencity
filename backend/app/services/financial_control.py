@@ -149,7 +149,16 @@ def check_approver(session,context,row,purpose,amount=0, *, lock_policy=True):
     query=select(FinancePolicy).where(FinancePolicy.tenant_id==row.tenant_id,
         FinancePolicy.site_id==row.site_id,FinancePolicy.code==purpose,FinancePolicy.status=='ACTIVE')
     policy=session.scalar(query.with_for_update() if lock_policy else query)
-    if policy is None: return
+    if policy is None:
+        if any(g.role in ('admin', 'director') and g.building_id in (None, row.building_id) for g in context.role_grants):
+            return
+        delegate=session.scalar(select(ApprovalDelegation.id).where(ApprovalDelegation.tenant_id==row.tenant_id,
+            ApprovalDelegation.site_id==row.site_id,ApprovalDelegation.building_id==row.building_id,
+            ApprovalDelegation.delegate_account_id==context.account_id,ApprovalDelegation.purpose==purpose,
+            ApprovalDelegation.revoked.is_(False),ApprovalDelegation.valid_from<=utc_now(),ApprovalDelegation.valid_to>utc_now()).limit(1))
+        if delegate is not None:
+            return
+        raise AppError('ERR-APPROVAL-POLICY','Cần Giám đốc hoặc người được ủy nhiệm hợp lệ phê duyệt.',403)
     data=policy.data
     if amount > data['max_amount_vnd']:
         raise AppError('ERR-APPROVAL-LIMIT','Số tiền vượt hạn mức quy trình đã cấu hình.',409)
@@ -181,6 +190,70 @@ def posting_permission(session,row,period):
         if (grant.data['expires_at'] and datetime.fromisoformat(grant.data['expires_at'])>utc_now()
             and row.kind in grant.data['allowed_kinds'] and str(row.target_id) in grant.data['target_ids']):return
     raise AppError('ERR-ACCOUNTING-PERIOD-CLOSED','Kỳ không OPEN hoặc lệnh nằm ngoài phạm vi/thời hạn mở kỳ đã duyệt.',409)
+
+
+def _invoice_credited_vnd(session,invoice_id):
+    from app.models.resident_portal import PortalFinancialAdjustment
+    return (session.scalar(select(func.coalesce(func.sum(FinanceCommand.amount_vnd),0)).where(
+        FinanceCommand.target_id==invoice_id,FinanceCommand.kind.in_(('CREDIT','WRITE_OFF')),FinanceCommand.status=='EXECUTED')) or 0)+(
+        session.scalar(select(func.coalesce(func.sum(PortalFinancialAdjustment.amount_vnd),0)).where(
+            PortalFinancialAdjustment.invoice_id==invoice_id,PortalFinancialAdjustment.kind=='CREDIT',PortalFinancialAdjustment.status=='COMPLETED')) or 0)
+
+
+def _credit_excess_plan(session,context,invoice,excess,building_id,*,command_id=None):
+    from app.models.billing import OverpaymentCredit, Payment, PaymentAllocation
+    reversed_allocs=select(AllocationReversal.allocation_id).where(AllocationReversal.allocation_id.is_not(None))
+    alloc_rows=session.execute(select(PaymentAllocation.payment_id,PaymentAllocation.amount_vnd)
+        .join(Payment,Payment.id==PaymentAllocation.payment_id).where(
+            PaymentAllocation.billing_invoice_id==invoice.id,PaymentAllocation.id.not_in(reversed_allocs),
+            Payment.status.not_in(('REVERSED','UNMATCHED')))).all()
+    reversed_uses=select(AllocationReversal.credit_allocation_id).where(AllocationReversal.credit_allocation_id.is_not(None))
+    credit_rows=session.execute(select(OverpaymentCredit.payment_id,CreditUseAllocation.amount_vnd)
+        .join(CreditUseAllocation,CreditUseAllocation.credit_id==OverpaymentCredit.id)
+        .join(Payment,Payment.id==OverpaymentCredit.payment_id).where(
+            CreditUseAllocation.invoice_id==invoice.id,CreditUseAllocation.id.not_in(reversed_uses),
+            Payment.status.not_in(('REVERSED','UNMATCHED')))).all()
+    contrib={}
+    for pid,amt in [*alloc_rows,*credit_rows]:
+        contrib[pid]=contrib.get(pid,0)+int(amt)
+    prior_cmds=session.scalars(select(FinanceCommand).where(
+        FinanceCommand.site_id==invoice.site_id,FinanceCommand.building_id==building_id,
+        FinanceCommand.target_id==invoice.id,FinanceCommand.kind=='CREDIT',FinanceCommand.status=='EXECUTED')).all()
+    for cmd in prior_cmds:
+        if command_id and cmd.id==command_id:continue
+        for item in cmd.snapshot.get('excess_credits',[]):
+            pid=UUID(item['payment_id'])
+            contrib[pid]=max(0,contrib.get(pid,0)-int(item['amount_vnd']))
+        if not cmd.snapshot.get('excess_credits') and cmd.snapshot.get('excess_payment_id'):
+            pid=UUID(cmd.snapshot['excess_payment_id'])
+            contrib[pid]=max(0,contrib.get(pid,0)-int(cmd.snapshot.get('excess_credit_vnd',0)))
+    candidate_ids=sorted((pid for pid,amt in contrib.items() if amt>0),key=str)
+    if not candidate_ids:
+        raise AppError('ERR-ADJUSTMENT-SOURCE','Phần giảm vượt số nợ còn lại cần biên lai thanh toán hợp lệ để ghi nhận tiền thừa.',409)
+    locked=[]
+    last_error=None
+    for pid in candidate_ids:
+        try:
+            payment=financial_record(session,context,Payment,pid,building_id)
+            guard_payment_decisions(session,payment.id,command_id=command_id,operation='CREDIT')
+            credit=session.scalar(select(OverpaymentCredit).where(OverpaymentCredit.payment_id==payment.id).with_for_update())
+            if credit is not None and credit.status=='VOID':continue
+            capacity=min(contrib[pid],max(0,payment.amount_vnd-(credit.original_vnd if credit else 0)))
+            if capacity>0:locked.append((payment,credit,capacity))
+        except AppError as err:
+            last_error=err
+    locked.sort(key=lambda entry:(entry[0].received_at,entry[0].created_at,str(entry[0].id)),reverse=True)
+    remaining=excess
+    plan=[]
+    for payment,credit,capacity in locked:
+        if remaining<=0:break
+        take=min(remaining,capacity)
+        plan.append({'payment_id':str(payment.id),'amount_vnd':int(take),'payment_version':payment.version,
+            'credit_version':credit.version if credit else None})
+        remaining-=take
+    if remaining>0:
+        raise last_error or AppError('ERR-ADJUSTMENT-SOURCE','Các biên lai thanh toán của hóa đơn không đủ điều kiện khả dụng để ghi nhận tiền thừa.',409)
+    return plan
 
 
 def command_snapshot(session,context,row,period):
@@ -250,9 +323,7 @@ def command_snapshot(session,context,row,period):
         if target.accounting_period_id!=period.id:raise AppError('ERR-FINANCE-TARGET','Hủy hóa đơn cần kỳ gốc.',409)
         return {**result,'total_vnd':target.total_vnd,'outstanding_vnd':target.outstanding_vnd}
     if kind in {'CREDIT','WRITE_OFF'}:
-        credited=(session.scalar(select(func.coalesce(func.sum(FinanceCommand.amount_vnd),0)).where(FinanceCommand.target_id==target.id,
-            FinanceCommand.kind.in_(('CREDIT','WRITE_OFF')),FinanceCommand.status=='EXECUTED')) or 0)+(session.scalar(select(func.coalesce(func.sum(PortalFinancialAdjustment.amount_vnd),0)).where(
-                PortalFinancialAdjustment.invoice_id==target.id,PortalFinancialAdjustment.kind=='CREDIT',PortalFinancialAdjustment.status=='COMPLETED')) or 0)
+        credited=_invoice_credited_vnd(session,target.id)
         if target.status in {'DRAFT','VOID'} or row.amount_vnd > (target.outstanding_vnd if kind=='WRITE_OFF' else target.total_vnd-credited):
             raise AppError('ERR-ADJUSTMENT-AMOUNT','Điều chỉnh vượt phần hóa đơn có thể điều chỉnh.',409)
         if kind == 'CREDIT' and row.data.get('debt_reduction') and (
@@ -260,7 +331,12 @@ def command_snapshot(session,context,row,period):
         ):
             raise AppError('ERR-ADJUSTMENT-AMOUNT', 'Số tiền giảm vượt khoản còn phải thu của hóa đơn.', 409)
         debt_reduction = {'debt_reduction_vnd': row.amount_vnd} if kind == 'CREDIT' and row.data.get('debt_reduction') else {}
-        return {**result,'outstanding_vnd':target.outstanding_vnd,'credited_vnd':credited,**debt_reduction}
+        excess = max(0, row.amount_vnd - target.outstanding_vnd) if kind == 'CREDIT' else 0
+        excess_meta = {}
+        if excess > 0:
+            plan = _credit_excess_plan(session, context, target, excess, period.building_id, command_id=row.id)
+            excess_meta = {'excess_credit_vnd': excess, 'excess_credits': plan}
+        return {**result,'outstanding_vnd':target.outstanding_vnd,'credited_vnd':credited,**debt_reduction,**excess_meta}
     payment=financial_record(session,context,Payment,target.payment_id if kind=='CREDIT_USE' else target.id,period.building_id)
     if payment.status in {'REVERSED','UNMATCHED'}:raise AppError('ERR-PAYMENT-STATE','Thu tiền nguồn không đủ điều kiện.',409)
     guard_payment_decisions(session,payment.id,command_id=row.id,operation=kind)
@@ -289,14 +365,15 @@ def command_snapshot(session,context,row,period):
             raise AppError('ERR-PAYMENT-REVERSE','Thu tiền đã hoàn một phần; cần chứng từ điều chỉnh riêng.',409)
         for a in allocations:
             invoice=financial_record(session,context,BillingInvoice,a.billing_invoice_id,period.building_id)
-            if invoice.status=='VOID' or invoice.outstanding_vnd+a.amount_vnd>invoice.total_vnd:
+            if invoice.status=='VOID' or invoice.outstanding_vnd+a.amount_vnd>invoice.total_vnd-_invoice_credited_vnd(session,invoice.id):
                 raise AppError('ERR-PAYMENT-REVERSE','Phân bổ nguồn không còn phù hợp để đảo.',409)
         result['invoices']=[{'id':str(a.billing_invoice_id),'version':session.get(BillingInvoice,a.billing_invoice_id).version} for a in allocations]
         uses=session.scalars(select(CreditUseAllocation).where(CreditUseAllocation.credit_id==credit.id)).all() if credit else []
         result['credit_uses']=[]
         for use in uses:
             invoice=financial_record(session,context,BillingInvoice,use.invoice_id,period.building_id)
-            if invoice.status=='VOID' or invoice.outstanding_vnd+use.amount_vnd>invoice.total_vnd:raise AppError('ERR-PAYMENT-REVERSE','Phân bổ số dư có không còn phù hợp.',409)
+            if invoice.status=='VOID' or invoice.outstanding_vnd+use.amount_vnd>invoice.total_vnd-_invoice_credited_vnd(session,invoice.id):
+                raise AppError('ERR-PAYMENT-REVERSE','Phân bổ số dư có không còn phù hợp.',409)
             result['credit_uses'].append({'id':str(use.id),'invoice_id':str(invoice.id),'amount_vnd':use.amount_vnd,'version':invoice.version})
     return result
 
@@ -337,9 +414,31 @@ def execute_command(session,context,row,period,execution_reference):
             reference=execution_reference,reason=row.reason,actor_id=context.account_id))
     elif kind in {'CREDIT','WRITE_OFF'}:
         invoice=session.get(BillingInvoice,row.target_id)
-        invoice.outstanding_vnd=max(0,invoice.outstanding_vnd-row.amount_vnd)
+        prior_outstanding=invoice.outstanding_vnd
+        excess=max(0,row.amount_vnd-prior_outstanding) if kind=='CREDIT' else 0
+        invoice.outstanding_vnd=max(0,prior_outstanding-row.amount_vnd)
         invoice.status='PAID' if invoice.outstanding_vnd==0 else 'PARTIALLY_PAID';invoice.version+=1
         ledger(invoice.billing_account_id,credit=row.amount_vnd)
+        if excess>0:
+            credit_ids=[]
+            plan=row.snapshot.get('excess_credits') or [{'payment_id':row.snapshot['excess_payment_id'],'amount_vnd':excess}]
+            for item in plan:
+                source_payment=session.get(Payment,UUID(item['payment_id']))
+                share=int(item['amount_vnd'])
+                credit=session.scalar(select(OverpaymentCredit).where(OverpaymentCredit.payment_id==source_payment.id))
+                if credit is None:
+                    credit=OverpaymentCredit(tenant_id=row.tenant_id,site_id=row.site_id,building_id=row.building_id,
+                        billing_account_id=invoice.billing_account_id,payment_id=source_payment.id,
+                        original_vnd=share,remaining_vnd=share,status='OPEN')
+                    session.add(credit);session.flush()
+                else:
+                    credit.original_vnd+=share;credit.remaining_vnd+=share;credit.status='OPEN';credit.version+=1
+                source_payment.status='OVERPAID';source_payment.version+=1
+                credit_ids.append(str(credit.id))
+            ledger(invoice.billing_account_id,debit=excess,entry='REVERSAL')
+            row.data={**row.data,'excess_credit_vnd':excess,'overpayment_credit_id':credit_ids[0],'overpayment_credit_ids':credit_ids}
+        if kind=='WRITE_OFF':
+            row.data={**row.data,'written_off_vnd':row.amount_vnd}
     elif kind=='INVOICE_VOID':
         invoice=session.get(BillingInvoice,row.target_id)
         invoice.status='VOID';invoice.outstanding_vnd=0;invoice.voided_at=utc_now()
@@ -417,6 +516,23 @@ def guard_payment_decisions(session,payment_id,*,command_id=None,provider=False,
     if command_id:conditions.append(FinanceCommand.id!=command_id)
     if session.scalar(select(FinanceCommand.id).where(*conditions).limit(1)):
         raise AppError('ERR-PAYMENT-RESERVED','Nguồn đang hoàn/đảo hoặc đã thực hiện; cần xử lý hồ sơ nguồn trước.',409)
+    if provider or operation == 'PAYMENT_REVERSE':
+        credit_excess_states = ('APPROVED', 'RECONCILIATION', 'EXECUTED')
+        excess_query = select(FinanceCommand).where(
+            FinanceCommand.site_id == payment.site_id,
+            FinanceCommand.building_id == payment.building_id,
+            FinanceCommand.kind == 'CREDIT',
+            FinanceCommand.status.in_(credit_excess_states),
+        )
+        if command_id:
+            excess_query = excess_query.where(FinanceCommand.id != command_id)
+        pid_str = str(payment_id)
+        if any(
+            any(item.get('payment_id') == pid_str for item in cmd.snapshot.get('excess_credits', []))
+            or cmd.snapshot.get('excess_payment_id') == pid_str
+            for cmd in session.scalars(excess_query)
+        ):
+            raise AppError('ERR-PAYMENT-RESERVED', 'Biên lai đã tiếp nhận tiền thừa từ điều chỉnh giảm hóa đơn; cần hoàn tiền hoặc xử lý chứng từ riêng.', 409)
     if provider:
         credits=select(OverpaymentCredit.id).where(OverpaymentCredit.payment_id==payment_id)
         if session.scalar(select(FinanceCommand.id).where(FinanceCommand.kind=='CREDIT_USE',

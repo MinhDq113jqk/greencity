@@ -32,6 +32,7 @@ const check=(task,name,pass=true) => { assert.ok(pass,`${task}: ${name}`); check
 (async () => {
   fs.mkdirSync(output,{recursive:true});
   const { operationKinds } = await import('../src/data/operationalForms.js');
+  const { message } = await import('../src/preferences/messages.js');
   const browser=await chromium.launch({headless:true,channel:'msedge'});
   const context=await browser.newContext({viewport:{width:1440,height:1000},locale:'vi-VN',acceptDownloads:true});
   const page=await context.newPage();page.on('pageerror',e=>errors.push(e.message));
@@ -46,9 +47,11 @@ const check=(task,name,pass=true) => { assert.ok(pass,`${task}: ${name}`); check
     assert.equal(req.headers().authorization,'Bearer r05-synthetic-session');
     if(req.method()==='POST'){assert.ok(req.headers()['idempotency-key']);commands.push({api,body,key:req.headers()['idempotency-key']});}
     if(api==='/service-requests')return respond({items:[],page:1,page_size:20,total:0});
+    if(api==='/staff/overview')return respond({queues:[],metrics:{},work_items:[],recent_outcomes:[]});
     if(api==='/notifications'||api==='/outbox/events')return respond({items:[]});
     if(api==='/dashboard')return respond({as_of:url.searchParams.get('as_of'),sla_overdue_count:0,maintenance_due_count:0,cleaning_rework_count:0,open_incident_count:0,ar_debt_vnd:0});
     if(api==='/portal/options'||api==='/portal/operations/options')return respond(apiOptions);
+    if(api==='/portal/assistant/options'||api==='/portal/staff-provisioning/options')return respond({items:[],buildings:apiOptions.buildings,units:apiOptions.units,accounts:apiOptions.accounts,requests:[],records:[],categories:[]});
     if(api==='/portal/capabilities')return respond({items:[]});
     if(api==='/portal/property/persons'||api==='/portal/property/duplicates'||api==='/portal/property/nodes')return respond({items:[]});
     if(api==='/portal/property/buildings')return respond({items:apiOptions.buildings,units:apiOptions.units});
@@ -109,7 +112,7 @@ const check=(task,name,pass=true) => { assert.ok(pass,`${task}: ${name}`); check
     await page.getByLabel('Tòa nhà',{exact:true}).selectOption(ids.building);
     await page.getByLabel('Nghiệp vụ',{exact:true}).waitFor();
   };
-  const catalog=async kind=>{await page.getByLabel('Nghiệp vụ',{exact:true}).selectOption(kind);await page.getByRole('heading',{name:operationKinds[kind],exact:true}).waitFor();};
+  const catalog=async kind=>{await page.getByLabel('Nghiệp vụ',{exact:true}).selectOption(kind);await page.getByRole('heading',{name:message(operationKinds[kind]),exact:true}).waitFor();};
   const card=title=>page.locator('.portal-record').filter({has:page.getByRole('heading',{name:title,exact:true})});
   const shot=name=>page.screenshot({path:path.join(output,name),fullPage:true});
   const ensureOpen=async details=>{await details.waitFor();if(await details.getAttribute('open')===null)await details.locator('summary').first().click();};
@@ -131,7 +134,7 @@ const check=(task,name,pass=true) => { assert.ok(pass,`${task}: ${name}`); check
     await shot('insurance-outcome.png');
     await catalog('RISK');let riskCard=card(risk.title);await riskCard.getByRole('button',{name:'Ghi nhận hoàn thành',exact:true}).click();
     await riskCard.getByLabel('Kết quả',{exact:true}).fill('Đã khắc phục');await riskCard.getByLabel('Bằng chứng hoàn thành',{exact:true}).fill('BB-RESULT');await riskCard.getByLabel('Lý do / kết luận',{exact:true}).fill('Đối chiếu kết quả');await riskCard.getByRole('button',{name:/^Xác nhận /}).click();await riskCard.getByText('Hoàn tất',{exact:true}).waitFor();check('FE-32.05','Hoàn thành gửi kết quả và bằng chứng trước khi tải lại');
-    await catalog('integrations');let endpointCard=card('METER-R05');let exchange=endpointCard.locator('details').filter({has:page.locator('summary').filter({hasText:'Thiết lập & trao đổi dữ liệu'})});await exchange.locator('summary').click();
+    await catalog('integrations');let endpointCard=card('METER-R05');let exchange=endpointCard.locator('details').filter({has:page.locator('summary').filter({hasText:'Thiết lập và trao đổi dữ liệu'})});await exchange.locator('summary').click();
     check('FE-40.01','Endpoint tạm dừng hiển thị đúng DISABLED',await exchange.getByLabel('Trạng thái',{exact:true}).inputValue()==='DISABLED');
     for(const kind of ['METER','ACCOUNTING','BANK'])check('FE-40.01',`${kind} không có lệnh đồng bộ thẻ`,await card(kind+'-R05').getByRole('button',{name:'Lập lệnh đồng bộ thẻ',exact:true}).count()===0);
     for(const kind of ['ACCESS','PARKING'])check('FE-40.01',`${kind} còn lệnh đồng bộ thẻ`,await card(kind+'-R05').getByRole('button',{name:'Lập lệnh đồng bộ thẻ',exact:true}).count()===1);
@@ -145,16 +148,16 @@ const check=(task,name,pass=true) => { assert.ok(pass,`${task}: ${name}`); check
     await exchange.getByRole('button',{name:'Nhận và kiểm tra bản tin',exact:true}).click();await page.getByRole('alert').waitFor();
     await exchange.getByRole('button',{name:'Nhận và kiểm tra bản tin',exact:true}).click();await page.waitForLoadState('networkidle');await ensureOpen(exchange);await exchange.getByText('APPLIED',{exact:true}).waitFor();let incoming=commands.filter(c=>c.api.endsWith('/readings'));check('FE-40.03','Nhận lại bản tin giữ key/payload và có sổ nhận',incoming.length===2 && incoming[0].key===incoming[1].key && receipts.length===1);
     await shot('incoming-retry.png');
-    await catalog('deliveries');let deliveryCard=page.locator('.portal-record').filter({has:page.getByRole('heading',{name:'Lệnh đồng bộ',exact:true})});await deliveryCard.getByRole('button',{name:'Mở gói dữ liệu & mã đối chiếu',exact:true}).click();await deliveryCard.getByText(packageData.sha256,{exact:true}).waitFor();
+    await catalog('deliveries');let deliveryCard=page.locator('.portal-record').filter({has:page.getByRole('heading',{name:'Lệnh đồng bộ',exact:true})});await deliveryCard.getByRole('button',{name:'Mở gói dữ liệu và mã đối chiếu',exact:true}).click();await deliveryCard.getByText(packageData.sha256,{exact:true}).waitFor();
     const downloading=page.waitForEvent('download');await deliveryCard.getByRole('button',{name:'Tải gói JSON',exact:true}).click();const downloaded=await downloading;const saved=path.join(output,'exchange.json');await downloaded.saveAs(saved);assert.deepEqual(JSON.parse(fs.readFileSync(saved,'utf8')),packageData);check('FE-40.02','JSON tải xuống khớp correlation/version/checksum và payload API');
     await deliveryCard.getByRole('button',{name:'Ghi xác nhận hệ thống nhận',exact:true}).click();const ack=deliveryCard.locator('.portal-inline-action').filter({has:page.getByRole('button',{name:'Ghi xác nhận hệ thống nhận',exact:true})});
     for(const [label,value] of [['Mã đối chiếu',ids.delivery],['Phiên bản nguồn','7'],['Checksum SHA-256','bad-hash'],['Chứng từ hệ thống nhận','EXT-R05'],['Lý do / kết luận','Đối chiếu gói nhận']])await ack.getByLabel(label,{exact:true}).fill(value);
-    await ack.getByRole('button',{name:/^Xác nhận /}).click();await page.getByRole('alert').filter({hasText:'Checksum không khớp'}).waitFor();check('FE-40.04','ACK sai hash hiện lỗi, chưa coi đã xác nhận',delivery.status==='AWAITING_ACK');await ack.getByLabel('Checksum SHA-256').fill(packageData.sha256);await ack.getByRole('button',{name:/^Xác nhận /}).click();await deliveryCard.getByText('Đã xác nhận',{exact:true}).waitFor();check('FE-40.04','ACK hợp lệ gửi đủ căn cứ và tải lại CONFIRMED');await shot('delivery-ack.png');
-    staleDelivery=true;delivery.status='AWAITING_ACK';await page.getByRole('button',{name:'Làm mới',exact:true}).click();await deliveryCard.getByRole('button',{name:'Ghi xác nhận hệ thống nhận',exact:true}).click();
+    await ack.getByRole('button',{name:/^Xác nhận /}).click();await page.getByRole('alert').filter({hasText:'R05-FIXTURE'}).waitFor();check('FE-40.04','ACK sai hash hiện lỗi, chưa coi đã xác nhận',delivery.status==='AWAITING_ACK');await ack.getByLabel('Checksum SHA-256').fill(packageData.sha256);await ack.getByRole('button',{name:/^Xác nhận /}).click();await deliveryCard.getByText('Đã xác nhận',{exact:true}).waitFor();check('FE-40.04','ACK hợp lệ gửi đủ căn cứ và tải lại CONFIRMED');await shot('delivery-ack.png');
+    staleDelivery=true;delivery.status='AWAITING_ACK';await page.getByRole('button',{name:'Làm mới',exact:true}).first().click();await deliveryCard.getByRole('button',{name:'Ghi xác nhận hệ thống nhận',exact:true}).click();
     for(const [label,value] of [['Mã đối chiếu',ids.delivery],['Phiên bản nguồn','7'],['Checksum SHA-256',packageData.sha256],['Chứng từ hệ thống nhận','EXT-R05'],['Lý do / kết luận','Đối chiếu nguồn đã đổi']])await ack.getByLabel(label,{exact:true}).fill(value);
     await ack.getByRole('button',{name:/^Xác nhận /}).click();await deliveryCard.getByText('Đã được thay thế',{exact:true}).waitFor();check('FE-40.04','Nguồn đã đổi hiển thị SUPERSEDED và bỏ các nút ACK');
-    await nav().getByRole('button',{name:'Đào tạo & Nhận việc',exact:true}).click();let trainingCard=card(training.title);await trainingCard.getByLabel('Kết quả / nội dung đã tiếp nhận').fill('Đã tiếp nhận SOP');await trainingCard.getByLabel('Căn cứ xác nhận').fill('TRAIN-ACK');await trainingCard.getByRole('button',{name:'Xác nhận đào tạo đúng phiên bản',exact:true}).click();await trainingCard.getByText('Đã xác nhận đào tạo đúng phiên bản.',{exact:true}).waitFor();check('FE-36.02','Sau ACK đào tạo hiện căn cứ, bỏ nút xác nhận lặp',await trainingCard.getByRole('button',{name:'Xác nhận đào tạo đúng phiên bản',exact:true}).count()===0);await shot('training-acknowledged.png');
-    await nav().getByRole('button',{name:'Dịch vụ cư dân',exact:true}).click();await nav().getByRole('button',{name:'Đào tạo & Nhận việc',exact:true}).click();await trainingCard.getByText('Đã xác nhận đào tạo đúng phiên bản.',{exact:true}).waitFor();check('FE-36.02','Rời trang rồi tải lại fixture vẫn giữ trạng thái cá nhân, không gửi ACK thứ hai',commands.filter(c=>c.api.endsWith('/acknowledge')).length===1);
+    await nav().getByRole('button',{name:'Đào tạo và nhận việc',exact:true}).click();let trainingCard=card(training.title);await trainingCard.getByLabel('Kết quả / nội dung đã tiếp nhận').fill('Đã tiếp nhận SOP');await trainingCard.getByLabel('Căn cứ xác nhận').fill('TRAIN-ACK');await trainingCard.getByRole('button',{name:'Xác nhận đào tạo đúng phiên bản',exact:true}).click();await trainingCard.getByText('Đã xác nhận đào tạo đúng phiên bản.',{exact:true}).waitFor();check('FE-36.02','Sau ACK đào tạo hiện căn cứ, bỏ nút xác nhận lặp',await trainingCard.getByRole('button',{name:'Xác nhận đào tạo đúng phiên bản',exact:true}).count()===0);await shot('training-acknowledged.png');
+    await nav().getByRole('button',{name:'Dịch vụ cư dân',exact:true}).click();await nav().getByRole('button',{name:'Đào tạo và nhận việc',exact:true}).click();await trainingCard.getByText('Đã xác nhận đào tạo đúng phiên bản.',{exact:true}).waitFor();check('FE-36.02','Rời trang rồi tải lại fixture vẫn giữ trạng thái cá nhân, không gửi ACK thứ hai',commands.filter(c=>c.api.endsWith('/acknowledge')).length===1);
     await page.setViewportSize({width:390,height:844});await shot('workforce-mobile.png');check('FE-36.02','Trang nhận việc vừa màn hình 390 px',await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth));
     assert.deepEqual(errors,[]);assert.deepEqual(unexpected,[]);check('COMMON','Không có pageerror hoặc request ngoài fixture');
     fs.writeFileSync(path.join(output,'results.json'),JSON.stringify({source:'FIXTURE',passed:checks.length,checks,commands,pageErrors:errors,unexpectedApi:unexpected},null,2));console.log(`REVIEW R05 UX: ${checks.length} checks passed.`);

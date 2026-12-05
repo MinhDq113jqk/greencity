@@ -58,7 +58,8 @@ def technical_offer_query(now):
     ).correlate(assignment, roster).exists()
     active_account = select(Account.id).join(AccountRole, AccountRole.account_id == Account.id).where(
         cast(Account.id, String) == recipient, Account.tenant_id == assignment.tenant_id, Account.is_active.is_(True),
-        AccountRole.site_id == assignment.site_id, AccountRole.building_id == assignment.building_id,
+        AccountRole.site_id == assignment.site_id,
+        or_(AccountRole.building_id.is_(None), AccountRole.building_id == assignment.building_id),
         AccountRole.role == "technician", AccountRole.effective_at(now),
     ).correlate(assignment, profile).exists()
     return select(
@@ -88,9 +89,10 @@ def technical_offer_query(now):
 
 def technical_offers(context, now, *, buildings, recipients):
     query = technical_offer_query(now)
+    bldg_filter = () if buildings is None else (WorkOrder.building_id.in_(buildings),)
     return query.join_from(
         OperationsRecord, WorkOrder, cast(WorkOrder.id, String) == OperationsRecord.data["target_id"].as_string(),
-    ).where(*context.scope_conditions(WorkOrder), WorkOrder.building_id.in_(buildings),
+    ).where(*context.scope_conditions(WorkOrder), *bldg_filter,
             query.selected_columns.recipient_id.element.in_([str(account_id) for account_id in recipients]))
 
 
@@ -112,8 +114,9 @@ def work_order_offer_fields(session, order, now):
 
 
 def own_technical_offer_ids(context, now):
-    buildings = [grant.building_id for grant in context.role_grants
-                 if grant.role == "technician" and grant.building_id is not None]
+    site_wide = any(grant.role == "technician" and grant.building_id is None for grant in context.role_grants)
+    buildings = None if site_wide else [grant.building_id for grant in context.role_grants
+                                        if grant.role == "technician" and grant.building_id is not None]
     return technical_offers(context, now, buildings=buildings, recipients=[context.account_id]).with_only_columns(
         OperationsRecord.id,
     )

@@ -7,6 +7,7 @@ from uuid import uuid4
 
 from sqlalchemy import select, func
 
+from app.core.config import DEFAULT_PAYMENT_DUE_DAYS
 from app.core.exceptions import AppError
 from app.models.billing import (AccountingPeriod, ArLedgerEntry, BillingAccount, BillingInvoice,
     BillingInvoiceItem, BillingRun, FeePolicy, FeePolicyVersion)
@@ -187,10 +188,11 @@ def post_fee_source(session, source, period, actor, *, expected_calculation_hash
         run_key=f"PORTAL-{source.id.hex}-{period.id.hex}", status="POSTED", initiated_by_id=actor,
         cutoff_at=utc_now(), completed_at=utc_now())
     session.add(run); session.flush()
+    issued = business_date()
     invoice = BillingInvoice(**scope, billing_account_id=account.id, billing_run_id=run.id,
         responsibility_snapshot=responsibility_snapshot or {},
         accounting_period_id=period.id, invoice_number=f"PI-{uuid4().hex.upper()}",
-        supplemental=True, issued_on=business_date(), due_on=None,
+        supplemental=True, issued_on=issued, due_on=issued + timedelta(days=DEFAULT_PAYMENT_DUE_DAYS),
         status="ISSUED", total_vnd=amount, outstanding_vnd=amount)
     session.add(invoice); session.flush()
     session.add(BillingInvoiceItem(**scope, billing_invoice_id=invoice.id, fee_policy_version_id=version.id,

@@ -157,3 +157,17 @@ def suggest_payment_matches(session, payment: Payment) -> PaymentMatchSuggestion
     ranked.sort(key=lambda entry: entry[0], reverse=True)
     return PaymentMatchSuggestions(status="SUGGESTED" if ranked else "INSUFFICIENT_EVIDENCE",
                                    candidates=[candidate for _, candidate in ranked[:3]])
+
+
+def deterministic_payment_match(session, payment: Payment) -> PaymentMatchCandidate | None:
+    """Return a single unambiguous match only when verifiable identifier evidence is present."""
+    suggestions = suggest_payment_matches(session, payment)
+    if suggestions.status != "SUGGESTED" or len(suggestions.candidates) != 1:
+        return None
+    candidate = suggestions.candidates[0]
+    reasons = set(candidate.reasons)
+    if "ACCOUNT_NUMBER" in reasons or "INVOICE_NUMBER" in reasons or (
+        "UNIT_NUMBER" in reasons and "EXACT_AMOUNT" in reasons
+    ):
+        return candidate
+    return None

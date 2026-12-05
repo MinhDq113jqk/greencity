@@ -52,8 +52,19 @@ test('FE-21 preview uses the API client command contract and saves the exact rev
   const f=await finance(t,{portalCommand:async (path,body,options) => { assert.ok(options?.idempotencyKey,'portalCommand requires Idempotency-Key'); calls.push({path,body,options}); return path.endsWith('/preview') ? {amount_vnd:50,calculation_hash:'reviewed-hash',allocations:body.data.allocations} : {id:'cmd1'}; }});
   await submit(f.tree); let tree=f.tree;
   assert.ok(button(tree,'Lưu đề nghị từ bản xem trước'),'Valid preview must be visible');
+  assert.ok(button(tree,'Lưu & trình duyệt ngay'),'One-step save & submit button must be visible');
   await button(tree,'Lưu đề nghị từ bản xem trước').props.onClick();
   assert.equal(calls.length,2);assert.equal(calls[1].body.expected_hash,'reviewed-hash');assert.deepEqual(calls[1].body.data.allocations,[{invoice_id:'i1',amount_vnd:50}]);
+});
+
+test('FE-21 one-step save and submit sends submit_for_approval with reviewed hash',async t => {
+  const calls=[];
+  const f=await finance(t,{portalCommand:async (path,body,options) => { calls.push({path,body,options}); return path.endsWith('/preview') ? {amount_vnd:50,calculation_hash:'reviewed-hash',allocations:body.data.allocations} : {id:'cmd-sub',status:'SUBMITTED'}; }});
+  await submit(f.tree);
+  await button(f.tree,'Lưu & trình duyệt ngay').props.onClick();
+  assert.equal(calls.length,2);
+  assert.equal(calls[1].body.expected_hash,'reviewed-hash');
+  assert.equal(calls[1].body.submit_for_approval,true);
 });
 
 test('FE-21 obsolete preview success/error is ignored after edit and unmount',async t => {

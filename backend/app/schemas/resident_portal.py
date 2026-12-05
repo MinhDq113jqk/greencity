@@ -2,7 +2,7 @@ from datetime import date, datetime
 from typing import Literal
 from uuid import UUID
 
-from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
+from pydantic import BaseModel, ConfigDict, Field, StrictInt, field_validator, model_validator
 
 
 class PortalInput(BaseModel):
@@ -129,9 +129,26 @@ class ContentInput(PortalInput):
 
 class IntentInput(PortalInput):
     unit_id: UUID
-    invoice_id: UUID
+    invoice_id: UUID | None = None
+    invoice_ids: list[UUID] | None = None
     provider: Literal["VNPAY", "VIETQR"] = "VNPAY"
-    expected_amount_vnd: int | None = Field(default=None, gt=0)
+    expected_amount_vnd: StrictInt | None = Field(default=None, gt=0)
+    amount_vnd: StrictInt | None = Field(default=None, gt=0, le=9999999999)
+
+    @model_validator(mode="after")
+    def validate_invoices(self):
+        ids = list(self.invoice_ids) if self.invoice_ids is not None else ([self.invoice_id] if self.invoice_id is not None else [])
+        if not ids:
+            raise ValueError("Cần chọn ít nhất một hóa đơn để thanh toán.")
+        if len(ids) > 50 or len(set(ids)) != len(ids):
+            raise ValueError("Danh sách hóa đơn thanh toán không hợp lệ hoặc bị trùng.")
+        if self.invoice_id is not None and self.invoice_ids is not None and self.invoice_id not in self.invoice_ids:
+            raise ValueError("invoice_id phải thuộc danh sách invoice_ids.")
+        return self
+
+    @property
+    def target_invoice_ids(self) -> list[UUID]:
+        return list(self.invoice_ids) if self.invoice_ids is not None else [self.invoice_id]
 
 
 class VietQrTransfer(BaseModel):

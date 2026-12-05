@@ -13,7 +13,7 @@ from app.models.billing import (AccountingPeriod, ArLedgerEntry, BillingAccount,
 from app.models.building import Building
 from app.models.financial_control import BillingReview, CreditUseAllocation, FinanceCommand, ArCase, FinanceEvent, FinancePolicy, ApprovalDelegation
 from app.models.unit import Unit
-from app.schemas.financial_control import CommandInput, FinanceProposalUpdate, ArInput, PolicyInput, DelegationInput
+from app.schemas.financial_control import ArBatchReminderInput, ArBucket, CommandInput, FinanceProposalUpdate, ArInput, PolicyInput, DelegationInput
 from app.schemas.resident_portal import PortalAction
 from app.services.r2 import require_version, utc_now
 from app.services.resident_portal import FINANCE, command, resident, scope_values, scoped, staff_conditions, unit_for, view, visible_conditions
@@ -575,6 +575,11 @@ def create_command(body:CommandInput,request:Request,context:UserContext=Depends
             FinanceCommand.kind == 'ALLOCATE', FinanceCommand.status.in_(ACTIVE_ALLOCATION_STATES),
         ).limit(1)):
             raise AppError('ERR-ALLOCATION-IN-PROGRESS', 'Biên lai đã có đề nghị phân bổ đang xử lý. Hãy mở hồ sơ hiện có.', 409)
+        if row.kind == 'CREDIT_USE' and body.submit_for_approval and session.scalar(select(FinanceCommand.id).where(
+            *context.scope_conditions(FinanceCommand), FinanceCommand.target_id == row.target_id,
+            FinanceCommand.kind == 'CREDIT_USE', FinanceCommand.status.in_(ACTIVE_ALLOCATION_STATES),
+        ).limit(1)):
+            raise AppError('ERR-CREDIT-USE-IN-PROGRESS', 'Khoản tiền thừa đã có đề nghị bù trừ đang xử lý. Hãy mở hồ sơ hiện có.', 409)
         session.add(row);session.flush()
         event(session,row,context.account_id,'CREATE',body.reason)
         if body.submit_for_approval:
@@ -643,7 +648,18 @@ def finance_action(identifier:UUID,body:PortalAction,request:Request,context:Use
             if row.status!=expected:raise AppError('ERR-STATE-TRANSITION','Hồ sơ chưa ở trạng thái phù hợp.',409)
             fresh=command_snapshot(session,context,row,period)
             if digest(fresh)!=digest(row.snapshot):raise AppError('ERR-FINANCE-SOURCE-STALE','Nguồn đã đổi; kiểm tra và trình duyệt lại.',409)
-            if body.action=='SUBMIT':row.status='SUBMITTED'
+            if body.action=='SUBMIT':
+                if row.kind in {'ALLOCATE','CREDIT_USE'} and session.scalar(select(FinanceCommand.id).where(
+                    *context.scope_conditions(FinanceCommand),
+                    FinanceCommand.target_id==row.target_id,
+                    FinanceCommand.kind==row.kind,
+                    FinanceCommand.id!=row.id,
+                    FinanceCommand.status.in_(('SUBMITTED','WAITING_INFO','APPROVED')),
+                ).limit(1)):
+                    code='ERR-ALLOCATION-IN-PROGRESS' if row.kind=='ALLOCATE' else 'ERR-CREDIT-USE-IN-PROGRESS'
+                    msg='Biên lai đã có đề nghị phân bổ đang xử lý. Hãy mở hồ sơ hiện có.' if row.kind=='ALLOCATE' else 'Khoản tiền thừa đã có đề nghị bù trừ đang xử lý. Hãy mở hồ sơ hiện có.'
+                    raise AppError(code,msg,409)
+                row.status='SUBMITTED'
             elif body.action=='APPROVE':
                 check_approver(session,context,row,row.kind,row.amount_vnd);row.status='APPROVED';row.approved_by_id=context.account_id
             else:
@@ -673,31 +689,480 @@ def finance_action(identifier:UUID,body:PortalAction,request:Request,context:Use
     return command(request,context,key,'finance-command.action',{'id':str(identifier),**body.model_dump(mode='json')},execute,roles=FINANCE)
 
 
-@router.get('/ar')
-def ar(request:Request,unit_id:UUID|None=None,as_of:date|None=None,context:UserContext=Depends(get_current_user_context)):
+def _ar_dataset(session, context: UserContext, *, unit_id: UUID | None = None, building_id: UUID | None = None, as_of: date | None = None):
     from app.services.portal_finance import business_date
-    cutoff=as_of or business_date()
+    cutoff = as_of or business_date()
+    if resident(context) and unit_id is None:
+        raise AppError('ERR-UNIT-REQUIRED', 'Cần chọn căn.', 422)
+    if unit_id:
+        unit = unit_for(session, context, unit_id, 'finance', roles=FINANCE)
+        if building_id is not None and unit.building_id != building_id:
+            raise scope_not_found()
+    elif building_id is not None:
+        context.assert_role(*FINANCE)
+        building_row = session.scalar(select(Building).where(
+            Building.id == building_id,
+            Building.site_id == context.assert_active_site(),
+        ))
+        if building_row is None:
+            raise scope_not_found()
+        context.assert_building_role(building_id, *FINANCE)
+    accounts = select(BillingAccount.id).where(*context.scope_conditions(BillingAccount))
+    if unit_id:
+        accounts = accounts.where(BillingAccount.unit_id == unit_id)
+    else:
+        from app.services.resident_portal import staff_conditions
+        accounts = accounts.where(*staff_conditions(context, BillingAccount, FINANCE))
+        if building_id is not None:
+            accounts = accounts.where(BillingAccount.building_id == building_id)
+    account_meta = {
+        acc.id: {
+            'account_number': acc.account_number,
+            'unit_id': acc.unit_id,
+            'unit_number': u.unit_number,
+            'building_id': acc.building_id,
+            'building_name': b.name,
+            'building_code': b.code,
+        }
+        for acc, u, b in session.execute(
+            select(BillingAccount, Unit, Building)
+            .join(Unit, Unit.id == BillingAccount.unit_id)
+            .join(Building, Building.id == BillingAccount.building_id)
+            .where(BillingAccount.id.in_(accounts))
+        ).all()
+    }
+    invoices = session.scalars(select(BillingInvoice).where(
+        BillingInvoice.billing_account_id.in_(accounts),
+        BillingInvoice.status.not_in(('DRAFT', 'VOID')),
+    ).order_by(BillingInvoice.due_on, BillingInvoice.id)).all()
+    invoice_by_id = {i.id: i for i in invoices}
+    cases = session.scalars(select(ArCase).where(
+        ArCase.invoice_id.in_([i.id for i in invoices]),
+    ).order_by(ArCase.created_at.desc(), ArCase.id)).all() if invoices else []
+    aging = {'CURRENT': 0, '1_30': 0, '31_60': 0, '61_90': 0, 'OVER_90': 0, 'NO_DUE_DATE': 0}
+    rows = []
+    for i in invoices:
+        days = max(0, (cutoff - (i.due_on or cutoff)).days)
+        bucket = 'CURRENT' if days == 0 else '1_30' if days <= 30 else '31_60' if days <= 60 else '61_90' if days <= 90 else 'OVER_90'
+        if i.due_on is None:
+            bucket = 'NO_DUE_DATE'
+        aging[bucket] += i.outstanding_vnd
+        disputed = sum(c.amount_vnd for c in cases if c.invoice_id == i.id and c.kind == 'DISPUTE' and c.status == 'OPEN')
+        meta = account_meta.get(i.billing_account_id, {})
+        rows.append({**view(i), **meta, 'days_overdue': days, 'bucket': bucket, 'disputed_vnd': disputed})
+    case_rows = []
+    for c in cases:
+        inv = invoice_by_id.get(c.invoice_id)
+        meta = account_meta.get(inv.billing_account_id, {}) if inv else {}
+        case_rows.append({
+            **view(c),
+            'invoice_number': inv.invoice_number if inv else None,
+            'unit_number': meta.get('unit_number'),
+            'building_name': meta.get('building_name'),
+        })
+    open_credits_vnd = int(session.scalar(select(func.coalesce(func.sum(OverpaymentCredit.remaining_vnd), 0)).where(
+        OverpaymentCredit.billing_account_id.in_(accounts), OverpaymentCredit.status == 'OPEN',
+    )) or 0)
+    ledger = session.scalars(select(ArLedgerEntry).where(
+        ArLedgerEntry.billing_account_id.in_(accounts),
+    ).order_by(ArLedgerEntry.effective_at, ArLedgerEntry.id)).all()
+    return {
+        'as_of': cutoff,
+        'balance_basis': 'CURRENT_BALANCE_AGED_AT_DATE',
+        'aging': aging,
+        'items': rows,
+        'cases': case_rows,
+        'ledger': [view(e) for e in ledger],
+        'ledger_balance_vnd': sum(e.debit_vnd - e.credit_vnd for e in ledger),
+        'total_outstanding_vnd': sum(aging.values()),
+        'total_disputed_vnd': sum(r['disputed_vnd'] for r in rows if r['outstanding_vnd'] > 0),
+        'open_credits_vnd': open_credits_vnd,
+        '_invoices': invoices,
+        '_cases': cases,
+        '_account_meta': account_meta,
+    }
+
+
+@router.get('/ar')
+def ar(request:Request,unit_id:UUID|None=None,building_id:UUID|None=None,as_of:date|None=None,context:UserContext=Depends(get_current_user_context)):
     with request.app.state.database.get_session() as session:
-        if resident(context) and unit_id is None:raise AppError('ERR-UNIT-REQUIRED','Cần chọn căn.',422)
-        if unit_id:unit_for(session,context,unit_id,'finance',roles=FINANCE)
-        accounts=select(BillingAccount.id).where(*context.scope_conditions(BillingAccount))
-        if unit_id:accounts=accounts.where(BillingAccount.unit_id==unit_id)
+        data = _ar_dataset(session, context, unit_id=unit_id, building_id=building_id, as_of=as_of)
+        return {k: v for k, v in data.items() if not k.startswith('_')}
+
+
+@router.get('/ar/export', response_class=Response)
+def export_ar(
+    request: Request,
+    file_format: Literal['xlsx', 'csv'] = 'xlsx',
+    building_id: UUID | None = None,
+    bucket: ArBucket | None = None,
+    as_of: date | None = None,
+    outstanding_only: bool = True,
+    context: UserContext = Depends(get_current_user_context),
+):
+    from csv import writer as csv_writer
+    from io import BytesIO, StringIO
+    import re
+    from typing import Literal as _Literal  # noqa: F401
+    from urllib.parse import quote
+    from openpyxl import Workbook
+    from app.services.spreadsheet import safe_csv_cell
+
+    illegal_xml_chars = re.compile(r'[\x00-\x08\x0b\x0c\x0e-\x1f]')
+    context.assert_role(*FINANCE)
+    with request.app.state.database.get_session() as session:
+        dataset = _ar_dataset(session, context, building_id=building_id, as_of=as_of)
+        cutoff = dataset['as_of']
+        rows = [
+            item for item in dataset['items']
+            if (not outstanding_only or item['outstanding_vnd'] > 0)
+            and (bucket is None or item['bucket'] == bucket)
+        ]
+        exported_invoice_ids = {item['id'] for item in rows}
+        filtered_cases = [c for c in dataset['cases'] if c.get('invoice_id') in exported_invoice_ids]
+        bucket_names = {
+            'CURRENT': 'Chưa quá hạn',
+            '1_30': 'Quá hạn 1-30 ngày',
+            '31_60': 'Quá hạn 31-60 ngày',
+            '61_90': 'Quá hạn 61-90 ngày',
+            'OVER_90': 'Trên 90 ngày',
+            'NO_DUE_DATE': 'Chưa có hạn thanh toán',
+        }
+        detail_headers = [
+            'Tòa nhà', 'Căn hộ', 'Tài khoản phí', 'Số hóa đơn', 'Ngày phát hành',
+            'Hạn thanh toán', 'Số ngày quá hạn', 'Nhóm tuổi nợ', 'Tổng hóa đơn (VND)',
+            'Còn phải thu (VND)', 'Đang tranh chấp (VND)', 'Thực thu khả dụng (VND)', 'Trạng thái',
+        ]
+
+        def clean_text(val):
+            sanitized = illegal_xml_chars.sub('', str(val or ''))
+            return safe_csv_cell(sanitized)
+
+        if file_format == 'csv':
+            buf = StringIO()
+            buf.write('\ufeff')
+            w = csv_writer(buf)
+            w.writerow(detail_headers)
+            for item in rows:
+                net_collectible = max(0, int(item['outstanding_vnd']) - int(item['disputed_vnd']))
+                w.writerow([
+                    clean_text(item.get('building_name')),
+                    clean_text(item.get('unit_number')),
+                    clean_text(item.get('account_number')),
+                    clean_text(item.get('invoice_number')),
+                    str(item.get('issued_on') or ''),
+                    str(item.get('due_on') or ''),
+                    int(item.get('days_overdue') or 0),
+                    clean_text(bucket_names.get(item['bucket'], item['bucket'])),
+                    int(item.get('total_vnd') or 0),
+                    int(item.get('outstanding_vnd') or 0),
+                    int(item.get('disputed_vnd') or 0),
+                    net_collectible,
+                    clean_text(item.get('status')),
+                ])
+            raw_bytes = buf.getvalue().encode('utf-8')
+            media_type = 'text/csv; charset=utf-8'
+            filename = f"Bao-cao-tuoi-no-AR-{cutoff.isoformat()}.csv"
         else:
-            from app.services.resident_portal import staff_conditions
-            accounts=accounts.where(*staff_conditions(context,BillingAccount,FINANCE))
-        invoices=session.scalars(select(BillingInvoice).where(BillingInvoice.billing_account_id.in_(accounts),BillingInvoice.status.not_in(('DRAFT','VOID'))).order_by(BillingInvoice.due_on,BillingInvoice.id)).all()
-        cases=session.scalars(select(ArCase).where(ArCase.invoice_id.in_([i.id for i in invoices]))).all()
-        aging={'CURRENT':0,'1_30':0,'31_60':0,'61_90':0,'OVER_90':0,'NO_DUE_DATE':0};rows=[]
-        for i in invoices:
-            days=max(0,(cutoff-(i.due_on or cutoff)).days)
-            bucket='CURRENT' if days==0 else '1_30' if days<=30 else '31_60' if days<=60 else '61_90' if days<=90 else 'OVER_90'
-            if i.due_on is None:bucket='NO_DUE_DATE'
-            aging[bucket]+=i.outstanding_vnd
-            disputed=sum(c.amount_vnd for c in cases if c.invoice_id==i.id and c.kind=='DISPUTE' and c.status=='OPEN')
-            rows.append({**view(i),'days_overdue':days,'bucket':bucket,'disputed_vnd':disputed})
-        ledger=session.scalars(select(ArLedgerEntry).where(ArLedgerEntry.billing_account_id.in_(accounts)).order_by(ArLedgerEntry.effective_at,ArLedgerEntry.id)).all()
-        return {'as_of':cutoff,'balance_basis':'CURRENT_BALANCE_AGED_AT_DATE','aging':aging,'items':rows,'cases':[view(c) for c in cases],
-            'ledger':[view(e) for e in ledger],'ledger_balance_vnd':sum(e.debit_vnd-e.credit_vnd for e in ledger)}
+            building_scope_label = 'Tất cả tòa nhà được phân quyền'
+            if building_id is not None:
+                b_obj = session.get(Building, building_id)
+                building_scope_label = clean_text(b_obj.name if b_obj else str(building_id))
+            bucket_scope_label = bucket_names.get(bucket, 'Tất cả nhóm tuổi nợ') if bucket else 'Tất cả nhóm tuổi nợ'
+            filtered_outstanding_vnd = sum(int(item.get('outstanding_vnd') or 0) for item in rows)
+
+            wb = Workbook()
+            ws_summary = wb.active
+            ws_summary.title = 'Tong_hop_tuoi_no'
+            ws_summary.append(['Chỉ tiêu', 'Giá trị'])
+            ws_summary.append(['Ngày chốt số liệu', cutoff.isoformat()])
+            ws_summary.append(['Phạm vi tòa nhà', building_scope_label])
+            ws_summary.append(['Bộ lọc nhóm tuổi nợ', bucket_scope_label])
+            ws_summary.append(['Số hóa đơn xuất báo cáo', len(rows)])
+            ws_summary.append(['Tổng còn phải thu theo bộ lọc (VND)', filtered_outstanding_vnd])
+            ws_summary.append(['Dư sổ công nợ phạm vi tòa nhà (VND)', int(dataset['ledger_balance_vnd'])])
+            ws_summary.append(['Tổng còn phải thu phạm vi tòa nhà (VND)', int(dataset['total_outstanding_vnd'])])
+            ws_summary.append(['Tổng đang tranh chấp phạm vi tòa nhà (VND)', int(dataset['total_disputed_vnd'])])
+            ws_summary.append(['Tiền thừa chưa bù trừ (VND)', int(dataset['open_credits_vnd'])])
+            ws_summary.append([])
+            ws_summary.append(['Nhóm tuổi nợ', 'Số tiền còn phải thu (VND)'])
+            for b_key, b_label in bucket_names.items():
+                ws_summary.append([b_label, int(dataset['aging'].get(b_key, 0))])
+
+            ws_detail = wb.create_sheet('Chi_tiet_cong_no')
+            ws_detail.append(detail_headers)
+            for item in rows:
+                net_collectible = max(0, int(item['outstanding_vnd']) - int(item['disputed_vnd']))
+                ws_detail.append([
+                    clean_text(item.get('building_name')),
+                    clean_text(item.get('unit_number')),
+                    clean_text(item.get('account_number')),
+                    clean_text(item.get('invoice_number')),
+                    str(item.get('issued_on') or ''),
+                    str(item.get('due_on') or ''),
+                    int(item.get('days_overdue') or 0),
+                    clean_text(bucket_names.get(item['bucket'], item['bucket'])),
+                    int(item.get('total_vnd') or 0),
+                    int(item.get('outstanding_vnd') or 0),
+                    int(item.get('disputed_vnd') or 0),
+                    net_collectible,
+                    clean_text(item.get('status')),
+                ])
+
+            ws_cases = wb.create_sheet('Ho_so_theo_doi')
+            ws_cases.append(['Căn hộ', 'Số hóa đơn', 'Loại hồ sơ', 'Trạng thái', 'Số tiền (VND)', 'Hạn cam kết', 'Nội dung'])
+            for c in filtered_cases:
+                ws_cases.append([
+                    clean_text(c.get('unit_number')),
+                    clean_text(c.get('invoice_number')),
+                    clean_text(c.get('kind')),
+                    clean_text(c.get('status')),
+                    int(c.get('amount_vnd') or 0),
+                    str(c.get('due_on') or ''),
+                    clean_text(c.get('reason')),
+                ])
+            out_stream = BytesIO()
+            wb.save(out_stream)
+            raw_bytes = out_stream.getvalue()
+            media_type = 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'
+            filename = f"Bao-cao-tuoi-no-AR-{cutoff.isoformat()}.xlsx"
+
+        return Response(raw_bytes, media_type=media_type, headers={
+            'Content-Disposition': f"attachment; filename*=UTF-8''{quote(filename, safe='')}",
+            'Cache-Control': 'private, no-store',
+            'X-Content-Type-Options': 'nosniff',
+        })
+
+
+@router.post('/ar/batch-reminders')
+def create_batch_ar_reminders(
+    body: ArBatchReminderInput,
+    request: Request,
+    context: UserContext = Depends(get_current_user_context),
+    key: str = Header(..., alias='Idempotency-Key'),
+):
+    from datetime import timedelta
+    from fastapi.encoders import jsonable_encoder
+    from app.services.outbox import enqueue_notification
+    from app.services.property import person_family
+    from app.services.r2 import audit, idempotency_replay, lock_idempotency_key, remember_idempotency, validate_idempotency_key
+
+    def _episode_people(session, snapshot):
+        found = set()
+        for episode in (snapshot or {}).get('episodes') or []:
+            raw_pid = episode.get('person_id') if isinstance(episode, dict) else None
+            if not raw_pid:
+                continue
+            try:
+                parsed_pid = UUID(str(raw_pid))
+            except (ValueError, TypeError):
+                continue
+            found.update(person_family(session, context.tenant_id, parsed_pid))
+        return found
+
+    payload = body.model_dump(mode='json')
+    with request.app.state.database.get_session() as session:
+        context.assert_role(*FINANCE)
+        staff_conditions(context, BillingAccount, FINANCE)
+        if body.building_id is not None:
+            building_row = session.scalar(select(Building).where(
+                Building.id == body.building_id,
+                Building.site_id == context.assert_active_site(),
+            ))
+            if building_row is None:
+                raise scope_not_found()
+            context.assert_building_role(body.building_id, *FINANCE)
+        if body.dry_run:
+            validate_idempotency_key(key)
+        else:
+            lock_idempotency_key(session, context, operation='ar-case.batch-reminder', key=key)
+            replay = idempotency_replay(session, context, operation='ar-case.batch-reminder', key=key, payload=payload)
+            if replay is not None and replay.response_body is not None:
+                replayed_items = replay.response_body.get('items') or []
+                if replayed_items:
+                    replay_inv_ids = [UUID(item['invoice_id']) for item in replayed_items if item.get('invoice_id')]
+                    replay_buildings = set(session.scalars(select(BillingInvoice.building_id).where(
+                        BillingInvoice.id.in_(replay_inv_ids),
+                        *context.scope_conditions(BillingInvoice),
+                    )).all())
+                    if not replay_buildings:
+                        raise scope_not_found()
+                    for b_id in replay_buildings:
+                        context.assert_building_role(b_id, *FINANCE)
+                return replay.response_body
+
+        dataset = _ar_dataset(session, context, building_id=body.building_id)
+        cutoff = dataset['as_of']
+        now = utc_now()
+        cooldown_cutoff = now - timedelta(days=body.cooldown_days) if body.cooldown_days > 0 else None
+
+        open_rows = [r for r in dataset['items'] if r['outstanding_vnd'] > 0 and r['status'] in ('ISSUED', 'PARTIALLY_PAID')]
+        stage_rows = []
+        for item in open_rows:
+            if body.bucket is not None and item['bucket'] != body.bucket:
+                continue
+            due_on = item.get('due_on')
+            if body.stage == 'DUE_SOON':
+                if due_on is None or not (0 <= (due_on - cutoff).days <= body.due_within_days):
+                    continue
+            elif body.stage == 'OVERDUE':
+                if due_on is None or (cutoff - due_on).days < body.min_days_overdue:
+                    continue
+            stage_rows.append(item)
+
+        recent_reminded_ids = set()
+        if cooldown_cutoff is not None and stage_rows:
+            recent_reminded_ids = set(session.scalars(select(ArCase.invoice_id).where(
+                ArCase.invoice_id.in_([r['id'] for r in stage_rows]),
+                ArCase.kind == 'REMINDER',
+                ArCase.created_at >= cooldown_cutoff,
+            )).all())
+
+        skipped_cooldown = 0
+        skipped_disputed = 0
+        skipped_missing_liability = 0
+        scanned_count = 0
+        reminded_items = []
+        created_case_ids = []
+
+        for item in stage_rows:
+            if len(reminded_items) >= 100:
+                break
+            scanned_count += 1
+            inv_id = item['id']
+            if inv_id in recent_reminded_ids:
+                skipped_cooldown += 1
+                continue
+            disputed_vnd = int(item.get('disputed_vnd') or 0)
+            remind_vnd = int(item['outstanding_vnd']) if body.include_disputed else max(0, int(item['outstanding_vnd']) - disputed_vnd)
+            if remind_vnd <= 0:
+                skipped_disputed += 1
+                continue
+
+            if body.dry_run:
+                people = _episode_people(session, item.get('responsibility_snapshot'))
+                if not people:
+                    skipped_missing_liability += 1
+                    continue
+                reminded_items.append({
+                    'invoice_id': str(inv_id),
+                    'invoice_number': item.get('invoice_number'),
+                    'unit_number': item.get('unit_number'),
+                    'building_name': item.get('building_name'),
+                    'due_on': str(item.get('due_on') or ''),
+                    'amount_vnd': remind_vnd,
+                })
+                continue
+
+            try:
+                with session.begin_nested():
+                    # Canonical same-unit AR lock order matching create_ar: BillingAccount -> BillingInvoice -> Unit.
+                    account = financial_record(session, context, BillingAccount, item['billing_account_id'])
+                    invoice = financial_record(session, context, BillingInvoice, inv_id)
+                    unit = unit_for(session, context, account.unit_id, 'finance', roles=FINANCE, lock=True)
+                    if invoice.status not in {'ISSUED', 'PARTIALLY_PAID'} or invoice.outstanding_vnd <= 0:
+                        continue
+                    if cooldown_cutoff is not None:
+                        already_reminded = session.scalar(select(ArCase.id).where(
+                            ArCase.invoice_id == invoice.id,
+                            ArCase.kind == 'REMINDER',
+                            ArCase.created_at >= cooldown_cutoff,
+                        ).limit(1))
+                        if already_reminded is not None:
+                            skipped_cooldown += 1
+                            continue
+                    fresh_disputed = int(session.scalar(select(func.coalesce(func.sum(ArCase.amount_vnd), 0)).where(
+                        ArCase.invoice_id == invoice.id, ArCase.kind == 'DISPUTE', ArCase.status == 'OPEN',
+                    )) or 0)
+                    fresh_remind = int(invoice.outstanding_vnd) if body.include_disputed else max(0, int(invoice.outstanding_vnd) - fresh_disputed)
+                    if fresh_remind <= 0:
+                        skipped_disputed += 1
+                        continue
+                    people = _episode_people(session, invoice.responsibility_snapshot)
+                    if not people:
+                        skipped_missing_liability += 1
+                        continue
+                    case_row = ArCase(
+                        **scope_values(context, unit),
+                        invoice_id=invoice.id,
+                        kind='REMINDER',
+                        amount_vnd=fresh_remind,
+                        reason=body.reason,
+                        data={'include_disputed': body.include_disputed, 'batch_stage': body.stage},
+                    )
+                    session.add(case_row)
+                    session.flush()
+                    event(session, case_row, context.account_id, 'CREATE', body.reason)
+                    for account_id in session.scalars(select(Account.id).where(
+                        Account.person_id.in_(people),
+                        Account.is_active.is_(True),
+                        Account.tenant_id == context.tenant_id,
+                    )):
+                        enqueue_notification(
+                            session, context, request,
+                            event_type='DebtReminder',
+                            resource_type='ArCase',
+                            resource_id=case_row.id,
+                            recipient_account_id=account_id,
+                            template_code='PORTAL_UPDATE',
+                            template_snapshot={
+                                'title': 'Nhắc thanh toán',
+                                'body': f'Hóa đơn {invoice.invoice_number}: {fresh_remind:,} VND. {body.reason}',
+                                'unit_id': str(unit.id),
+                            },
+                        )
+                    created_case_ids.append(str(case_row.id))
+                    reminded_items.append({
+                        'case_id': str(case_row.id),
+                        'invoice_id': str(invoice.id),
+                        'invoice_number': invoice.invoice_number,
+                        'unit_number': unit.unit_number,
+                        'due_on': str(invoice.due_on or ''),
+                        'amount_vnd': fresh_remind,
+                    })
+            except AppError:
+                skipped_missing_liability += 1
+
+        response_payload = {
+            'dry_run': body.dry_run,
+            'stage': body.stage,
+            'scanned_count': scanned_count,
+            'eligible_count': len(reminded_items),
+            'created_count': 0 if body.dry_run else len(created_case_ids),
+            'total_reminded_vnd': sum(i['amount_vnd'] for i in reminded_items),
+            'skipped_cooldown_count': skipped_cooldown,
+            'skipped_disputed_count': skipped_disputed,
+            'skipped_missing_liability_count': skipped_missing_liability,
+            'created_case_ids': created_case_ids,
+            'items': reminded_items,
+        }
+        if not body.dry_run:
+            res_type = 'ArCase' if created_case_ids else ('Building' if body.building_id else 'Account')
+            res_id = UUID(created_case_ids[0]) if created_case_ids else (body.building_id or context.account_id)
+            audit(
+                session, context, request,
+                event_type='ArBatchRemindersSent',
+                action='batch_reminder',
+                resource_type=res_type,
+                resource_id=res_id,
+                building_id=body.building_id,
+                after={'created_count': len(created_case_ids), 'total_reminded_vnd': response_payload['total_reminded_vnd']},
+                reason=body.reason,
+            )
+            encoded = jsonable_encoder(response_payload)
+            remember_idempotency(
+                session, context,
+                operation='ar-case.batch-reminder',
+                key=key,
+                payload=payload,
+                resource_type=res_type,
+                resource_id=res_id,
+                response_status=200,
+                response_body=encoded,
+            )
+            session.commit()
+            return encoded
+        return response_payload
 
 
 @router.post('/ar',status_code=201)

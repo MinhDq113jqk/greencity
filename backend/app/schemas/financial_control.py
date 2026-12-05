@@ -51,7 +51,7 @@ class CommandInput(PortalInput):
             raise ValueError('Giảm công nợ cần nghiệp vụ điều chỉnh ghi có.')
         if self.data.receipt_refund and self.kind != 'PAYMENT_REFUND':
             raise ValueError('Hoàn tiền theo biên lai cần nghiệp vụ hoàn tiền thu thừa.')
-        if self.submit_for_approval and (not (self.kind == 'ALLOCATE' or self.data.debt_reduction or self.data.receipt_refund) or not self.expected_hash):
+        if self.submit_for_approval and not self.expected_hash:
             raise ValueError('Cần xem trước đề nghị trước khi trình duyệt.')
         if self.kind in {'ALLOCATE','CREDIT_USE'} and not self.data.allocations:
             raise ValueError('Cần phân bổ cụ thể.')
@@ -82,6 +82,21 @@ class ArInput(PortalInput):
     reason: str = Field(min_length=3,max_length=4000)
     # An explicit choice is mandatory for reminders affecting disputed debt.
     include_disputed: bool | None = None
+
+
+ArBucket = Literal['CURRENT', '1_30', '31_60', '61_90', 'OVER_90', 'NO_DUE_DATE']
+
+
+class ArBatchReminderInput(PortalInput):
+    building_id: UUID | None = None
+    stage: Literal['DUE_SOON', 'OVERDUE', 'ALL_OPEN'] = 'OVERDUE'
+    due_within_days: StrictInt = Field(default=3, ge=0, le=30)
+    min_days_overdue: StrictInt = Field(default=1, ge=1, le=3650)
+    bucket: ArBucket | None = None
+    include_disputed: bool = False
+    cooldown_days: StrictInt = Field(default=3, ge=0, le=90)
+    reason: str = Field(min_length=3, max_length=4000)
+    dry_run: bool = False
 
 
 class PolicyInput(PortalInput):

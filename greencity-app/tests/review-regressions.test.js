@@ -4,11 +4,13 @@ import { build } from 'esbuild';
 import { createRequire } from 'node:module';
 import { fileURLToPath } from 'node:url';
 import { createAuthenticatedAccount, getAllowedNav } from '../src/data/authSession.js';
+import { errorMessage, phrase, setMessageLanguage } from '../src/preferences/messages.js';
+import { createApiClient } from '../src/services/apiClient.js';
 
 const require = createRequire(import.meta.url);
 const React = require('react');
 const code = (await build({
-  stdin: { contents: "export {ResidentPortalView} from './ResidentPortalView'; export {FinancialControlPanel} from './FinancialControlPanel'; export {StaffLogin} from './staff/StaffLogin'; export {BillingDesktopView} from './BillingDesktopView'; export {ParkingReconciliationPanel} from './ParkingReconciliationPanel';", resolveDir: fileURLToPath(new URL('../src/components/', import.meta.url)), loader: 'jsx' },
+  stdin: { contents: "export {ResidentPortalView} from './ResidentPortalView'; export {FinanceWorkspace} from './FinanceWorkspace'; export {FinancialControlPanel, ReceivablePanel} from './FinancialControlPanel'; export {PaymentsPanel} from './PortalExtraPanels'; export {StaffLogin} from './staff/StaffLogin'; export {BillingDesktopView} from './BillingDesktopView'; export {ParkingReconciliationPanel} from './ParkingReconciliationPanel';", resolveDir: fileURLToPath(new URL('../src/components/', import.meta.url)), loader: 'jsx' },
   bundle: true, platform: 'node', format: 'cjs', write: false,
   external: ['react', 'lucide-react'], loader: { '.css': 'empty' },
 })).outputFiles[0].text;
@@ -276,4 +278,448 @@ test('parking detail ignores late results and errors, supports retry, and aborts
     assert.equal(pending[4].options.signal.aborted, true);
     pending[4].resolve(snapshot('report-a'));
   });
+});
+
+test('billing view unlocks period creation for new buildings, transitions periods, and resolves finance UUIDs', async t => {
+  const transitions = [];
+  const periods = [{ id: 'p-open', building_id: 'b-new', period_key: '2026-11', period_start: '2026-11-01', period_end: '2026-11-30', status: 'OPEN', version: 1 }];
+  const lists = {
+    listBillingAccounts: [],
+    listBillingFeePolicies: [],
+    listAccountingPeriods: periods,
+    listBillingRuns: [],
+    listBillingInvoices: [],
+    listBillingPayments: [{ id: 'pay-1', building_id: 'b-new', receipt_number: 'PT-2026-001', source_reference: 'CK-01', status: 'OVERPAID', amount_vnd: 500000, received_at: '2026-11-05T03:00:00Z' }],
+    listUnmatchedPayments: [],
+    listOverpaymentCredits: [{ id: 'cr-1', building_id: 'b-new', billing_account_id: 'ba-1', payment_id: 'pay-1', original_vnd: 200000, remaining_vnd: 200000, status: 'OPEN', version: 1 }],
+  };
+  const client = Object.fromEntries(Object.entries(lists).map(([name, items]) => [name, async () => ({ items })]));
+  client.getPaymentMatchOptions = async () => ({ enabled: false });
+  client.transitionAccountingPeriod = async (periodId, body, opts) => {
+    transitions.push({ periodId, body, opts });
+    periods[0] = { ...periods[0], status: body.status, version: periods[0].version + 1 };
+    return periods[0];
+  };
+  const buildings = [{ id: 'b-new', code: 'T1', name: 'Tòa Tháp Mới T1' }];
+  const host = hookHost(); t.after(() => host.unmount());
+  const { FinanceWorkspace, BillingDesktopView, FinancialControlPanel } = components(host);
+  const wsClient = { ...client, portalGet: async () => ({ buildings, units: [] }) };
+  const wsTree = host.render(() => FinanceWorkspace({ account: { roles: ['director'] }, client: wsClient, onNavigate() {} }), 'workspace');
+  assert.ok(text(wsTree).includes('Tài chính và công nợ'), 'FinanceWorkspace mounts cleanly without TDZ errors');
+  const render = () => host.render(() => BillingDesktopView({ account, client, buildings }));
+  let tree = await settle(host, render, current => !!elements(current, e => e.props?.['aria-label'] === 'Mở kỳ kế toán')[0]);
+  const openSection = elements(tree, e => e.props?.['aria-label'] === 'Mở kỳ kế toán')[0];
+  assert.ok(text(openSection).includes('Tòa Tháp Mới T1'), 'New building without BillingAccount must still appear in period selector');
+  const creditSection = elements(tree, e => e.props?.['aria-label'] === 'Overpayment Credit')[0];
+  assert.ok(text(creditSection).includes('PT-2026-001') && !text(creditSection).includes('pay-1'), 'Overpayment Credit resolves receipt number instead of raw UUID');
+  const closingBtn = elements(tree, e => e.type === 'button' && text(e) === 'Chuyển chốt kỳ')[0];
+  assert.ok(closingBtn);
+  closingBtn.props.onClick();
+  tree = await settle(host, render, current => !!elements(current, e => e.type === 'button' && text(current) && text(e) === 'Chốt kỳ')[0]);
+  assert.equal(transitions.length, 1);
+  assert.deepEqual(transitions[0].body, { status: 'CLOSING', expected_version: 1 });
+  assert.ok(transitions[0].opts.idempotencyKey);
+
+  const finClient = {
+    portalGet: async path => {
+      if (path === '/finance/options') {
+        return {
+          periods: [{ id: 'p-open', building_id: 'b-new', period_key: '2026-11', status: 'OPEN' }],
+          invoices: [{ id: 'inv-1', building_id: 'b-new', billing_account_id: 'ba-1', invoice_number: 'INV-2026-11-001', status: 'ISSUED', outstanding_vnd: 100000 }],
+          payments: [{ id: 'pay-1', building_id: 'b-new', billing_account_id: 'ba-1', receipt_number: 'PT-2026-001', status: 'RECEIVED' }],
+          credits: [], deposits: [], accounts: [],
+          staff_accounts: [{ id: 'staff-maker', name: 'Nguyễn Kế Toán' }, { id: 'staff-checker', name: 'Trần Giám Đốc' }],
+        };
+      }
+      if (path === '/finance/commands') {
+        return {
+          items: [{
+            id: 'cmd-1', kind: 'ALLOCATE', status: 'APPROVED', period_id: 'p-open', target_id: 'pay-1',
+            account_id: 'staff-maker', approved_by_id: 'staff-checker', amount_vnd: 100000,
+            reason: 'Phân bổ thu tiền', evidence_reference: 'PT-2026-001', version: 2,
+            data: { allocations: [{ invoice_id: 'inv-1', amount_vnd: 100000 }] },
+          }],
+        };
+      }
+      return { items: [] };
+    },
+  };
+  const renderPanel = () => host.render(() => FinancialControlPanel({ client: finClient, account, buildings, initialTab: 'commands' }), 'panel');
+  const panelTree = await settle(host, renderPanel, current => !!elements(current, e => e.type?.name === 'Records')[0]?.props.items);
+  const recordList = elements(panelTree, e => e.type?.name === 'Records')[0];
+  const cardTree = recordList.props.children(recordList.props.items[0]);
+  const cardText = text(cardTree);
+  assert.ok(cardText.includes('PT-2026-001') && cardText.includes('INV-2026-11-001'), 'Command card displays receipt and invoice codes instead of raw UUIDs');
+});
+
+test('Phase 2: PaymentsPanel supports multi-invoice and partial-amount VietQR checkout', async t => {
+  const host = hookHost();
+  t.after(() => host.unmount());
+  const { PaymentsPanel } = components(host);
+  const postedIntents = [];
+  const client = {
+    portalGet: async path => {
+      if (path === '/invoices') {
+        return {
+          items: [
+            { id: 'inv-a', invoice_number: 'TB-2026-01', due_on: '2026-10-15', outstanding_vnd: 120000, status: 'ISSUED', items: [] },
+            { id: 'inv-b', invoice_number: 'TB-2026-02', due_on: '2026-11-15', outstanding_vnd: 180000, status: 'ISSUED', items: [] },
+          ],
+        };
+      }
+      if (path === '/payment-intents') {
+        return { configured: false, vietqr_configured: true, timo_demo_configured: false, items: [] };
+      }
+      return { items: [] };
+    },
+    portalCommand: async (path, body, opts) => {
+      postedIntents.push({ path, body, opts });
+      return {
+        id: `intent-${postedIntents.length}`,
+        provider: 'VIETQR',
+        status: 'PENDING',
+        payable: true,
+        amount_vnd: body.amount_vnd || body.expected_amount_vnd,
+        invoice_id: body.invoice_ids?.[0] || body.invoice_id,
+        invoice_ids: body.invoice_ids || [body.invoice_id],
+        allow_partial: Boolean(body.amount_vnd),
+        reference: 'VQRBATCH00001',
+        transfer_content: 'VQRBATCH00001',
+        qr_image: 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAusB9Y9Zl1sAAAAASUVORK5CYII=',
+      };
+    },
+  };
+  const prevDoc = globalThis.document;
+  globalThis.document = { hidden: true, addEventListener() {}, removeEventListener() {} };
+  t.after(() => { if (prevDoc === undefined) delete globalThis.document; else globalThis.document = prevDoc; });
+
+  const render = () => host.render(() => PaymentsPanel({ client, unitId: 'u-101' }));
+  let tree = await settle(host, render, current => !!elements(current, e => e.type === 'button' && text(e).includes('Tạo mã thanh toán theo lựa chọn'))[0]);
+  assert.ok(text(tree).includes('Đã chọn 2 hóa đơn'));
+
+  const amountField = elements(tree, e => e.type?.name === 'Field' && e.props.label.includes('Số tiền muốn thanh toán'))[0];
+  amountField.props.onChange({ target: { value: '200000' } });
+  tree = render();
+  host.flush();
+  const batchBtn = elements(tree, e => e.type === 'button' && text(e).includes('Tạo mã thanh toán theo lựa chọn'))[0];
+  await batchBtn.props.onClick();
+  assert.equal(postedIntents.length, 1);
+  assert.deepEqual(postedIntents[0].body, {
+    unit_id: 'u-101',
+    invoice_ids: ['inv-a', 'inv-b'],
+    provider: 'VIETQR',
+    expected_amount_vnd: 300000,
+    amount_vnd: 200000,
+  });
+
+  // Verify resumed multi-invoice intent (from GET /payment-intents without invoiceLabel) renders all invoice codes
+  const resumeClient = {
+    ...client,
+    portalGet: async path => {
+      if (path === '/invoices') {
+        return {
+          items: [
+            { id: 'inv-a', invoice_number: 'TB-2026-01', due_on: '2026-10-15', outstanding_vnd: 120000, status: 'ISSUED', items: [] },
+            { id: 'inv-b', invoice_number: 'TB-2026-02', due_on: '2026-11-15', outstanding_vnd: 180000, status: 'ISSUED', items: [] },
+          ],
+        };
+      }
+      if (path === '/payment-intents') {
+        return {
+          configured: false, vietqr_configured: true, timo_demo_configured: false,
+          items: [{
+            id: 'intent-resumed', provider: 'VIETQR', status: 'PENDING', amount_vnd: 200000,
+            invoice_id: 'inv-a', invoice_ids: ['inv-a', 'inv-b'], allow_partial: true,
+            reference: 'VQRRESUME001', expires_at: new Date(Date.now() + 300_000).toISOString(),
+          }],
+        };
+      }
+      return { items: [] };
+    },
+  };
+  const renderResumed = () => host.render(() => PaymentsPanel({ client: resumeClient, unitId: 'u-101' }), 'resumed');
+  const resumedTree = await settle(host, renderResumed, current => !!elements(current, e => e.type?.name === 'VietQrCheckout')[0]?.props.invoiceLabel);
+  const checkoutEl = elements(resumedTree, e => e.type?.name === 'VietQrCheckout')[0];
+  assert.equal(checkoutEl.props.invoiceLabel, 'TB-2026-01, TB-2026-02');
+  const checkoutRendered = host.render(() => checkoutEl.type(checkoutEl.props), 'resumed-checkout');
+  assert.ok(text(checkoutRendered).includes('Thanh toán VietQR · TB-2026-01, TB-2026-02'));
+  const historyList = elements(resumedTree, e => e.type?.name === 'Records').find(e => e.props.items?.[0]?.id === 'intent-resumed');
+  const historyItemText = text(historyList.props.children(historyList.props.items[0]));
+  assert.ok(historyItemText.includes('Hóa đơn: TB-2026-01, TB-2026-02'));
+  assert.ok(historyItemText.includes('Thanh toán một phần'));
+});
+
+test('Phase 2: BillingDesktopView quick credit offset and ReceivablePanel building/aging filters', async t => {
+  const host = hookHost();
+  t.after(() => host.unmount());
+  const { BillingDesktopView, ReceivablePanel } = components(host);
+  const commands = [];
+  const billingClient = {
+    listBillingAccounts: async () => ({ items: [{ id: 'ba-1', building_id: 'b-1', account_number: 'BA-A101', status: 'ACTIVE' }] }),
+    listAccountingPeriods: async () => ({ items: [{ id: 'p-1', building_id: 'b-1', period_key: '2026-12', period_start: '2026-12-01', period_end: '2026-12-31', status: 'OPEN', version: 1 }] }),
+    listBillingFeePolicies: async () => ({ items: [] }),
+    listBillingRuns: async () => ({ items: [] }),
+    listBillingPayments: async () => ({ items: [{ id: 'pay-over', building_id: 'b-1', billing_account_id: 'ba-1', receipt_number: 'PT-OVER-01', source_reference: 'REF-1', amount_vnd: 500000, received_at: '2026-12-01T00:00:00Z', status: 'OVERPAID' }] }),
+    listUnmatchedPayments: async () => ({ items: [] }),
+    listOverpaymentCredits: async () => ({ items: [{ id: 'cred-1', building_id: 'b-1', billing_account_id: 'ba-1', payment_id: 'pay-over', status: 'OPEN', original_vnd: 150000, remaining_vnd: 150000 }] }),
+    listBillingInvoices: async () => ({ items: [{ id: 'inv-due', building_id: 'b-1', billing_account_id: 'ba-1', invoice_number: 'INV-DUE-01', due_on: '2026-12-15', outstanding_vnd: 200000, status: 'ISSUED' }] }),
+    getPaymentMatchOptions: async () => ({ enabled: false }),
+    portalGet: async () => ({ periods: [], invoices: [], payments: [], credits: [], deposits: [], accounts: [], staff_accounts: [], items: [] }),
+    portalCommand: async (path, body, opts) => {
+      commands.push({ path, body, opts });
+      return path.endsWith('/preview') ? { calculation_hash: 'a'.repeat(64), amount_vnd: body.amount_vnd } : { id: 'cmd-credit-1', status: 'SUBMITTED' };
+    },
+  };
+  const renderDesktop = () => host.render(() => BillingDesktopView({ client: billingClient, account: { roles: ['accountant'] }, buildings: [{ id: 'b-1', code: 'A', name: 'Tòa A' }] }));
+  const desktopTree = await settle(host, renderDesktop, current => !!elements(current, e => e.type === 'button' && text(e) === 'Bù trừ & trình duyệt')[0]);
+  await elements(desktopTree, e => e.type === 'button' && text(e) === 'Bù trừ & trình duyệt')[0].props.onClick();
+  await settle(host, renderDesktop, () => commands.length === 2);
+  assert.equal(commands[0].path, '/finance/commands/preview');
+  assert.equal(commands[1].path, '/finance/commands');
+  assert.equal(commands[1].body.kind, 'CREDIT_USE');
+  assert.equal(commands[1].body.submit_for_approval, true);
+  assert.deepEqual(commands[1].body.data.allocations, [{ invoice_id: 'inv-due', amount_vnd: 150000 }]);
+
+  const arReads = [];
+  const arClient = {
+    portalGet: async (path, params) => {
+      arReads.push({ path, params });
+      return {
+        aging: { CURRENT: 0, '1_30': 250000, '31_60': 0, '61_90': 0, OVER_90: 400000, NO_DUE_DATE: 0 },
+        ledger_balance_vnd: 500000,
+        open_credits_vnd: 150000,
+        items: [
+          { id: 'inv-1', invoice_number: 'INV-A101', account_number: 'BA-A101', unit_number: 'A-101', building_id: 'b-1', building_name: 'Tòa A', due_on: '2026-11-15', days_overdue: 20, bucket: '1_30', outstanding_vnd: 250000, disputed_vnd: 50000 },
+          { id: 'inv-2', invoice_number: 'INV-A202', account_number: 'BA-A202', unit_number: 'A-202', building_id: 'b-1', building_name: 'Tòa A', due_on: '2026-08-01', days_overdue: 120, bucket: 'OVER_90', outstanding_vnd: 400000, disputed_vnd: 0 },
+        ],
+        cases: [{ id: 'case-1', kind: 'DISPUTE', status: 'OPEN', amount_vnd: 50000, reason: 'Kiểm tra chỉ số nước', invoice_number: 'INV-A101', unit_number: 'A-101', version: 1 }],
+        ledger: [],
+      };
+    },
+    portalCommand: async () => ({ id: 'ar-cmd' }),
+  };
+  const renderAr = () => host.render(() => ReceivablePanel({ client: arClient, manager: true, buildings: [{ id: 'b-1', name: 'Tòa A' }, { id: 'b-2', name: 'Tòa B' }] }), 'ar');
+  let arTree = await settle(host, renderAr, current => text(current).includes('INV-A101'));
+  assert.ok(text(arTree).includes('Tiền thừa chưa bù trừ'), 'Displays unapplied overpayment credit alongside AR');
+  const bucketSelect = elements(arTree, e => e.type?.name === 'Field' && e.props.label === 'Nhóm tuổi nợ')[0].props.children;
+  bucketSelect.props.onChange({ target: { value: 'OVER_90' } });
+  arTree = renderAr();
+  host.flush();
+  const tableSection = elements(arTree, e => e.props?.['aria-label'] === 'Danh sách công nợ phải thu')[0];
+  assert.ok(text(tableSection).includes('INV-A202') && !text(tableSection).includes('INV-A101'));
+  const selectFollowupBtn = elements(tableSection, e => e.type === 'button' && text(e) === 'Chọn theo dõi')[0];
+  selectFollowupBtn.props.onClick();
+  arTree = renderAr();
+  const amountInput = elements(arTree, e => e.type?.name === 'Field' && e.props.label === 'Số tiền (VND)')[0];
+  assert.equal(amountInput.props.value, '400000');
+
+  const buildingSelect = elements(arTree, e => e.type?.name === 'Field' && e.props.label === 'Tòa nhà')[0].props.children;
+  buildingSelect.props.onChange({ target: { value: 'b-2' } });
+  await settle(host, renderAr, () => arReads.some(r => r.params?.building_id === 'b-2'));
+
+  // Verify empty filter message when search query matches 0 rows
+  const searchField = elements(arTree, e => e.type?.name === 'Field' && e.props.label === 'Tìm căn hộ / hóa đơn')[0];
+  searchField.props.onChange({ target: { value: 'KHONG-TON-TAI' } });
+  arTree = renderAr();
+  assert.ok(text(arTree).includes('Không có hóa đơn khớp bộ lọc đang chọn.'));
+
+  // Verify trimmed catalog keys & localized Phase 2 error messages in English and Vietnamese
+  t.after(() => setMessageLanguage('vi'));
+  setMessageLanguage('en');
+  assert.equal(phrase(' · Tiền thừa chưa bù trừ: {0}', '150,000'), ' · Unapplied overpayment credit: 150,000');
+  assert.equal(
+    errorMessage({ status: 409, code: 'ERR-CREDIT-USE-IN-PROGRESS', message: 'Khoản tiền thừa đã có đề nghị bù trừ đang xử lý. Hãy mở hồ sơ hiện có.' }),
+    'An overpayment credit offset proposal is already in progress. Open the existing record.',
+  );
+  assert.equal(
+    errorMessage({ status: 422, code: 'ERR-PAYMENT-AMOUNT', message: 'Số tiền thanh toán vượt tổng số còn phải trả của hóa đơn đã chọn.' }),
+    'Payment amount exceeds the total remaining balance of the selected invoices.',
+  );
+  setMessageLanguage('vi');
+  assert.equal(
+    errorMessage({ status: 409, code: 'ERR-CREDIT-USE-IN-PROGRESS', message: 'Khoản tiền thừa đã có đề nghị bù trừ đang xử lý. Hãy mở hồ sơ hiện có.' }),
+    'Khoản tiền thừa đã có đề nghị bù trừ đang xử lý. Hãy mở hồ sơ hiện có.',
+  );
+});
+
+test('Phase 3: BillingDesktopView auto-match & 1-click allocation, ReceivablePanel batch reminders & AR export', async t => {
+  const host = hookHost();
+  t.after(() => host.unmount());
+  const { BillingDesktopView, ReceivablePanel } = components(host);
+
+  // 1. Verify apiClient contracts for autoMatchUnmatchedPayments and exportFinanceAr
+  const seenRequests = [];
+  const rawClient = createApiClient({
+    baseUrl: 'https://api.example.test/api/v1',
+    fetchImpl: async (url, init = {}) => {
+      seenRequests.push({ url, init });
+      if (url.includes('/auth/login')) {
+        return new Response(JSON.stringify({ access_token: 'tok-p3' }), { status: 200, headers: { 'content-type': 'application/json' } });
+      }
+      if (url.includes('/auth/me')) {
+        return new Response(JSON.stringify({
+          account_id: 'acc-1', username: 'acc', full_name: 'Kế toán', tenant_id: 't-1',
+          active_site_id: 's-1', roles: ['accountant'], allowed_sites: [{ id: 's-1', code: 'S1', name: 'Site 1' }],
+          buildings: [], permissions: [],
+        }), { status: 200, headers: { 'content-type': 'application/json' } });
+      }
+      if (url.includes('/billing/unmatched-payments/auto-match')) {
+        return new Response(JSON.stringify({
+          dry_run: false, scanned_count: 2, matched_count: 1, skipped_count: 1,
+          items: [{
+            unmatched_payment_id: 'unm-1', payment_id: 'pay-1', receipt_number: 'PT-01',
+            amount_vnd: 250000, billing_account_id: 'ba-1', account_number: 'BA-A101',
+            unit_number: 'A-101', reasons: ['ACCOUNT_NUMBER'],
+          }],
+        }), { status: 200, headers: { 'content-type': 'application/json' } });
+      }
+      if (url.includes('/portal/finance/ar/export')) {
+        return new Response('col1,col2\n1,2\n', {
+          status: 200,
+          headers: {
+            'content-type': 'text/csv; charset=utf-8',
+            'content-disposition': "attachment; filename*=UTF-8''Bao-cao-tuoi-no-AR-2026-12-05.csv",
+          },
+        });
+      }
+      throw new Error(`Unexpected URL: ${url}`);
+    },
+  });
+  await rawClient.authenticate('acc', 'secret123456');
+  await assert.rejects(() => rawClient.autoMatchUnmatchedPayments({}), TypeError);
+  const autoMatched = await rawClient.autoMatchUnmatchedPayments({ buildingId: 'b-1', dryRun: false }, { idempotencyKey: 'am-key-1' });
+  assert.equal(autoMatched.matched_count, 1);
+  const exported = await rawClient.exportFinanceAr({ buildingId: 'b-1', bucket: '1_30', fileFormat: 'csv' });
+  assert.equal(exported.filename, 'Bao-cao-tuoi-no-AR-2026-12-05.csv');
+  assert.ok(seenRequests.some(r => r.url.includes('building_id=b-1') && r.url.includes('bucket=1_30') && r.url.includes('file_format=csv')));
+
+  // 2. Verify BillingDesktopView auto-match button + 1-click "Phân bổ & trình duyệt" alongside exact "Phân bổ"
+  const toasts = [];
+  const commands = [];
+  let autoMatchCalls = 0;
+  const billingClient = {
+    listBillingAccounts: async () => ({ items: [{ id: 'ba-1', building_id: 'b-1', account_number: 'BA-A101', status: 'ACTIVE' }] }),
+    listAccountingPeriods: async () => ({ items: [{ id: 'p-1', building_id: 'b-1', period_key: '2026-12', period_start: '2026-12-01', period_end: '2026-12-31', status: 'OPEN', version: 1 }] }),
+    listBillingFeePolicies: async () => ({ items: [] }),
+    listBillingRuns: async () => ({ items: [] }),
+    listBillingPayments: async () => ({ items: [{ id: 'pay-rec', building_id: 'b-1', billing_account_id: 'ba-1', accounting_period_id: 'p-1', receipt_number: 'PT-REC-01', source_reference: 'BA-A101', amount_vnd: 180000, received_at: '2026-12-05T08:00:00Z', status: 'RECEIVED' }] }),
+    listUnmatchedPayments: async () => ({ items: [{ id: 'unm-1', building_id: 'b-1', receipt_number: 'UNM-01', source_reference: 'BA-A101', reason: 'Thiếu mã tài khoản phí', amount_vnd: 250000, status: 'OPEN', version: 1 }] }),
+    listOverpaymentCredits: async () => ({ items: [] }),
+    listBillingInvoices: async () => ({ items: [{ id: 'inv-open', building_id: 'b-1', billing_account_id: 'ba-1', invoice_number: 'INV-OPEN-01', due_on: '2026-12-10', outstanding_vnd: 200000, status: 'ISSUED' }] }),
+    getPaymentMatchOptions: async () => ({ enabled: false }),
+    autoMatchUnmatchedPayments: async () => {
+      autoMatchCalls += 1;
+      return { dry_run: false, scanned_count: 1, matched_count: 1, skipped_count: 0, items: [] };
+    },
+    portalGet: async () => ({ periods: [], invoices: [], payments: [], credits: [], deposits: [], accounts: [], staff_accounts: [], items: [] }),
+    portalCommand: async (path, body, opts) => {
+      commands.push({ path, body, opts });
+      return path.endsWith('/preview') ? { calculation_hash: 'b'.repeat(64), amount_vnd: body.amount_vnd } : { id: 'cmd-alloc-1', status: 'SUBMITTED' };
+    },
+  };
+  const renderDesktop = () => host.render(() => BillingDesktopView({
+    client: billingClient,
+    account: { roles: ['accountant'] },
+    buildings: [{ id: 'b-1', code: 'A', name: 'Tòa A' }],
+    onToast: msg => toasts.push(msg),
+  }), 'p3-desktop');
+  const desktopTree = await settle(host, renderDesktop, current =>
+    !!elements(current, e => e.type === 'button' && text(e) === 'Tự động gắn mã khớp chuẩn')[0]
+    && !!elements(current, e => e.type === 'button' && text(e) === 'Phân bổ & trình duyệt')[0]
+    && !!elements(current, e => e.type === 'button' && text(e) === 'Phân bổ')[0]);
+
+  await elements(desktopTree, e => e.type === 'button' && text(e) === 'Tự động gắn mã khớp chuẩn')[0].props.onClick();
+  await settle(host, renderDesktop, () => autoMatchCalls === 1 && toasts.length >= 1);
+  assert.ok(toasts[0].includes('Đã tự động gắn 1 khoản thu khớp chuẩn'));
+
+  const refreshedTree = renderDesktop();
+  await elements(refreshedTree, e => e.type === 'button' && text(e) === 'Phân bổ & trình duyệt')[0].props.onClick();
+  const postAllocTree = await settle(host, renderDesktop, current =>
+    commands.length === 2 && elements(current, e => e.type?.name === 'FinancialControlPanel')[0]?.props.trackedProposal?.id === 'cmd-alloc-1');
+  assert.equal(commands[0].path, '/finance/commands/preview');
+  assert.equal(commands[1].path, '/finance/commands');
+  assert.equal(commands[1].body.kind, 'ALLOCATE');
+  assert.equal(commands[1].body.submit_for_approval, true);
+  assert.deepEqual(commands[1].body.data.allocations, [{ invoice_id: 'inv-open', amount_vnd: 180000 }]);
+  assert.equal(elements(postAllocTree, e => e.type?.name === 'FinancialControlPanel')[0].props.trackedProposal.id, 'cmd-alloc-1');
+
+  // 3. Verify ReceivablePanel export buttons + batch reminders preview & send
+  const exportsCalled = [];
+  const batchCalls = [];
+  const arClient = {
+    portalGet: async () => ({
+      aging: { CURRENT: 0, '1_30': 250000, '31_60': 0, '61_90': 0, OVER_90: 0, NO_DUE_DATE: 0 },
+      ledger_balance_vnd: 250000,
+      open_credits_vnd: 0,
+      items: [
+        { id: 'inv-1', invoice_number: 'INV-A101', account_number: 'BA-A101', unit_number: 'A-101', building_id: 'b-1', building_name: 'Tòa A', due_on: '2026-11-20', days_overdue: 15, bucket: '1_30', outstanding_vnd: 250000, disputed_vnd: 50000 },
+      ],
+      cases: [],
+      ledger: [],
+    }),
+    exportFinanceAr: async opts => {
+      exportsCalled.push(opts);
+      return { blob: new Blob(['ok']), filename: `ar.${opts.fileFormat}`, contentType: 'text/csv', correlationId: 'c-1' };
+    },
+    portalCommand: async (path, body, opts) => {
+      batchCalls.push({ path, body, opts });
+      return {
+        dry_run: body.dry_run,
+        stage: body.stage,
+        scanned_count: 1,
+        eligible_count: 1,
+        created_count: body.dry_run ? 0 : 1,
+        total_reminded_vnd: 200000,
+        skipped_cooldown_count: 0,
+        skipped_disputed_count: 0,
+        skipped_missing_liability_count: 1,
+        created_case_ids: body.dry_run ? [] : ['case-rem-1'],
+        items: [],
+      };
+    },
+  };
+  const renderAr = () => host.render(() => ReceivablePanel({ client: arClient, manager: true, buildings: [{ id: 'b-1', name: 'Tòa A' }] }), 'p3-ar');
+  let arTree = await settle(host, renderAr, current => text(current).includes('INV-A101'));
+  await elements(arTree, e => e.type === 'button' && text(e) === 'Xuất Excel (.xlsx)')[0].props.onClick();
+  await elements(arTree, e => e.type === 'button' && text(e) === 'Xuất CSV')[0].props.onClick();
+  assert.equal(exportsCalled.length, 2);
+  assert.equal(exportsCalled[0].fileFormat, 'xlsx');
+  assert.equal(exportsCalled[1].fileFormat, 'csv');
+
+  // Client-side integer validation rejects float cooldown_days before hitting network
+  const cooldownField = elements(arTree, e => e.type?.name === 'Field' && e.props.label === 'Giãn cách chống nhắc trùng (ngày)')[0];
+  cooldownField.props.onChange({ target: { type: 'number', value: '1.5' } });
+  arTree = renderAr();
+  await elements(arTree, e => e.type === 'button' && text(e) === 'Xem trước lô nhắc nợ')[0].props.onClick();
+  arTree = renderAr();
+  assert.equal(batchCalls.length, 0);
+  const batchFormInvalid = elements(arTree, e => e.type === 'form' && e.props?.['aria-label'] === 'Nhắc nợ tự động hàng loạt')[0];
+  const batchErrorNode = elements(batchFormInvalid, e => e.type?.name === 'State')[0];
+  assert.ok(text(batchErrorNode.type(batchErrorNode.props)).includes('Giãn cách chống nhắc trùng phải là số nguyên từ 0 đến 90 ngày.'));
+
+  const cooldownFieldValid = elements(arTree, e => e.type?.name === 'Field' && e.props.label === 'Giãn cách chống nhắc trùng (ngày)')[0];
+  cooldownFieldValid.props.onChange({ target: { type: 'number', value: '3' } });
+  arTree = renderAr();
+  await elements(arTree, e => e.type === 'button' && text(e) === 'Xem trước lô nhắc nợ')[0].props.onClick();
+  arTree = await settle(host, renderAr, current => text(current).includes('Xem trước: 1 hóa đơn đủ điều kiện'));
+  assert.ok(text(arTree).includes('Thiếu căn cứ chịu phí: 1.'));
+  assert.equal(batchCalls[0].path, '/finance/ar/batch-reminders');
+  assert.equal(batchCalls[0].body.dry_run, true);
+
+  const batchFormEl = elements(arTree, e => e.type === 'form' && e.props?.['aria-label'] === 'Nhắc nợ tự động hàng loạt')[0];
+  await batchFormEl.props.onSubmit({ preventDefault: () => {} });
+  arTree = await settle(host, renderAr, current => text(current).includes('Đã gửi 1 hồ sơ nhắc nợ'));
+  assert.equal(batchCalls[1].body.dry_run, false);
+
+  t.after(() => setMessageLanguage('vi'));
+  setMessageLanguage('en');
+  assert.equal(
+    phrase('Đã tự động gắn {0} khoản thu khớp chuẩn (bỏ qua {1} khoản cần kiểm tra thủ công).', 2, 1),
+    'Auto-matched 2 unambiguous receipts (skipped 1 requiring manual review).',
+  );
+  assert.equal(
+    phrase(' · Thiếu căn cứ chịu phí: {0}.', 1),
+    ' · Missing liability snapshot: 1.',
+  );
+  setMessageLanguage('vi');
 });

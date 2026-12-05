@@ -743,6 +743,18 @@ function assertPaymentAllocationResult(payload, correlationId = '') {
   return payload;
 }
 
+function assertUnmatchedAutoMatchResult(payload, correlationId = '') {
+  const validItem = item => item && ['unmatched_payment_id', 'payment_id', 'receipt_number', 'billing_account_id',
+    'account_number', 'unit_number'].every(field => typeof item[field] === 'string')
+    && Number.isInteger(item.amount_vnd) && Array.isArray(item.reasons);
+  if (!payload || typeof payload.dry_run !== 'boolean' || !Number.isInteger(payload.scanned_count)
+    || !Number.isInteger(payload.matched_count) || !Number.isInteger(payload.skipped_count)
+    || !Array.isArray(payload.items) || !payload.items.every(validItem)) {
+    throw new ApiError('Phản hồi tự động gắn tài khoản phí không đúng định dạng.', { code: 'ERR-INVALID-RESPONSE', correlationId });
+  }
+  return payload;
+}
+
 function assertNotification(item, correlationId = '') {
   const statuses = new Set(['PENDING', 'PROCESSING', 'RETRY_SCHEDULED', 'PUBLISHED', 'DEAD_LETTER']);
   if (!item || typeof item.id !== 'string' || typeof item.domain_event_id !== 'string'
@@ -1097,6 +1109,17 @@ export function createApiClient({
       if (fileFormat !== 'docx') query.set('file_format', fileFormat);
       return downloadFile(`/portal/invoices/${encodeURIComponent(invoiceId)}/download?${query}`, {
         signal, fallbackFilename: fileFormat === 'docx' ? 'bang-doi-chieu.docx' : `hoa-don-dien-tu.${fileFormat}`,
+      });
+    },
+    async exportFinanceAr({ buildingId = '', bucket = '', fileFormat = 'xlsx', outstandingOnly = true, asOf = '', signal } = {}) {
+      const ext = fileFormat === 'csv' ? 'csv' : 'xlsx';
+      const query = new URLSearchParams({ file_format: ext });
+      if (buildingId) query.set('building_id', buildingId);
+      if (bucket) query.set('bucket', bucket);
+      if (asOf) query.set('as_of', asOf);
+      if (outstandingOnly === false) query.set('outstanding_only', 'false');
+      return downloadFile(`/portal/finance/ar/export?${query}`, {
+        signal, fallbackFilename: `Bao-cao-tuoi-no-AR.${ext}`,
       });
     },
     async downloadPortalDocument(identifier, unitId, { signal } = {}) {
@@ -2390,6 +2413,15 @@ export function createApiClient({
       return assertBillingPeriods({ items: [result.payload] }, result.correlationId).items[0];
     },
 
+    async transitionAccountingPeriod(periodId, values, { idempotencyKey, signal } = {}) {
+      const result = await request(`/billing/periods/${encodeURIComponent(periodId)}/transition`, {
+        method: 'POST', signal, ...(idempotencyKey ? { idempotencyKey: idempotencyKey.trim() } : {}), body: {
+          status: values?.status, expected_version: values?.expected_version,
+        },
+      });
+      return assertBillingPeriods({ items: [result.payload] }, result.correlationId).items[0];
+    },
+
     async listBillingRuns({ signal } = {}) {
       const result = await request('/billing/runs', { signal });
       return assertBillingRuns(result.payload, result.correlationId);
@@ -2485,6 +2517,18 @@ export function createApiClient({
         method: 'POST', signal, idempotencyKey: idempotencyKey.trim(), body: { billing_account_id: billingAccountId },
       });
       return assertBillingPayment(result.payload, result.correlationId);
+    },
+
+    async autoMatchUnmatchedPayments({ buildingId = null, dryRun = false } = {}, { idempotencyKey, signal } = {}) {
+      if (typeof idempotencyKey !== 'string' || !idempotencyKey.trim()) {
+        throw new TypeError('idempotencyKey is required when auto-matching unmatched payments');
+      }
+      const body = { dry_run: Boolean(dryRun) };
+      if (buildingId) body.building_id = buildingId;
+      const result = await request('/billing/unmatched-payments/auto-match', {
+        method: 'POST', signal, idempotencyKey: idempotencyKey.trim(), body,
+      });
+      return assertUnmatchedAutoMatchResult(result.payload, result.correlationId);
     },
 
     async allocateBillingPayment(paymentId, { idempotencyKey, signal } = {}) {

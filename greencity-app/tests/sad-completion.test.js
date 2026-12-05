@@ -72,3 +72,85 @@ test('mutations deduplicate rapid clicks, retain retry key and suppress callback
   const second = command.run('/synthetic', { value: 1 }); assert.equal(calls[1].opts.idempotencyKey, calls[0].opts.idempotencyKey);
   h.unmount(); assert.equal(calls[1].opts.signal.aborted, true); calls[1].resolve({ id: 'synthetic' }); assert.equal(await second, null); assert.equal(done, 0);
 });
+
+test('IntegrationCapabilities renders CONFIGURED badge cleanly without fallback, shows missing env hints and links to integrations', async () => {
+  const require = createRequire(import.meta.url);
+  const React = require('react');
+  const { renderToStaticMarkup } = require('react-dom/server');
+  const h = host();
+  const icons = {
+    ArrowRight: () => null,
+    ChevronDown: () => null,
+    ChevronUp: () => null,
+    LoaderCircle: () => null,
+    Plug: () => null,
+    RefreshCw: () => null,
+  };
+  const code = await bundle("export {IntegrationCapabilities} from './SadCompletionPanels';", true);
+  const mod = { exports: {} };
+  new Function('require', 'module', 'exports', code)(
+    name => (name === 'react' ? { ...React, ...h.hooks } : name === 'lucide-react' ? icons : require(name)),
+    mod,
+    mod.exports,
+  );
+  const payload = {
+    summary: { total: 3, configured: 1, not_configured: 2 },
+    items: [
+      {
+        key: 'vnpay',
+        name: 'VNPay',
+        status: 'NOT_CONFIGURED',
+        category: 'PAYMENT',
+        description: 'Cổng thanh toán trực tuyến.',
+        guidance: 'Thiết lập biến môi trường máy chủ (backend/.env) rồi khởi động lại dịch vụ.',
+        missing_keys: ['VNPAY_ENABLED', 'VNPAY_TMN_CODE'],
+        target_operation: null,
+      },
+      {
+        key: 'accounting_json',
+        name: 'Trao đổi kế toán qua hợp đồng JSON',
+        status: 'NOT_CONFIGURED',
+        category: 'EXCHANGE',
+        description: 'Xuất gói kế toán chuẩn GREENCITY-JSON-1.',
+        guidance: 'Đã tạo 1 kênh nhưng đang tạm dừng.',
+        missing_keys: [],
+        active_count: 0,
+        disabled_count: 1,
+        target_operation: 'integrations',
+      },
+      {
+        key: 'grounded_assistant',
+        name: 'Trợ lý có nguồn tham chiếu',
+        status: 'CONFIGURED',
+        category: 'ASSISTANT',
+        description: 'Tra cứu kèm nguồn trích dẫn.',
+        guidance: 'Đang bật: Tra cứu hồ sơ & nguồn trích dẫn.',
+        missing_keys: [],
+        target_operation: null,
+      },
+    ],
+  };
+  let opened = 0;
+  const client = { portalGet: () => Promise.resolve(payload) };
+  const render = () => h.render(() => mod.exports.IntegrationCapabilities({
+    client,
+    defaultOpen: true,
+    onOpenIntegrations: () => { opened += 1; },
+  }));
+  render();
+  h.flush();
+  await settle();
+  const tree = render();
+  const html = renderToStaticMarkup(tree);
+  assert.ok(html.includes('Đã cấu hình'));
+  assert.ok(!html.includes('Không xác định'));
+  assert.ok(html.includes('status-configured'));
+  assert.ok(html.includes('status-not_configured'));
+  assert.ok(html.includes('1 / 3 đã cấu hình'));
+  assert.ok(html.includes('2 chưa cấu hình'));
+  assert.ok(html.includes('VNPAY_ENABLED'));
+  assert.ok(html.includes('1 kênh tạm dừng'));
+  assert.ok(html.includes('Mở Hệ thống kết nối'));
+  assert.equal(opened, 0);
+  h.unmount();
+});

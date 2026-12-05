@@ -740,8 +740,22 @@ export function ResidentPortalView({ onChangePassword, passwordChangeError, onLo
     { id: 'billing', label: 'Công nợ & hóa đơn', icon: ReceiptText },
     { id: 'notifications', label: 'Thông báo', icon: Bell, count: notificationState.unreadCount },
   ];
-  const corePermission = activeSection === 'requests' ? 'requests' : activeSection === 'billing' ? 'finance' : null;
-  const coreUnavailable = corePermission && !permitted(corePermission);
+  const permissionBySection = {
+    requests: 'requests',
+    billing: 'finance',
+    services: 'finance',
+    deposits: 'finance',
+    vehicles: 'parking',
+    bookings: 'booking',
+    documents: 'documents',
+    content: 'documents',
+    property: 'profile',
+    dossiers: 'profile',
+  };
+  const corePermission = permissionBySection[activeSection] || null;
+  const coreUnavailable = activeSection === 'payments'
+    ? !(permitted('finance') || permitted('payment'))
+    : Boolean(corePermission && !permitted(corePermission));
   const accessNotice = <section className="surface resident-access-notice" aria-label={copyText("Xác minh quyền sử dụng căn hộ")}>
     <h2>{profile.loading ? copyText("Đang xác minh căn hộ") : profile.error ? copyText("Chưa tải được thông tin căn hộ") : unitId ? copyText("Cần xác nhận quyền sử dụng") : copyText("Chưa có căn hộ có hiệu lực")}</h2>
     <p role="status">{profile.loading ? copyText("Đang xác minh quyền truy cập căn hộ…") : profile.error ? copyText("Chưa xác minh được quyền truy cập. Bạn có thể tải lại thông tin căn hộ.") : unitId ? copyText("Căn hộ này chưa cấp quyền sử dụng chức năng đang chọn.") : copyText("Ban quản lý cần xác nhận căn hộ trước khi bạn gửi yêu cầu dịch vụ hoặc xem công nợ.")}</p>

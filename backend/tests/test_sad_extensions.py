@@ -189,6 +189,14 @@ def test_bank_feed_creates_one_received_payment_without_automatic_allocation(con
     assert post(c,path,{**body,'amount_vnd':101}).status_code==409
     with c['database'].get_session() as session:
         payment=session.get(Payment,UUID(r.json()['result']['payment_id']));assert payment.amount_vnd==100 and payment.status=='RECEIVED'
+    unmatched_body={'external_id':'BANK-UNMATCHED-1','accounting_period_id':str(c['period'].id),'amount_vnd':250,'received_at':'2026-09-10T11:00:00+07:00','evidence_reference':f"Chuyen khoan tai khoan phi {c['billing_account'].account_number}"}
+    u=post(c,path,unmatched_body);assert u.status_code==200,u.text
+    with c['database'].get_session() as session:
+        from app.services.payment_match import suggest_payment_matches
+        up=session.get(Payment,UUID(u.json()['result']['payment_id']))
+        assert up.status=='UNMATCHED' and c['billing_account'].account_number in up.source_reference
+        suggestion=suggest_payment_matches(session,up)
+        assert suggestion.status=='SUGGESTED' and suggestion.candidates[0].billing_account_id==c['billing_account'].id
 
 
 def test_grounded_assistant_scope_history_idempotency_and_handoff(controlled_case):

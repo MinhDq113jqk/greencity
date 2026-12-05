@@ -69,7 +69,8 @@ def published_content_query(session, context, unit_id=None, *, now=None, buildin
     elif unit:
         scope = (or_(PortalContent.building_id.is_(None), PortalContent.building_id == unit.building_id), or_(PortalContent.unit_id.is_(None), PortalContent.unit_id == unit.id))
     else:
-        scope = staff_conditions(context, PortalContent, (*MANAGEMENT, 'technical_lead', 'accountant', 'security', 'cleaning', 'technician'))
+        staff_scope = staff_conditions(context, PortalContent, (*MANAGEMENT, 'technical_lead', 'accountant', 'security', 'cleaning', 'technician'))
+        scope = (or_(PortalContent.building_id.is_(None), *staff_scope),)
         if not any(r in context.roles for r in MANAGEMENT):
             scope = (*scope, PortalContent.unit_id.is_(None))
     now = now or utc_now()
@@ -112,7 +113,10 @@ def request_query(context):
         _assert_resident_scope(context)
         visibility = and_(ServiceRequest.unit_id.in_(context.resident_units_for('requests')), resident_request_ownership(context))
     else:
+        from sqlalchemy import false
         from app.api.service_requests import _request_list_visibility, REQUEST_LIST_ROLES, REQUEST_SITE_WIDE_ROLES
+        if not set(context.roles).intersection(REQUEST_LIST_ROLES):
+            return select(ServiceRequest).where(false())
         visibility = _request_list_visibility(context)
         grants = [grant for grant in context.role_grants if grant.role in REQUEST_LIST_ROLES
                   and (grant.building_id is not None or grant.role in REQUEST_SITE_WIDE_ROLES or grant.role == 'cleaning')]
@@ -144,7 +148,7 @@ def record_query(context, source):
     if not resident(context): return select(model).where(*context.scope_conditions(model),*staff_conditions(context,model,roles))
     if source=='billing_invoices':
         return select(BillingInvoice).join(BillingAccount,BillingInvoice.billing_account_id==BillingAccount.id).where(
-            *context.scope_conditions(BillingInvoice),BillingAccount.unit_id.in_(context.resident_units_for('finance')),BillingInvoice.status!='DRAFT')
+            *context.scope_conditions(BillingInvoice),BillingAccount.unit_id.in_(context.resident_units_for('finance')),BillingInvoice.status.not_in(('DRAFT','VOID')),BillingInvoice.issued_on.is_not(None))
     if source=='operations_records':
         return select(model).where(*context.scope_conditions(model),model.unit_id.in_(context.resident_units_for('profile')),
             model.kind.in_(('VISITOR','CONTRACTOR','VIOLATION')),model.status.not_in(('DRAFT','SUBMITTED','REJECTED','CANCELLED')))
@@ -175,6 +179,8 @@ def record_options(session, context, unit_id=None):
             if hasattr(model,'unit_id'): query=query.where(model.unit_id==unit_id)
             elif source=='billing_invoices':
                 from app.models.billing import BillingAccount
+                if not resident(context):
+                    query=query.join(BillingAccount,BillingInvoice.billing_account_id==BillingAccount.id)
                 query=query.where(BillingAccount.unit_id==unit_id)
         for row in session.scalars(query.order_by(model.created_at.desc()).limit(35)):
             try: check_record(context,source,row)

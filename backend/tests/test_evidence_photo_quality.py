@@ -93,7 +93,8 @@ def test_photo_check_stays_within_current_order_and_does_not_control_acceptance(
     monkeypatch.setattr(case["settings"], "ai_evidence_photo_check_enabled", True)
     assert client.get(f"{base}/evidence/quality", headers=case["auth"]["tech"]).json() == {"enabled": True}
     assert check(second, version=order["version"] + 1).status_code == 409
-    for actor in ("tech_other", "accountant", "cskh_other", "lead"):
+    assert check(second, actor="accountant").status_code == 403
+    for actor in ("tech_other", "cskh_other", "lead"):
         assert check(second, actor=actor).status_code == 404, actor
     assert check(other).status_code == 404
     first_result = check(first)

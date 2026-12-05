@@ -1221,7 +1221,15 @@ def main() -> int:
                     encoding="utf-8",
                 )
     except (SubmissionImportError, OSError, ValueError) as exc:
-        print(f"FCS09_LOADER=FAIL code={getattr(exc, 'code', 'LOADER_ERROR')}")
+        import traceback
+        cause = exc.__cause__
+        diagnostic = ""
+        if cause is not None and cause.__traceback__ is not None:
+            frame = traceback.extract_tb(cause.__traceback__)[-1]
+            diagnostic = f" cause_type={type(cause).__name__} origin={Path(frame.filename).name}:{frame.lineno}"
+            if hasattr(cause, "code"):
+                diagnostic += f" cause_code={cause.code}"
+        print(f"FCS09_LOADER=FAIL code={getattr(exc, 'code', 'LOADER_ERROR')}{diagnostic}")
         return 1
     print(
         f"FCS09_LOADER={result['status']} stage={result['stage']} "

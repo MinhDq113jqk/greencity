@@ -43,7 +43,8 @@ def create_adjustment(body: FinancialAdjustmentInput, request: Request, context:
         if body.kind == 'CREDIT' and body.amount_vnd > invoice.total_vnd:
             raise AppError('ERR-ADJUSTMENT-AMOUNT', 'Điều chỉnh vượt giá trị hóa đơn.', 422)
         if body.kind == 'REFUND':
-            if intent.provider != 'VNPAY' or intent.status != 'PAID' or intent.unit_id != unit.id or intent.invoice_id != invoice.id:
+            covered_ids = {str(item) for item in (intent.invoice_ids or [intent.invoice_id])} if intent else set()
+            if intent is None or intent.provider != 'VNPAY' or intent.status != 'PAID' or intent.unit_id != unit.id or str(invoice.id) not in covered_ids:
                 raise AppError('ERR-REFUND-SOURCE', 'Cần giao dịch VNPay đã xác nhận của hóa đơn này.', 409)
             from app.services.financial_control import guard_payment_decisions
             guard_payment_decisions(session,intent.payment_id,provider=True)
@@ -104,7 +105,8 @@ def adjustment_action(identifier: UUID, body: PortalAction, request: Request, co
             debit, credit, entry = 0, row.amount_vnd, 'CREDIT_ISSUED'
             row.status = 'COMPLETED'; row.completed_at = utc_now()
         else:
-            if intent.status != 'PAID' or intent.invoice_id != row.invoice_id or intent.unit_id != row.unit_id:
+            covered_ids = {str(item) for item in (intent.invoice_ids or [intent.invoice_id])} if intent else set()
+            if intent is None or intent.status != 'PAID' or str(row.invoice_id) not in covered_ids or intent.unit_id != row.unit_id:
                 raise AppError('ERR-REFUND-SOURCE', 'Giao dịch nguồn không còn hợp lệ.', 409)
             from app.services.financial_control import guard_payment_decisions
             guard_payment_decisions(session,intent.payment_id,provider=True)

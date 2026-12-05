@@ -53,6 +53,9 @@ from app.schemas.r4 import (
     PaymentMatchOptions,
     PaymentMatchRequest,
     PaymentMatchSuggestions,
+    UnmatchedAutoMatchItem,
+    UnmatchedAutoMatchRequest,
+    UnmatchedAutoMatchResponse,
     UnmatchedPaymentListResponse,
     UnmatchedPaymentMatch,
     UnmatchedPaymentView,
@@ -63,9 +66,9 @@ from app.services.billing import (
     match_unmatched_payment_command,
     receive_payment_command,
 )
-from app.services.r2 import audit, emit, idempotency_replay, remember_idempotency, require_version
-from app.services.financial_control import prepare_run_review
-from app.services.payment_match import suggest_payment_matches
+from app.services.r2 import audit, emit, idempotency_replay, lock_idempotency_key, remember_idempotency, require_version, validate_idempotency_key
+from app.services.financial_control import guard_payment_decisions, prepare_run_review
+from app.services.payment_match import deterministic_payment_match, suggest_payment_matches
 
 
 router = APIRouter(tags=["R4 billing foundation"])
@@ -100,7 +103,7 @@ def _scoped_account(session, context: UserContext, billing_account_id: UUID, *, 
         *_building_visibility_conditions(context, BillingAccount),
     )
     if lock:
-        statement = statement.with_for_update()
+        statement = statement.with_for_update().execution_options(populate_existing=True)
     account = session.scalar(statement)
     if account is None:
         raise scope_not_found()
@@ -155,7 +158,7 @@ def _scoped_record(session, context: UserContext, model, resource_id: UUID, *, l
         *_building_visibility_conditions(context, model),
     )
     if lock:
-        statement = statement.with_for_update()
+        statement = statement.with_for_update().execution_options(populate_existing=True)
     record = session.scalar(statement)
     if record is None:
         raise scope_not_found()
@@ -277,20 +280,23 @@ def receive_payment(
 
         account = None
         if body.billing_account_id is not None:
-            account = _scoped_account(session, current_user, body.billing_account_id, lock=True)
-            if account.status != "ACTIVE":
-                raise AppError("ERR-BILLING-ACCOUNT-INACTIVE", "Tài khoản thu phí không còn hoạt động.", 409)
-            building_id = account.building_id
+            initial_account = _scoped_account(session, current_user, body.billing_account_id, lock=False)
+            building_id = initial_account.building_id
         else:
             building_id = body.building_id
             current_user.assert_building_role(building_id, *BILLING_ROLES)
+        # Canonical lock order: AccountingPeriod -> BillingAccount -> Payment -> BillingInvoice.
         period = session.scalar(select(AccountingPeriod).where(
             AccountingPeriod.id == body.accounting_period_id,
             *current_user.scope_conditions(AccountingPeriod),
             AccountingPeriod.building_id == building_id,
-        ).with_for_update())
+        ).with_for_update().execution_options(populate_existing=True))
         if period is None:
             raise scope_not_found()
+        if body.billing_account_id is not None:
+            account = _scoped_account(session, current_user, body.billing_account_id, lock=True)
+            if account.status != "ACTIVE":
+                raise AppError("ERR-BILLING-ACCOUNT-INACTIVE", "Tài khoản thu phí không còn hoạt động.", 409)
         payment = receive_payment_command(
             session,
             tenant_id=current_user.tenant_id,
@@ -429,9 +435,16 @@ def match_unmatched_payment(
                                     key=idempotency_key, payload=payload)
         if replay is not None:
             return _payment_view(_scoped_record(session, current_user, Payment, replay.resource_id))
+        initial_unmatched = _scoped_record(session, current_user, UnmatchedPayment, unmatched_payment_id, lock=False)
+        initial_payment = _scoped_record(session, current_user, Payment, initial_unmatched.payment_id, lock=False)
+        initial_account = _scoped_account(session, current_user, body.billing_account_id, lock=False)
+        if initial_account.status != "ACTIVE" or initial_account.building_id != initial_payment.building_id:
+            raise scope_not_found()
+        # Canonical same-building lock order: AccountingPeriod -> BillingAccount -> UnmatchedPayment -> Payment.
+        _scoped_record(session, current_user, AccountingPeriod, initial_payment.accounting_period_id, lock=True)
+        account = _scoped_account(session, current_user, body.billing_account_id, lock=True)
         unmatched = _scoped_record(session, current_user, UnmatchedPayment, unmatched_payment_id, lock=True)
         payment = _scoped_record(session, current_user, Payment, unmatched.payment_id, lock=True)
-        account = _scoped_account(session, current_user, body.billing_account_id, lock=True)
         payment = match_unmatched_payment_command(
             session,
             unmatched=unmatched,
@@ -449,6 +462,154 @@ def match_unmatched_payment(
         return _payment_view(payment)
 
 
+@router.post("/billing/unmatched-payments/auto-match", response_model=UnmatchedAutoMatchResponse)
+def auto_match_unmatched_payments(
+    request: Request,
+    body: UnmatchedAutoMatchRequest,
+    current_user: UserContext = Depends(get_current_user_context),
+    idempotency_key: str = Header(..., alias="Idempotency-Key"),
+):
+    payload = body.model_dump(mode="json")
+    with request.app.state.database.get_session() as session:
+        current_user.assert_role(*BILLING_ROLES)
+        visibility_conditions = _building_visibility_conditions(current_user, UnmatchedPayment)
+        if body.building_id is not None:
+            building = session.scalar(select(Building).where(
+                Building.id == body.building_id,
+                Building.site_id == current_user.assert_active_site(),
+            ))
+            if building is None:
+                raise scope_not_found()
+            current_user.assert_building_role(body.building_id, *BILLING_ROLES)
+        if body.dry_run:
+            validate_idempotency_key(idempotency_key)
+        else:
+            lock_idempotency_key(session, current_user, operation="billing-payment.auto-match", key=idempotency_key)
+            replay = idempotency_replay(session, current_user, operation="billing-payment.auto-match",
+                                        key=idempotency_key, payload=payload)
+            if replay is not None and replay.response_body is not None:
+                replayed = UnmatchedAutoMatchResponse.model_validate(replay.response_body)
+                if replayed.items:
+                    replay_payment_ids = [item.payment_id for item in replayed.items]
+                    replay_buildings = set(session.scalars(select(Payment.building_id).where(
+                        Payment.id.in_(replay_payment_ids),
+                        *current_user.scope_conditions(Payment),
+                    )).all())
+                    if not replay_buildings:
+                        raise scope_not_found()
+                    for b_id in replay_buildings:
+                        current_user.assert_building_role(b_id, *BILLING_ROLES)
+                return replayed
+
+        conditions = [
+            *current_user.scope_conditions(UnmatchedPayment),
+            *visibility_conditions,
+            UnmatchedPayment.status == "OPEN",
+        ]
+        if body.building_id is not None:
+            conditions.append(UnmatchedPayment.building_id == body.building_id)
+        candidates = session.execute(select(UnmatchedPayment, Payment, AccountingPeriod).join(
+            Payment, Payment.id == UnmatchedPayment.payment_id,
+        ).join(
+            AccountingPeriod, AccountingPeriod.id == Payment.accounting_period_id,
+        ).where(
+            *conditions,
+            Payment.status == "UNMATCHED",
+            Payment.billing_account_id.is_(None),
+            AccountingPeriod.status.in_(("OPEN", "CLOSING")),
+        ).order_by(UnmatchedPayment.created_at.asc(), UnmatchedPayment.id.asc()).limit(500)).all()
+
+        matched_items: list[UnmatchedAutoMatchItem] = []
+        skipped_count = 0
+        scanned_count = 0
+        for unmatched_row, payment_row, period_row in candidates:
+            if len(matched_items) >= 100:
+                break
+            scanned_count += 1
+            candidate = deterministic_payment_match(session, payment_row)
+            if candidate is None:
+                skipped_count += 1
+                continue
+            if body.dry_run:
+                matched_items.append(UnmatchedAutoMatchItem(
+                    unmatched_payment_id=unmatched_row.id,
+                    payment_id=payment_row.id,
+                    receipt_number=payment_row.receipt_number,
+                    amount_vnd=payment_row.amount_vnd,
+                    billing_account_id=candidate.billing_account_id,
+                    account_number=candidate.account_number,
+                    unit_number=candidate.unit_number,
+                    reasons=candidate.reasons,
+                ))
+                continue
+            try:
+                with session.begin_nested():
+                    # Canonical same-building lock order: AccountingPeriod -> BillingAccount -> UnmatchedPayment -> Payment.
+                    locked_period = _scoped_record(session, current_user, AccountingPeriod, period_row.id, lock=True)
+                    locked_account = _scoped_account(session, current_user, candidate.billing_account_id, lock=True)
+                    locked_unmatched = _scoped_record(session, current_user, UnmatchedPayment, unmatched_row.id, lock=True)
+                    locked_payment = _scoped_record(session, current_user, Payment, locked_unmatched.payment_id, lock=True)
+                    if (locked_period.status not in {"OPEN", "CLOSING"}
+                            or locked_account.status != "ACTIVE"
+                            or locked_account.building_id != locked_payment.building_id
+                            or locked_unmatched.status != "OPEN"
+                            or locked_payment.status != "UNMATCHED"):
+                        skipped_count += 1
+                        continue
+                    fresh_candidate = deterministic_payment_match(session, locked_payment)
+                    if fresh_candidate is None or fresh_candidate.billing_account_id != locked_account.id:
+                        skipped_count += 1
+                        continue
+                    resolved = match_unmatched_payment_command(
+                        session,
+                        unmatched=locked_unmatched,
+                        account=locked_account,
+                        actor_id=current_user.account_id,
+                    )
+                    audit(session, current_user, request, event_type="PaymentAutoMatched", action="auto_match",
+                          resource_type="UnmatchedPayment", resource_id=locked_unmatched.id,
+                          building_id=resolved.building_id, before={"status": "OPEN"},
+                          after={"status": "RESOLVED", "billing_account_id": str(locked_account.id),
+                                 "reasons": fresh_candidate.reasons})
+                    emit(session, current_user, request, event_type="PaymentMatched", resource_type="Payment",
+                         resource_id=resolved.id, payload={"unmatched_payment_id": str(locked_unmatched.id), "auto_matched": True})
+                    matched_items.append(UnmatchedAutoMatchItem(
+                        unmatched_payment_id=locked_unmatched.id,
+                        payment_id=resolved.id,
+                        receipt_number=resolved.receipt_number,
+                        amount_vnd=resolved.amount_vnd,
+                        billing_account_id=locked_account.id,
+                        account_number=locked_account.account_number,
+                        unit_number=fresh_candidate.unit_number,
+                        reasons=fresh_candidate.reasons,
+                    ))
+            except AppError:
+                skipped_count += 1
+
+        result = UnmatchedAutoMatchResponse(
+            dry_run=body.dry_run,
+            scanned_count=scanned_count,
+            matched_count=len(matched_items),
+            skipped_count=skipped_count,
+            items=matched_items,
+        )
+        if not body.dry_run:
+            from fastapi.encoders import jsonable_encoder
+            remember_idempotency(
+                session,
+                current_user,
+                operation="billing-payment.auto-match",
+                key=idempotency_key,
+                payload=payload,
+                resource_type="Payment" if matched_items else ("Building" if body.building_id else "Account"),
+                resource_id=matched_items[0].payment_id if matched_items else (body.building_id or current_user.account_id),
+                response_status=200,
+                response_body=jsonable_encoder(result),
+            )
+            session.commit()
+        return result
+
+
 @router.post("/billing/payments/{payment_id}/allocate", response_model=PaymentAllocationResult)
 def allocate_received_payment(
     request: Request,
@@ -462,7 +623,13 @@ def allocate_received_payment(
                                     key=idempotency_key, payload=payload)
         if replay is not None:
             return _allocation_result(session, _scoped_record(session, current_user, Payment, replay.resource_id))
+        initial_payment = _scoped_record(session, current_user, Payment, payment_id, lock=False)
+        _scoped_record(session, current_user, AccountingPeriod, initial_payment.accounting_period_id, lock=True)
+        if initial_payment.billing_account_id is not None:
+            _scoped_account(session, current_user, initial_payment.billing_account_id, lock=True)
         payment = _scoped_record(session, current_user, Payment, payment_id, lock=True)
+        if payment.billing_account_id is not None and payment.status not in {"UNMATCHED", "REVERSED"}:
+            guard_payment_decisions(session, payment.id, operation="ALLOCATE")
         allocations, credit = allocate_payment(session, payment, current_user.account_id)
         audit(session, current_user, request, event_type="PaymentAllocated", action="allocate",
               resource_type="Payment", resource_id=payment.id, building_id=payment.building_id,

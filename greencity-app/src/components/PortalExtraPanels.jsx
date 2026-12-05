@@ -61,7 +61,7 @@ function CounterPaymentReference({ invoiceNumber, primary = false }) {
   </div>;
 }
 
-function VietQrCheckout({ client, checkout, invoice, onShowCode, onSettled, busy }) {
+function VietQrCheckout({ client, checkout, invoice, invoiceLabel = '', onShowCode, onSettled, busy }) {
   const [latest, setLatest] = useState(null);
   const [retry, setRetry] = useState(0);
   const [connectionIssue, setConnectionIssue] = useState(false);
@@ -115,7 +115,7 @@ function VietQrCheckout({ client, checkout, invoice, onShowCode, onSettled, busy
   const status = latest ?? checkout;
   const pending = status.status === 'PENDING' && !connectionIssue;
   const payable = pending && status.payable === true;
-  const invoiceNumber = invoice?.invoice_number || checkout.invoiceNumber;
+  const invoiceNumber = invoiceLabel || checkout.invoiceLabel || invoice?.invoice_number || checkout.invoiceNumber;
   return <section className="surface portal-vietqr" aria-label={copyText('Thanh toán VietQR')}>
     <h2 ref={headingRef} tabIndex={-1}>{invoiceNumber ? phrase('Thanh toán VietQR · {0}', invoiceNumber) : copyText('Thanh toán VietQR')}</h2>
     {payable && image && <div className="portal-vietqr-details">
@@ -140,7 +140,7 @@ function VietQrCheckout({ client, checkout, invoice, onShowCode, onSettled, busy
     </div>
     <div className="portal-actions">
       {payable && !image && onShowCode && <button type="button" className="resident-primary portal-payment-action" disabled={busy}
-        onClick={() => onShowCode(invoice)}><QrCode size={17} aria-hidden="true" />{copyText('Hiển thị lại mã VietQR')}</button>}
+        onClick={() => onShowCode(invoice, checkout)}><QrCode size={17} aria-hidden="true" />{copyText('Hiển thị lại mã VietQR')}</button>}
       {status.status !== 'PAID' && <button type="button" className="button-secondary portal-payment-action"
         onClick={() => setRetry(value => value + 1)}><RefreshCw size={16} aria-hidden="true" />{copyText('Kiểm tra kết quả')}</button>}
     </div>
@@ -193,11 +193,28 @@ export function PaymentsPanel({ client, unitId, manager = false, paymentOnly = f
   const [paymentIssue, setPaymentIssue] = useState('');
   const [vietqrCheckout, setVietqrCheckout] = useState(null);
   const [demoInvoiceId, setDemoInvoiceId] = useState('');
+  const [selectedIds, setSelectedIds] = useState(null);
+  const [partialAmount, setPartialAmount] = useState('');
+  const [flexOpen, setFlexOpen] = useState(false);
   const demoTrigger = useRef(null);
   const vietqrConfigured = Boolean(intents.data?.vietqr_configured);
   const timoDemo = !manager && !vietqrConfigured && !intents.data?.configured && !!intents.data?.timo_demo_configured;
   const invoiceRows = invoices.data?.items || [];
   const intentRows = intents.data?.items || [];
+  const payableInvoices = invoiceRows.filter(isPayable);
+  const multiplePayable = payableInvoices.length > 1;
+  useEffect(() => {
+    setSelectedIds(null);
+    setPartialAmount('');
+  }, [unitId]);
+  useEffect(() => {
+    setFlexOpen(multiplePayable);
+  }, [unitId, multiplePayable]);
+  const effectiveSelectedIds = selectedIds === null
+    ? payableInvoices.map(row => row.id)
+    : selectedIds.filter(id => payableInvoices.some(row => row.id === id));
+  const intentCovers = (intent, invId) => intent?.invoice_ids?.length
+    ? intent.invoice_ids.includes(invId) : intent?.invoice_id === invId;
   const focusedInvoice = invoiceRows.find(row => row.id === focusedInvoiceId);
   const focusedHeading = useRef(null);
   const lastFocusedInvoice = useRef('');
@@ -209,7 +226,7 @@ export function PaymentsPanel({ client, unitId, manager = false, paymentOnly = f
     }
   }, [focusedInvoiceId, hasFocusedInvoice]);
   const eligibleVietQr = intentRows.filter(row => row.provider === 'VIETQR'
-    && (!focusedInvoiceId || row.invoice_id === focusedInvoiceId));
+    && (!focusedInvoiceId || intentCovers(row, focusedInvoiceId)));
   const resumableVietQr = eligibleVietQr.find(row => row.id === trackedPaymentId)
     ?? eligibleVietQr.find(row => row.status === 'PENDING' && Date.parse(row.expires_at) > Date.now());
   useEffect(() => {
@@ -220,21 +237,11 @@ export function PaymentsPanel({ client, unitId, manager = false, paymentOnly = f
     if (checkoutId) onTrackPayment?.({ unitId, id: checkoutId });
   }, [unitId, checkoutId, onTrackPayment]);
 
-  async function payOnline(invoice) {
-    setPaymentIssue('');
-    const result = await onlineCommand.run('/payment-intents', {
-      unit_id: unitId,
-      invoice_id: invoice.id,
-      ...(vietqrConfigured ? { provider: 'VIETQR', expected_amount_vnd: invoice.outstanding_vnd } : {}),
-    });
-    if (!result) return;
-    if (result.amount_vnd !== invoice.outstanding_vnd) {
-      setPaymentIssue('Số tiền còn phải trả vừa thay đổi. Hãy kiểm tra số tiền mới trước khi thanh toán.');
-      return;
-    }
+  function openPaymentDestination(result, meta = {}) {
     if (vietqrConfigured) {
       if (result.provider === 'VIETQR' && /^data:image\/png;base64,[A-Za-z0-9+/=]+$/.test(result.qr_image || '')) {
-        setVietqrCheckout({ ...result, invoice_id: invoice.id, invoiceNumber: invoice.invoice_number });
+        setFlexOpen(false);
+        setVietqrCheckout({ ...result, ...meta });
       } else {
         setPaymentIssue('Chưa hiển thị được mã VietQR. Bạn có thể thử lại hoặc thanh toán tại quầy.');
       }
@@ -251,18 +258,80 @@ export function PaymentsPanel({ client, unitId, manager = false, paymentOnly = f
     setPaymentIssue('Chưa mở được trang VNPay. Hãy thử lại hoặc thanh toán tại quầy.');
   }
 
+  async function payOnline(invoice) {
+    setPaymentIssue('');
+    const result = await onlineCommand.run('/payment-intents', {
+      unit_id: unitId,
+      invoice_id: invoice.id,
+      ...(vietqrConfigured ? { provider: 'VIETQR', expected_amount_vnd: invoice.outstanding_vnd } : {}),
+    });
+    if (!result) return;
+    if (result.amount_vnd !== invoice.outstanding_vnd) {
+      setPaymentIssue('Số tiền còn phải trả vừa thay đổi. Hãy kiểm tra số tiền mới trước khi thanh toán.');
+      return;
+    }
+    openPaymentDestination(result, { invoice_id: invoice.id, invoiceNumber: invoice.invoice_number });
+  }
+
+  const selectedInvoices = payableInvoices.filter(row => effectiveSelectedIds.includes(row.id));
+  const selectedTotal = selectedInvoices.reduce((sum, row) => sum + row.outstanding_vnd, 0);
+
+  async function paySelected(targetInvoices = selectedInvoices, rawAmount = partialAmount) {
+    setPaymentIssue('');
+    if (!targetInvoices.length) {
+      setPaymentIssue('Chọn ít nhất một hóa đơn còn phải trả để thanh toán.');
+      return;
+    }
+    const totalOutstanding = targetInvoices.reduce((sum, row) => sum + row.outstanding_vnd, 0);
+    const trimmed = String(rawAmount ?? '').trim();
+    const customVnd = trimmed === '' ? null : Number(trimmed);
+    if (customVnd !== null && (!Number.isSafeInteger(customVnd) || customVnd <= 0 || customVnd > totalOutstanding)) {
+      setPaymentIssue('Số tiền thanh toán phải là số nguyên dương và không vượt tổng còn phải trả đã chọn.');
+      return;
+    }
+    const expectedPayVnd = customVnd ?? totalOutstanding;
+    if (targetInvoices.length === 1 && expectedPayVnd === targetInvoices[0].outstanding_vnd) {
+      await payOnline(targetInvoices[0]);
+      return;
+    }
+    const result = await onlineCommand.run('/payment-intents', {
+      unit_id: unitId,
+      invoice_ids: targetInvoices.map(row => row.id),
+      ...(vietqrConfigured ? { provider: 'VIETQR' } : {}),
+      expected_amount_vnd: totalOutstanding,
+      ...(customVnd !== null && customVnd < totalOutstanding ? { amount_vnd: customVnd } : {}),
+    });
+    if (!result) return;
+    if (result.amount_vnd !== expectedPayVnd) {
+      setPaymentIssue('Số tiền còn phải trả vừa thay đổi. Hãy kiểm tra số tiền mới trước khi thanh toán.');
+      return;
+    }
+    setPartialAmount('');
+    openPaymentDestination(result, {
+      invoice_id: targetInvoices[0].id,
+      invoice_ids: targetInvoices.map(row => row.id),
+      invoiceLabel: targetInvoices.map(row => row.invoice_number || row.id).join(', '),
+    });
+  }
+
   const checkoutInvoice = invoiceRows.find(row => row.id === vietqrCheckout?.invoice_id);
+  const checkoutInvoices = vietqrCheckout?.invoice_ids?.length
+    ? vietqrCheckout.invoice_ids.map(id => invoiceRows.find(row => row.id === id)).filter(Boolean)
+    : (checkoutInvoice ? [checkoutInvoice] : []);
+  const checkoutInvoiceLabel = checkoutInvoices.map(row => row.invoice_number || row.id).join(', ');
+  const canReplayCheckout = vietqrConfigured && checkoutInvoices.length > 0 && checkoutInvoices.every(isPayable);
   const openInvoices = invoiceRows.filter(row => row.id !== focusedInvoiceId
-    && (isPayable(row) || row.id === checkoutInvoice?.id));
+    && (isPayable(row) || intentCovers(vietqrCheckout, row.id)));
   const closedInvoices = invoiceRows.filter(row => row.id !== focusedInvoiceId
-    && !isPayable(row) && row.id !== checkoutInvoice?.id);
+    && !isPayable(row) && !intentCovers(vietqrCheckout, row.id));
   const onlineAvailable = vietqrConfigured || intents.data?.configured || timoDemo;
+  const gatewayConfigured = vietqrConfigured || Boolean(intents.data?.configured);
   const onlineLabel = copyText(timoDemo ? 'Thanh toán qua Timo' : vietqrConfigured ? 'Quét mã VietQR' : 'Thanh toán qua VNPay');
   const OnlineIcon = vietqrConfigured || timoDemo ? QrCode : CreditCard;
 
   function renderInvoice(r) {
     const focused = r.id === focusedInvoiceId;
-    const alreadyTracking = r.id === vietqrCheckout?.invoice_id && vietqrCheckout.status === 'PENDING';
+    const alreadyTracking = vietqrCheckout?.status === 'PENDING' && intentCovers(vietqrCheckout, r.id);
     const payable = isPayable(r);
     const demoOpen = timoDemo && demoInvoiceId === r.id;
     const onlineOption = !alreadyTracking && <div className={`portal-payment-card ${onlineAvailable ? 'is-primary' : 'is-unavailable'}`}>
@@ -309,8 +378,11 @@ export function PaymentsPanel({ client, unitId, manager = false, paymentOnly = f
     </>;
   }
 
-  const history = <Records items={intentRows}>{r => <>
+  const history = <Records items={intentRows}>{r => {
+      const coveredCodes = invoiceRows.filter(inv => intentCovers(r, inv.id)).map(inv => inv.invoice_number).filter(Boolean).join(', ');
+      return <>
       <div className="portal-record-head"><h3>{money(r.amount_vnd)}</h3><Badge status={r.status} /></div>
+      {coveredCodes && <p><strong>{phrase('Hóa đơn: {0}', coveredCodes)}</strong>{r.allow_partial ? copyText(' · Thanh toán một phần') : ''}</p>}
       <p>{r.provider === 'VIETQR' ? 'VietQR' : 'VNPay'} · {phrase("Mã đối chiếu {0} · ", r.reference)}{when(r.created_at)}
         {r.provider_transaction ? phrase(" · Giao dịch {0}", r.provider_transaction) : ''}</p>
       {r.provider === 'VIETQR' && !manager && ['PENDING', 'EXPIRED', 'RECONCILIATION'].includes(r.status)
@@ -321,7 +393,8 @@ export function PaymentsPanel({ client, unitId, manager = false, paymentOnly = f
       {r.payment_id && <p>{phrase("Biên nhận: {0} · Nhận tiền ", r.payment_id)}{when(r.provider_received_at)}</p>}
       {manager && r.status === 'RECONCILIATION' && <Action row={r} action="RECONCILE" label={copyText("Đối soát vào kỳ đã chọn")} command={command}
         data={{ period_id: periodId }} path={`/payment-intents/${r.id}/reconcile`} />}
-    </>}</Records>;
+    </>;
+    }}</Records>;
 
   return <Page className="resident-payment-page" heading={manager ? 'h2' : 'h1'} title={manager ? copyText("Phí và đối soát thanh toán") : copyText("Thanh toán")}
     description={copyText(manager ? 'Đối soát khoản thu trực tuyến theo hóa đơn.'
@@ -330,7 +403,14 @@ export function PaymentsPanel({ client, unitId, manager = false, paymentOnly = f
     <State state={{ error: onlineCommand.error }} />
     {paymentIssue && <p role="alert" className="portal-error">{copyText(paymentIssue)}</p>}
     {vietqrCheckout && <VietQrCheckout key={vietqrCheckout.id} client={client} checkout={vietqrCheckout} invoice={checkoutInvoice}
-      busy={onlineCommand.busy} onShowCode={vietqrConfigured && checkoutInvoice && isPayable(checkoutInvoice) ? payOnline : undefined}
+      invoiceLabel={checkoutInvoiceLabel}
+      busy={onlineCommand.busy} onShowCode={canReplayCheckout ? (_inv, current) => {
+        if (current?.allow_partial || (current?.invoice_ids && current.invoice_ids.length > 1)) {
+          paySelected(checkoutInvoices, current.allow_partial ? String(current.amount_vnd) : '');
+        } else if (checkoutInvoice) {
+          payOnline(checkoutInvoice);
+        }
+      } : undefined}
       onSettled={result => {
         setVietqrCheckout(current => current?.id === result.id ? {
           ...current, status: result.status, provider_amount_vnd: result.provider_amount_vnd,
@@ -338,6 +418,30 @@ export function PaymentsPanel({ client, unitId, manager = false, paymentOnly = f
         refresh();
         if (result.status === 'PAID') onDebtChange?.();
       }} />}
+    {!manager && gatewayConfigured && payableInvoices.length > 0 && <details className="surface portal-payment-history portal-flexible-payment" open={flexOpen}
+      onToggle={event => setFlexOpen(event.currentTarget.open)}>
+      <summary>{copyText(payableInvoices.length > 1 ? 'Thanh toán gộp nhiều hóa đơn hoặc trả một phần' : 'Tùy chọn thanh toán một phần hóa đơn')}</summary>
+      <div className="portal-form">
+        {payableInvoices.length > 1 && <fieldset className="portal-permissions">
+          <legend>{copyText('Chọn các hóa đơn muốn gộp thanh toán')}</legend>
+          {payableInvoices.map(item => <label key={item.id}>
+            <input type="checkbox" checked={effectiveSelectedIds.includes(item.id)} onChange={event => {
+              const checked = event.target.checked;
+              setSelectedIds( checked ? [...new Set([...effectiveSelectedIds, item.id])] : effectiveSelectedIds.filter(id => id !== item.id));
+            }} />
+            <span>{item.invoice_number || item.id} · {money(item.outstanding_vnd)}</span>
+          </label>)}
+        </fieldset>}
+        <p>{phrase('Đã chọn {0} hóa đơn · Tổng còn phải trả: ', selectedInvoices.length)}<strong>{money(selectedTotal)}</strong></p>
+        <Field label={copyText('Số tiền muốn thanh toán (VND, để trống nếu trả đủ)')} type="number" min="1" max={selectedTotal || undefined}
+          step="1" value={partialAmount} onChange={event => setPartialAmount(event.target.value)} />
+        <button type="button" className="resident-primary portal-payment-action" disabled={onlineCommand.busy || selectedInvoices.length === 0}
+          aria-busy={onlineCommand.busy} onClick={() => paySelected()}>
+          <OnlineIcon size={18} aria-hidden="true" />
+          {copyText(vietqrConfigured ? 'Tạo mã thanh toán theo lựa chọn' : 'Chuyển đến cổng thanh toán')}
+        </button>
+      </div>
+    </details>}
     {manager && <PeriodSelector client={client} value={periodId} onChange={setPeriodId} />}
     {!invoices.loading && !invoices.error && (manager
       ? <Records items={invoiceRows} empty={copyText(!unitId ? 'Chọn căn hộ để xem hóa đơn.' : 'Chưa có hóa đơn được phát hành.')}>{renderInvoice}</Records>
@@ -451,13 +555,14 @@ export function DocumentsPanel({ client, unitId, buildingId, manager = false }) 
   </Page>;
 }
 
-export function ContentPanel({ client, unitId, buildingId, manager = false }) {
+export function ContentPanel({ client, unitId, buildingId, manager = false, canApprove = manager }) {
   const state = usePortalData(client, '/content', { unit_id: unitId }); const command = usePortalCommand(client, state.refresh);
   const [form, setForm] = useState({ kind: 'GUIDE', title: '', body: '', publish_at: '', starts_at: '', ends_at: '', document_id: '', options: '', confirmed_rule_reference: '', capacity: '', assistant_knowledge: false });
   const docs = usePortalData(client, '/documents', { unit_id: unitId }, manager); const set = field => e => setForm(v => ({ ...v, [field]: e.target.value }));
+  const requiresBuildingScope = manager && !canApprove && !buildingId && !unitId;
   return <Page title={copyText("Cẩm nang & lịch")} description={copyText("Thông báo, lịch hoạt động, lịch mất điện/nước và bảo trì trong phạm vi căn hộ.")} onRefresh={state.refresh}><State state={state} /><State state={command} />{!manager && <ResidentOperationalDossiers client={client} unitId={unitId} />}
-    {manager && <form className="surface portal-form" onSubmit={async e => { e.preventDefault(); await command.run('/content', { kind: form.kind, title: form.title, body: form.body, policy: { ...(['SURVEY', 'VOTE'].includes(form.kind) ? { options: form.options.split('\n').map(v => v.trim()).filter(Boolean) } : {}), ...(form.confirmed_rule_reference ? { confirmed_rule_reference: form.confirmed_rule_reference } : {}), ...(form.capacity ? { capacity: Number(form.capacity) } : {}), ...(form.kind === 'GUIDE' && !unitId && form.assistant_knowledge ? { assistant_knowledge: true } : {}) }, unit_id: unitId || null, building_id: buildingId || null, document_id: form.document_id || null, publish_at: new Date(form.publish_at).toISOString(), starts_at: form.starts_at ? new Date(form.starts_at).toISOString() : null, ends_at: form.ends_at ? new Date(form.ends_at).toISOString() : null }); }}><h2>{copyText("Soạn nội dung")}</h2><div className="portal-grid"><Field label={copyText("Loại nội dung")}><select value={form.kind} onChange={set('kind')}>{[['GUIDE', 'Cẩm nang'], ['NOTICE', 'Thông báo'], ['OUTAGE', 'Mất điện / nước'], ['MAINTENANCE', 'Bảo trì'], ['EVENT', 'Hoạt động cộng đồng'], ['SURVEY', 'Khảo sát'], ['VOTE', 'Biểu quyết'], ['MEETING', 'Biên bản & quyết định họp']].map(([key, label]) => <option key={key} value={key}>{copyText(label)}</option>)}</select></Field><Field label={copyText("Tiêu đề")} value={form.title} onChange={set('title')} minLength={3} maxLength={200} required /><Field label={copyText("Công bố từ")} type="datetime-local" value={form.publish_at} onChange={set('publish_at')} required /><Field label={copyText("Lịch bắt đầu")} type="datetime-local" value={form.starts_at} onChange={set('starts_at')} /><Field label={copyText("Lịch kết thúc")} type="datetime-local" value={form.ends_at} onChange={set('ends_at')} /><Field label={copyText("Tài liệu đính kèm")}><select value={form.document_id} onChange={set('document_id')}><option value="">{copyText("Không đính kèm")}</option>{docs.data?.items?.filter(r => r.published).map(r => <option key={r.id} value={r.id}>{r.title}</option>)}</select></Field></div>{form.kind === 'GUIDE' && !unitId && <label><input type="checkbox" checked={form.assistant_knowledge} onChange={e => setForm(value => ({ ...value, assistant_knowledge: e.target.checked }))} /> {copyText("Dùng làm nguồn cho GreenAssistant")}</label>}{['SURVEY', 'VOTE'].includes(form.kind) && <Field label={copyText("Lựa chọn (mỗi dòng một lựa chọn)")}><textarea value={form.options} onChange={set('options')} required /></Field>}{form.kind === 'VOTE' && <Field label={copyText("Căn cứ quy trình biểu quyết đã xác nhận")} value={form.confirmed_rule_reference} onChange={set('confirmed_rule_reference')} minLength={3} maxLength={300} required />}{form.kind === 'EVENT' && <Field label={copyText("Số người tối đa")} type="number" min="1" value={form.capacity} onChange={set('capacity')} />}<Field label={copyText("Nội dung")}><textarea rows={5} minLength={3} maxLength={20000} value={form.body} onChange={set('body')} required /></Field><button className="resident-primary" disabled={command.busy}>{copyText("Lưu bản nháp")}</button></form>}
-    {!state.loading && !state.error && <Records items={state.data?.items}>{r => <TranslatedRecord client={client} resourceType="PORTAL_CONTENT" resourceId={r.id} version={r.version || 1} unitId={unitId} original={{ title: r.title, body: r.body }}>{({ values, controls }) => <><div className="portal-record-head"><h2>{values.title}</h2>{manager && <Badge status={r.status} />}</div><p>{when(r.publish_at)}{r.starts_at ? phrase(" · Lịch: {0} → {1}", when(r.starts_at), when(r.ends_at)) : ''}</p>{controls}<p className="portal-content-body">{values.body}</p>{r.document_id && <p>{copyText("Xem tài liệu đính kèm trong mục Tài liệu.")}</p>}{manager && <div className="portal-actions">{['DRAFT', 'REJECTED'].includes(r.status) && <Action row={r} action="SUBMIT" label={copyText("Trình duyệt")} command={command} path={`/content/${r.id}/actions`} />}{r.status === 'SUBMITTED' && <><Action row={r} action="APPROVE" label={copyText("Duyệt độc lập")} command={command} path={`/content/${r.id}/actions`} /><Action row={r} action="REJECT" label={copyText("Từ chối")} command={command} path={`/content/${r.id}/actions`} /></>}{r.status === 'APPROVED' && <Action row={r} action="PUBLISH" label={copyText("Công bố")} command={command} path={`/content/${r.id}/actions`} />}{r.status === 'PUBLISHED' && <><Action row={r} action="WITHDRAW" label={copyText("Ngừng công bố")} command={command} path={`/content/${r.id}/actions`} /><Action row={r} action="CLOSE" label={copyText("Kết thúc tiếp nhận")} command={command} path={`/content/${r.id}/actions`} /></>}</div>}{<ContentExecution key={`${r.id}:${r.version}`} client={client} row={r} unitId={unitId} manager={manager} onDone={state.refresh} />}{['EVENT', 'SURVEY', 'VOTE'].includes(r.kind) && <CommunityParticipation client={client} row={r} unitId={unitId} buildingId={buildingId} manager={manager} />}</>}</TranslatedRecord>}</Records>}
+    {manager && <form className="surface portal-form" onSubmit={async e => { e.preventDefault(); await command.run('/content', { kind: form.kind, title: form.title, body: form.body, policy: { ...(['SURVEY', 'VOTE'].includes(form.kind) ? { options: form.options.split('\n').map(v => v.trim()).filter(Boolean) } : {}), ...(form.confirmed_rule_reference ? { confirmed_rule_reference: form.confirmed_rule_reference } : {}), ...(form.capacity ? { capacity: Number(form.capacity) } : {}), ...(form.kind === 'GUIDE' && !unitId && form.assistant_knowledge ? { assistant_knowledge: true } : {}) }, unit_id: unitId || null, building_id: buildingId || null, document_id: form.document_id || null, publish_at: new Date(form.publish_at).toISOString(), starts_at: form.starts_at ? new Date(form.starts_at).toISOString() : null, ends_at: form.ends_at ? new Date(form.ends_at).toISOString() : null }); }}><h2>{copyText("Soạn nội dung")}</h2><div className="portal-grid"><Field label={copyText("Loại nội dung")}><select value={form.kind} onChange={set('kind')}>{[['GUIDE', 'Cẩm nang'], ['NOTICE', 'Thông báo'], ['OUTAGE', 'Mất điện / nước'], ['MAINTENANCE', 'Bảo trì'], ['EVENT', 'Hoạt động cộng đồng'], ['SURVEY', 'Khảo sát'], ['VOTE', 'Biểu quyết'], ['MEETING', 'Biên bản & quyết định họp']].map(([key, label]) => <option key={key} value={key}>{copyText(label)}</option>)}</select></Field><Field label={copyText("Tiêu đề")} value={form.title} onChange={set('title')} minLength={3} maxLength={200} required /><Field label={copyText("Công bố từ")} type="datetime-local" value={form.publish_at} onChange={set('publish_at')} required /><Field label={copyText("Lịch bắt đầu")} type="datetime-local" value={form.starts_at} onChange={set('starts_at')} /><Field label={copyText("Lịch kết thúc")} type="datetime-local" value={form.ends_at} onChange={set('ends_at')} /><Field label={copyText("Tài liệu đính kèm")}><select value={form.document_id} onChange={set('document_id')}><option value="">{copyText("Không đính kèm")}</option>{docs.data?.items?.filter(r => r.published).map(r => <option key={r.id} value={r.id}>{r.title}</option>)}</select></Field></div>{form.kind === 'GUIDE' && !unitId && <label><input type="checkbox" checked={form.assistant_knowledge} onChange={e => setForm(value => ({ ...value, assistant_knowledge: e.target.checked }))} /> {copyText("Dùng làm nguồn cho GreenAssistant")}</label>}{['SURVEY', 'VOTE'].includes(form.kind) && <Field label={copyText("Lựa chọn (mỗi dòng một lựa chọn)")}><textarea value={form.options} onChange={set('options')} required /></Field>}{form.kind === 'VOTE' && <Field label={copyText("Căn cứ quy trình biểu quyết đã xác nhận")} value={form.confirmed_rule_reference} onChange={set('confirmed_rule_reference')} minLength={3} maxLength={300} required />}{form.kind === 'EVENT' && <Field label={copyText("Số người tối đa")} type="number" min="1" value={form.capacity} onChange={set('capacity')} />}<Field label={copyText("Nội dung")}><textarea rows={5} minLength={3} maxLength={20000} value={form.body} onChange={set('body')} required /></Field>{requiresBuildingScope && <p className="portal-help">{copyText("Chọn tòa nhà hoặc căn hộ trong phạm vi trước khi lưu nội dung.")}</p>}<button className="resident-primary" disabled={command.busy || requiresBuildingScope}>{copyText("Lưu bản nháp")}</button></form>}
+    {!state.loading && !state.error && <Records items={state.data?.items}>{r => <TranslatedRecord client={client} resourceType="PORTAL_CONTENT" resourceId={r.id} version={r.version || 1} unitId={unitId} original={{ title: r.title, body: r.body }}>{({ values, controls }) => <><div className="portal-record-head"><h2>{values.title}</h2>{manager && <Badge status={r.status} />}</div><p>{when(r.publish_at)}{r.starts_at ? phrase(" · Lịch: {0} → {1}", when(r.starts_at), when(r.ends_at)) : ''}</p>{controls}<p className="portal-content-body">{values.body}</p>{r.document_id && <p>{copyText("Xem tài liệu đính kèm trong mục Tài liệu.")}</p>}{manager && <div className="portal-actions">{['DRAFT', 'REJECTED'].includes(r.status) && <Action row={r} action="SUBMIT" label={copyText("Trình duyệt")} command={command} path={`/content/${r.id}/actions`} />}{canApprove && r.status === 'SUBMITTED' && <><Action row={r} action="APPROVE" label={copyText("Duyệt độc lập")} command={command} path={`/content/${r.id}/actions`} /><Action row={r} action="REJECT" label={copyText("Từ chối")} command={command} path={`/content/${r.id}/actions`} /></>}{r.status === 'APPROVED' && <Action row={r} action="PUBLISH" label={copyText("Công bố")} command={command} path={`/content/${r.id}/actions`} />}{r.status === 'PUBLISHED' && <><Action row={r} action="WITHDRAW" label={copyText("Ngừng công bố")} command={command} path={`/content/${r.id}/actions`} /><Action row={r} action="CLOSE" label={copyText("Kết thúc tiếp nhận")} command={command} path={`/content/${r.id}/actions`} /></>}</div>}{<ContentExecution key={`${r.id}:${r.version}`} client={client} row={r} unitId={unitId} manager={manager} canApprove={canApprove} onDone={state.refresh} />}{['EVENT', 'SURVEY', 'VOTE'].includes(r.kind) && <CommunityParticipation client={client} row={r} unitId={unitId} buildingId={buildingId} manager={manager} />}</>}</TranslatedRecord>}</Records>}
   </Page>;
 }
 

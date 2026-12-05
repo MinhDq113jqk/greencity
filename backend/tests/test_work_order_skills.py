@@ -107,9 +107,12 @@ def test_resident_work_order_skill_is_checked_at_preview_assignment_and_acknowle
     assert {item["code"] for item in listed["skills"]} == {"ELECTRIC", "WATER"}
     assert any(item["original_skill"] == original_skill and item["mapped_code"] is None
                for item in listed["staff_skill_review"])
-    assert settings(actor="lead").status_code == 403
+    assert settings(actor="lead").status_code == 200
+    assert settings(case["buildings"][1].id, actor="lead").status_code == 404
     assert settings(case["buildings"][1].id).status_code == 404
-    assert update_rule(0, "ELECTRIC", actor="lead").status_code == 403
+    for denied in ("cskh", "tech", "accountant"):
+        assert settings(actor=denied).status_code == 403, denied
+        assert update_rule(0, "ELECTRIC", actor=denied).status_code == 403, denied
     check_error(update_rule(0, "RETIRED"), 422, "ERR-WORK-SKILL-CATALOG")
     assert update_rule(0, "ELECTRIC").json() == {"version": 1, "code": "ELECTRIC", "name": "Điện"}
     assert settings(second_building.id).json()["categories"][0]["requirement"]["version"] == 0
