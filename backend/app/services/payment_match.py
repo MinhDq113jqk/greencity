@@ -15,7 +15,8 @@ from app.schemas.r4 import PaymentMatchCandidate, PaymentMatchInvoice, PaymentMa
 IDENTIFIER_LABELS = {"tai khoan phi": "ACCOUNT_NUMBER", "hoa don": "INVOICE_NUMBER", "can ho": "UNIT_NUMBER"}
 IDENTIFIER_PREFIXES = {"ba": "ACCOUNT_NUMBER", "inv": "INVOICE_NUMBER"}
 IDENTIFIER = re.compile(
-    r"(?:(?:ma\s+)?(?P<label>tai khoan phi|hoa don|can ho)(?:\s*[:=]\s*|\s+))?"
+    r"(?:(?:(?:ma|so)\s+)?(?P<label>tai khoan phi|hoa don|can ho)"
+    r"(?:\s+so\b)?(?:\s*[:=]\s*|\s+))?"
     r"(?P<value>[a-z0-9]+(?:[ \t]*[-_][ \t]*[a-z0-9]+)*)"
 )
 PERIOD = re.compile(r"(?<![a-z0-9_-])(?:(20\d{2})[-/](0?[1-9]|1[0-2])|(?:t\s*)?(0?[1-9]|1[0-2])/(20\d{2}))(?![a-z0-9_-])")

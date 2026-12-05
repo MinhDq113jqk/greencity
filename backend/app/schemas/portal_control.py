@@ -50,6 +50,7 @@ class CommunityAnswer(PortalInput):
     unit_id: UUID
     answer: str = Field(min_length=1, max_length=2000)
     quantity: int = Field(default=1, ge=1, le=1000)
+    survey_comment: str | None = Field(default=None, max_length=1000)
 
 
 class TemplateInput(PortalInput):

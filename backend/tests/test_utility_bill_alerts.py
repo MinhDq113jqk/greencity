@@ -42,6 +42,17 @@ def test_meter_charge_coverage_requires_contiguous_intervals(windows, expected):
     assert _meter_coverage(rows) == expected
 
 
+@pytest.mark.parametrize(("offset", "expected"), [(0, (30, 2)), (5, None)])
+def test_meter_charge_coverage_rejects_equal_length_with_different_dates(offset, expected):
+    first, second = str(uuid4()), str(uuid4())
+    day = date(2025, 1, 1)
+    rows = [SimpleNamespace(calculation_snapshot={
+        "meter_id": meter, "starts_on": (day + timedelta(days=start)).isoformat(),
+        "ends_on": (day + timedelta(days=end)).isoformat(),
+    }) for meter, start, end in ((first, 0, 30), (second, offset, 12 + offset), (second, 12 + offset, 30 + offset))]
+    assert _meter_coverage(rows) == expected
+
+
 def test_close_period_notifies_only_scoped_staff_and_keeps_financial_snapshots(controlled_case):
     case = controlled_case
     client = case["client"]

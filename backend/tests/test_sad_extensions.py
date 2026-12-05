@@ -10,7 +10,7 @@ from sqlalchemy import select, func
 from app.models.operational_control import OperationsRecord, TreasuryAccount, MeterReading, IntegrationDelivery
 from app.models.sad_extensions import CommercialLedger, ExchangeReceipt, ExchangeState, AssistantConversation
 from app.models.property import PropertyNode
-from app.models.resident_portal import PortalContent, ResidentDocument
+from app.models.resident_portal import PortalContent, PortalRequestMessage, ResidentDocument
 from app.models.operations import SecurityIncident
 from app.models.service import ServiceCategory, ServiceRequest, WorkOrder
 from app.models.account import Account, AccountRole
@@ -271,8 +271,21 @@ def test_knowledge_uses_only_the_approved_guide_and_preserves_exact_passages(con
 
     assert post(c, path, {**body, 'unit_id': str(uuid4())}, 'resident').status_code == 404
     assert post(c, path, {**body, 'query': 'Dự báo thời tiết Đà Nẵng?'}, 'resident').json()['citations'] == []
-    hours = post(c, path, {**body, 'query': 'Phòng sinh hoạt chung mở cửa mấy giờ?'}, 'resident').json()
-    assert hours['needs_handoff'] and not hours['citations']
+    with c['database'].get_session() as session:
+        other_building = Building(site_id=c['site'].id, code='KH-' + uuid4().hex[:8], name='Tòa giả lập khác')
+        session.add(other_building)
+        session.flush()
+        session.add(PortalContent(
+            tenant_id=c['tenant'].id, site_id=c['site'].id, building_id=other_building.id,
+            account_id=c['maker'].id, approved_by_id=c['checker'].id, kind='GUIDE', status='PUBLISHED',
+            title='Giờ mở cửa ở tòa khác',
+            body='Điều 1. Phòng sinh hoạt chung\nPhòng sinh hoạt chung mở cửa lúc 08:00.',
+            publish_at=datetime(2025, 1, 1, tzinfo=UTC), policy={'assistant_knowledge': True},
+        ))
+        session.commit()
+    for question in ('Phòng sinh hoạt chung mở cửa mấy giờ?', 'Phong cong dong mo cua may gio'):
+        hours = post(c, path, {**body, 'query': question}, 'resident').json()
+        assert hours['needs_handoff'] and not hours['citations']
     assert len(calls) == 1
 
     selection = '{"answerable":false,"passage_ids":[]}'
@@ -355,6 +368,187 @@ def test_knowledge_picks_up_supplements_and_switches_only_at_effective_date(cont
     assert 'tầng hầm thứ hai' in answer['reply']
     act(c, f'/content/{replacement["id"]}/actions', replacement, 'WITHDRAW')
     assert not ask('Bãi xe nằm ở đâu?')['citations']
+
+
+def test_guide_revision_after_canceled_schedule_retires_all_prior_sources(controlled_case, monkeypatch):
+    c = controlled_case
+    state = c['client'].app.state
+    monkeypatch.setattr(state.settings, 'assistant_knowledge_enabled', True)
+    now = datetime(2026, 11, 29, tzinfo=UTC)
+    starts = now + timedelta(days=1)
+    ends = starts + timedelta(days=1)
+    for module in ('app.api.portal_documents', 'app.services.assistant_knowledge', 'app.services.grounded_assistant'):
+        monkeypatch.setattr(f'{module}.utc_now', lambda: now)
+
+    async def pick_first(prompt, **options):
+        return '{"answerable":true,"passage_ids":[1]}'
+
+    monkeypatch.setattr(state, 'local_assistant_client', SimpleNamespace(generate_content=pick_first), raising=False)
+    content = {
+        'building_id': str(c['building'].id), 'kind': 'GUIDE', 'title': 'Lối vào bãi xe',
+        'body': 'Điều 1. Lối vào bãi xe\nCư dân vào bãi xe qua cổng phía đông.',
+        'publish_at': now.isoformat(), 'policy': {'assistant_knowledge': True},
+    }
+    question = {'query': 'Vào bãi xe qua cổng nào?', 'unit_id': str(c['unit'].id)}
+
+    def publish(row):
+        path = f'/content/{row["id"]}/actions'
+        row = act(c, path, row, 'SUBMIT')
+        row = act(c, path, row, 'APPROVE', 'checker')
+        return act(c, path, row, 'PUBLISH')
+
+    def revise(row, actor='cskh', **changes):
+        response = post(c, f'/content/{row["id"]}/revision', {
+            'expected_version': row['version'], 'reason': 'Điều chỉnh lối vào bãi xe',
+            'content': {**content, **changes},
+        }, actor)
+        assert response.status_code == 200, response.text
+        return response.json()
+
+    def assert_visible_sources(expected_ids):
+        answer = post(c, '/assistant/knowledge', question, 'resident')
+        assert answer.status_code == 200, answer.text
+        search = post(c, '/assistant/support', {**question, 'mode': 'SEARCH'}, 'resident')
+        assert search.status_code == 200, search.text
+        assert [item['id'] for item in answer.json()['citations']] == expected_ids
+        assert [item['id'] for item in search.json()['messages'][-1]['citations']] == expected_ids
+
+    original = publish(create(c, '/content', content))
+    canceled = publish(revise(original, starts_at=starts.isoformat()))
+    canceled = act(c, f'/content/{canceled["id"]}/actions', canceled, 'WITHDRAW')
+    current = publish(revise(
+        canceled, starts_at=starts.isoformat(), ends_at=ends.isoformat(),
+        body='Điều 1. Lối vào bãi xe\nCư dân vào bãi xe qua cổng phía tây.',
+    ))
+    assert_visible_sources([original['id']])
+
+    now = starts
+    assert_visible_sources([current['id']])
+    response = c['client'].get(
+        f'/api/v1/portal/assistant/sources/portal-content/{original["id"]}',
+        params={'unit_id': question['unit_id']}, headers=c['auth']['resident'],
+    )
+    assert response.status_code == 404
+
+    now = ends
+    assert_visible_sources([])
+    current = act(c, f'/content/{current["id"]}/actions', current, 'WITHDRAW')
+    assert_visible_sources([])
+
+    expired = revise(
+        current,
+        starts_at=starts.isoformat(), ends_at=ends.isoformat(),
+    )
+    path = f'/content/{expired["id"]}/actions'
+    expired = act(c, path, expired, 'SUBMIT')
+    expired = act(c, path, expired, 'APPROVE', 'checker')
+    response = post(c, path, {
+        'action': 'PUBLISH', 'expected_version': expired['version'], 'reason': 'Công bố nội quy',
+    })
+    assert response.status_code == 409, response.text
+    revised = revise(expired, 'checker', publish_at=now.isoformat(), starts_at=now.isoformat())
+    assert revised['id'] == expired['id']
+    assert revised['status'] == 'DRAFT' and revised['approved_by_id'] is None
+    submitted = act(c, path, revised, 'SUBMIT', 'checker')
+    assert action(c, path, submitted, 'APPROVE', 'checker').status_code == 403
+
+
+def test_copilot_drafts_from_current_scoped_sources_without_sending(controlled_case, monkeypatch):
+    c = controlled_case
+    with c["database"].get_session() as session:
+        other_building = Building(site_id=c["site"].id, code="OTHER", name="Tòa khác")
+        scoped_staff = Account(tenant_id=c["tenant"].id, username="copilot_" + uuid4().hex,
+            full_name="Synthetic support staff", hashed_password="token-only-test-account")
+        category = ServiceCategory(tenant_id=c["tenant"].id, site_id=c["site"].id,
+            code="SYN-COPILOT", name="Yêu cầu kỹ thuật", sla_minutes=120)
+        session.add_all([other_building, scoped_staff, category])
+        session.flush()
+        common = dict(tenant_id=c["tenant"].id, site_id=c["site"].id, building_id=c["building"].id)
+        staff = scoped_staff.id
+        session.add(AccountRole(account_id=staff, site_id=c["site"].id, building_id=c["building"].id, role="cskh"))
+        target = ServiceRequest(**common, category_id=category.id, code="SR-DRAFT",
+            title="Đèn hành lang không sáng", description="Hành lang thiếu đèn. Liên hệ resident@example.test.",
+            status="IN_PROGRESS", sla_started_at=datetime.now(UTC), sla_duration_minutes=120,
+            owner_account_id=staff, created_by_id=staff, updated_by_id=staff)
+        outside = ServiceRequest(**{**common, "building_id": other_building.id}, category_id=category.id,
+            code="SR-OTHER", title="Nội dung tòa khác", description="Không thuộc phạm vi thử.",
+            status="IN_PROGRESS", sla_started_at=datetime.now(UTC), sla_duration_minutes=120,
+            owner_account_id=staff, created_by_id=staff, updated_by_id=staff)
+        session.add_all([target, outside])
+        session.flush()
+        message = PortalRequestMessage(**common, service_request_id=target.id, account_id=staff, actor_id=staff,
+            action="REPLY", message="Đã tiếp nhận phản ánh về đèn hành lang.")
+        order = WorkOrder(**common, service_request_id=target.id, code="WO-DRAFT",
+            title="Kiểm tra đèn", description="Nội dung nội bộ", status="WAITING_ACCEPTANCE",
+            created_by_id=staff, updated_by_id=staff)
+        session.add_all([message, order])
+        for scope, marker, starts in [
+            (c["building"].id, "Quy trình đèn", None),
+            (other_building.id, "Nguồn tòa khác", None),
+            (c["building"].id, "Nguồn chưa hiệu lực", datetime.now(UTC) + timedelta(days=10)),
+        ]:
+            session.add(PortalContent(**{**common, "building_id": scope}, kind="GUIDE", status="PUBLISHED",
+                title=marker, body="Điều 1. Đèn hành lang\nKết quả được xác nhận sau khi kiểm tra.",
+                account_id=staff, approved_by_id=c["checker"].id, policy={"assistant_knowledge": True},
+                publish_at=datetime(2025, 1, 1, tzinfo=UTC), starts_at=starts))
+        session.commit()
+        target_id, outside_id, order_id = target.id, outside.id, order.id
+
+    scoped_auth = {"Authorization": "Bearer " + mint_session_token(
+        c["database"], staff, c["settings"].auth_secret(), claims={"active_site_id": str(c["site"].id)},
+    )}
+    state = c["client"].app.state
+    path = f"/api/v1/assistant/service-requests/{target_id}/cskh-copilot"
+    calls = []
+    draft = "Ban quản lý đã tiếp nhận phản ánh. Công việc đang chờ nghiệm thu."
+    chosen = [1, 2, 3, 4]
+    change_order = False
+
+    async def generate(prompt, **kwargs):
+        calls.append(json.loads(prompt)["sources"])
+        assert kwargs["schema_name"] == "resident_reply_draft"
+        if change_order:
+            with c["database"].get_session() as session:
+                active_order = session.get(WorkOrder, order_id)
+                active_order.status = "COMPLETED"
+                active_order.version += 1
+                session.commit()
+        return json.dumps({"summary": ["Lệnh công việc đang chờ nghiệm thu."],
+                           "draft_reply": draft, "source_numbers": chosen})
+
+    monkeypatch.setattr(state, "local_assistant_client", SimpleNamespace(generate_content=generate), raising=False)
+
+    def ask(actor="cskh", version=1, url=path):
+        headers = scoped_auth if actor == "cskh" else c["auth"][actor]
+        return c["client"].post(url, headers=headers, json={"expected_version": version})
+
+    assert ask().status_code == 503
+    monkeypatch.setattr(state.settings, "assistant_copilot_enabled", True)
+    assert ask("resident").status_code == 403
+    assert ask(version=2).status_code == 409
+    assert ask(url=path.replace(str(target_id), str(outside_id))).status_code == 404
+    assert not calls
+
+    response = ask()
+    assert response.status_code == 200, response.text
+    result = response.json()
+    assert result["draft_reply"] == f"{draft}\n\nThời điểm hoàn tất cần được bộ phận phụ trách xác nhận."
+    assert result["request_version"] == 1
+    assert [row["kind"] for row in result["sources"]] == ["request", "message", "work_order", "policy"]
+    prompt = json.dumps(calls[0], ensure_ascii=False)
+    assert "resident@example.test" not in prompt and "Nội dung nội bộ" not in prompt
+    assert "Nguồn tòa khác" not in prompt and "Nguồn chưa hiệu lực" not in prompt
+    thread = get(c, f"/requests/{target_id}/messages")
+    assert thread["copilot_enabled"] and thread["version"] == 1 and len(thread["items"]) == 1
+    assert ask("checker").status_code == 200
+
+    chosen.append(99)
+    assert ask().status_code == 503
+    chosen.pop()
+    valid_draft, draft = draft, "Đội kỹ thuật sẽ hoàn tất lúc 17:30."
+    assert ask().status_code == 503
+    draft, change_order = valid_draft, True
+    assert ask().status_code == 409
 
 
 @pytest.fixture

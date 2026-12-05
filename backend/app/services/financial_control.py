@@ -200,7 +200,7 @@ def command_snapshot(session,context,row,period):
         return {'period_version':period.version,'status':period.status}
     posting_permission(session,row,period)
     if kind=='ACCOUNT_OPEN':
-        unit=unit_for(session,context,row.target_id,'finance',roles=FINANCE)
+        unit=unit_for(session,context,row.target_id,'finance',roles=FINANCE,lock=True)
         if unit.building_id!=period.building_id:raise AppError('ERR-FINANCE-TARGET','Căn và kỳ khác tòa.',404)
         existing=session.scalar(select(BillingAccount.id).where(BillingAccount.unit_id==unit.id))
         if existing:raise AppError('ERR-BILLING-ACCOUNT-EXISTS','Căn đã có tài khoản thu phí; dùng hồ sơ thay đổi.',409)
@@ -231,7 +231,7 @@ def command_snapshot(session,context,row,period):
         return result
     if kind.startswith('DEPOSIT_'):
         deposit=scoped(session,context,PortalDeposit,row.target_id,'finance',roles=FINANCE)
-        unit_for(session,context,deposit.unit_id,'finance',roles=FINANCE)
+        unit_for(session,context,deposit.unit_id,'finance',roles=FINANCE,lock=True)
         deposit=scoped(session,context,PortalDeposit,row.target_id,'finance',roles=FINANCE,lock=True)
         if deposit.building_id!=period.building_id:raise AppError('ERR-FINANCE-TARGET','Cọc và kỳ khác tòa.',404)
         available=deposit.refundable_vnd if kind=='DEPOSIT_REFUND' else deposit.balance_vnd-deposit.refundable_vnd

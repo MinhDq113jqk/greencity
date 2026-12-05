@@ -1,6 +1,8 @@
 import { codeLabel, errorMessage, messageLocale, message as copyText, phrase } from "../preferences/messages.js";
 import React, { useEffect, useRef, useState } from 'react';
 import { CalendarDays, Car, FileText, LoaderCircle, RefreshCw, ShieldCheck } from 'lucide-react';
+import { LeasePreflightPanel } from './LeasePreflightPanel';
+import { DraftTranslationBar, TranslatedRecord, inferTextLanguage } from './TranslationControls';
 import './portal-workspace.css';
 
 export const PORTAL_LABELS = {
@@ -16,10 +18,22 @@ export const PORTAL_LABELS = {
   FAILED: 'Không thành công', RECONCILIATION: 'Chờ đối soát',
   SENDING: 'Đã gửi, chờ kết quả', SCHEDULED: 'Đã lên lịch', VERIFIED: 'Đã xác minh', USED: 'Đã sử dụng',
 };
-export const DOSSIER_KINDS = {
+export const RESIDENT_DOSSIER_KINDS = {
   PROFILE_CHANGE: 'Cập nhật thông tin', MOVE_IN: 'Đăng ký cư trú', MOVE_OUT: 'Chuyển ra',
   ABSENCE: 'Tạm vắng', RETURN: 'Quay lại', LEASE: 'Đăng ký thuê', DELEGATION: 'Ủy quyền',
   TRANSFER: 'Chuyển nhượng', RENOVATION: 'Sửa chữa / cải tạo',
+};
+export const DOSSIER_KINDS = {
+  ...RESIDENT_DOSSIER_KINDS,
+  INITIAL_OWNER: 'Ghi nhận chủ sở hữu ban đầu',
+  LEASE_RENEW: 'Gia hạn hợp đồng thuê',
+  LEASE_AMEND: 'Phụ lục hợp đồng thuê',
+  LEASE_TERMINATE: 'Thanh lý hợp đồng thuê',
+  LIABILITY_CHANGE: 'Thay người chịu phí',
+  UNIT_PROFILE: 'Điều chỉnh hồ sơ căn',
+  UNIT_STATUS: 'Thay trạng thái căn',
+  HANDOVER: 'Bàn giao căn hộ',
+  PERSON_MERGE: 'Hợp nhất người trùng',
 };
 export const money = value => new Intl.NumberFormat(messageLocale(), { style: 'currency', currency: 'VND' }).format(typeof value === 'string' && /^-?\d+$/.test(value) ? BigInt(value) : value || 0);
 export const when = value => value ? new Intl.DateTimeFormat(messageLocale(), { dateStyle: 'short', timeStyle: 'short' }).format(new Date(value)) : '—';
@@ -79,8 +93,9 @@ export function State({ state }) {
     {state.error && <div role="alert" className="portal-error"><p>{errorMessage(state.error)}</p>{state.error.correlationId && <small>{phrase("Mã hỗ trợ: {0}", state.error.correlationId)}</small>}{state.refresh && <button type="button" onClick={state.refresh}>{copyText("Thử lại")}</button>}</div>}
     {state.notice && <p role="status" className="portal-notice">{copyText(state.notice)}</p>}</>;
 }
-export function Page({ title, description, children, onRefresh, heading: Heading = 'h1', className = '' }) {
-  return <section className={'resident-page portal-page' + (className ? ' ' + className : '')}><div className="resident-page-heading"><div>{Heading === 'h1' && <p className="resident-eyebrow">{copyText("GreenCity · Dịch vụ cư dân")}</p>}<Heading>{copyText(title)}</Heading><p>{copyText(description)}</p></div>{onRefresh && <button type="button" className="button-secondary" onClick={onRefresh}><RefreshCw size={16} aria-hidden="true" />{copyText("Làm mới")}</button>}</div>{children}</section>;
+export function Page({ title, description, logo = null, children, onRefresh, heading: Heading = 'h1', className = '' }) {
+  const titleBlock = <div>{Heading === 'h1' && <p className="resident-eyebrow">{copyText("GreenCity · Dịch vụ cư dân")}</p>}<Heading>{copyText(title)}</Heading><p>{copyText(description)}</p></div>;
+  return <section className={'resident-page portal-page' + (className ? ' ' + className : '')}><div className="resident-page-heading">{logo ? <div className="resident-page-title-with-logo">{logo}{titleBlock}</div> : titleBlock}{onRefresh && <button type="button" className="button-secondary" onClick={onRefresh}><RefreshCw size={16} aria-hidden="true" />{copyText("Làm mới")}</button>}</div>{children}</section>;
 }
 export function Badge({ status }) { return <span className={`portal-badge status-${status?.toLowerCase()}`}>{PORTAL_LABELS[status] ? copyText(PORTAL_LABELS[status]) : codeLabel(status)}</span>; }
 export function Records({ items, children, empty = 'Chưa có dữ liệu trong phạm vi đang chọn.' }) {
@@ -101,9 +116,19 @@ export function Action({ row, action, label, path, command, data = {}, children,
 
 export function ResidentProfilePanel({ profile, unitId, onOpenDossiers }) {
   const selected = profile?.units?.find(unit => unit.id === unitId);
+  const person = profile?.person;
   const relationshipLabel = value => ({ owner: 'Chủ sở hữu', tenant: 'Người thuê', family_member: 'Thành viên' }[value] || value);
   return <Page title={copyText("Hồ sơ của tôi")} description={copyText("Thông tin cá nhân và căn hộ đã được xác minh.")}>
-    <div className="portal-grid"><article className="surface portal-record"><h2>{profile?.person?.full_name}</h2><dl className="portal-facts"><div><dt>{copyText("Số điện thoại")}</dt><dd>{profile?.person?.phone || copyText("Chưa có thông tin")}</dd></div><div><dt>{copyText("Địa chỉ thư điện tử")}</dt><dd>{profile?.person?.email || copyText("Chưa có thông tin")}</dd></div></dl><p>{copyText("Thông tin do Ban quản lý quản lý được cập nhật qua hồ sơ đề nghị.")}</p><button type="button" className="resident-primary" onClick={onOpenDossiers} disabled={!onOpenDossiers}>{copyText("Gửi đề nghị cập nhật")}</button></article>
+    <div className="portal-grid"><article className="surface portal-record"><h2>{person?.full_name}</h2><dl className="portal-facts">
+      <div><dt>{copyText("Số điện thoại")}</dt><dd>{person?.phone || copyText("Chưa có thông tin")}</dd></div>
+      <div><dt>{copyText("Email liên hệ hồ sơ")}</dt><dd>{person?.email || copyText("Chưa có thông tin")}</dd></div>
+      <div><dt>{copyText("Email tài khoản đã xác minh")}</dt><dd>{person?.account_email || copyText("Chưa xác minh — cập nhật trong Bảo mật tài khoản")}</dd></div>
+      {person?.birth_date && <div><dt>{copyText("Ngày sinh")}</dt><dd>{person.birth_date}</dd></div>}
+      {person?.identity_suffix && <div><dt>{copyText("Giấy tờ định danh")}</dt><dd>{codeLabel(person.identity_type || 'CCCD')} · ***{person.identity_suffix}</dd></div>}
+      {person?.nationality && <div><dt>{copyText("Quốc tịch")}</dt><dd>{person.nationality}</dd></div>}
+      {person?.residency_type && <div><dt>{copyText("Tình trạng cư trú")}</dt><dd>{codeLabel(person.residency_type)}</dd></div>}
+      {person?.emergency_contact && <div><dt>{copyText("Liên hệ khẩn cấp")}</dt><dd>{person.emergency_contact}</dd></div>}
+    </dl><p>{copyText("Thông tin hồ sơ cư dân được cập nhật qua hồ sơ đề nghị. Email khôi phục tài khoản được xác minh riêng trong mục Hồ sơ tài khoản.")}</p><button type="button" className="resident-primary" onClick={onOpenDossiers} disabled={!onOpenDossiers}>{copyText("Gửi đề nghị cập nhật")}</button></article>
       <article className="surface portal-record"><h2>{selected?.unit_number || copyText("Chưa có căn hộ có hiệu lực")}</h2><p>{selected?.building_name}</p>{selected && <dl className="portal-facts"><div><dt>{copyText("Diện tích")}</dt><dd>{selected.area_m2} m²</dd></div><div><dt>{copyText("Quan hệ")}</dt><dd>{profile?.relationships?.map(r => relationshipLabel(r.relationship_type)).join(', ') || copyText("Theo ủy quyền")}</dd></div><div><dt>{copyText("Cư trú đã khai báo")}</dt><dd>{{ ABSENCE: 'Tạm vắng', RETURN: 'Đã trở lại', MOVE_OUT: 'Đã chuyển ra' }[profile?.presence?.status] || copyText("Chưa có khai báo tạm vắng/chuyển ra")}</dd></div><div><dt>{copyText("Người chịu phí")}</dt><dd>{profile?.liability ? (profile.liability.is_self ? copyText("Tôi") : copyText("Theo hồ sơ đã được BQL duyệt")) : copyText("Chưa thiết lập hồ sơ riêng")}</dd></div></dl>}{profile?.relationship_history?.length > 0 && <details><summary>{copyText("Lịch sử quan hệ căn hộ")}</summary>{profile.relationship_history.map((r, index) => <p key={index}>{relationshipLabel(r.relationship_type)} · {r.valid_from} → {r.valid_to || copyText("Chưa kết thúc")}{r.ownership_ratio ? ` · ${Number(r.ownership_ratio) * 100}%` : ''}</p>)}</details>}</article></div>
   </Page>;
 }
@@ -114,15 +139,21 @@ const delegationPermissions = {
 };
 
 export function DossierForm({ unitId, command, isOwner }) {
-  const [kind, setKind] = useState('PROFILE_CHANGE'); const [values, setValues] = useState({ title: '', valid_from: today(), valid_to: '', full_name: '', phone: '', email: '', target_username: '', delegate_username: '', contract_reference: '', description: '', contractor: '', ownership_ratio: '1' });
+  const [kind, setKind] = useState('PROFILE_CHANGE'); const [values, setValues] = useState({ title: '', valid_from: today(), valid_to: '', full_name: '', phone: '', email: '', birth_date: '', nationality: '', residency_type: '', emergency_contact: '', target_username: '', delegate_username: '', contract_reference: '', description: '', contractor: '', ownership_ratio: '1' });
   const [permissions, setPermissions] = useState([]);
   const needsPermission = kind === 'DELEGATION' && permissions.length === 0;
+  const profileUpdates = Object.fromEntries(
+    ['full_name', 'phone', 'email', 'birth_date', 'nationality', 'residency_type', 'emergency_contact']
+      .map(key => [key, values[key].trim()])
+      .filter(([, value]) => Boolean(value))
+  );
+  const emptyProfileChange = kind === 'PROFILE_CHANGE' && Object.keys(profileUpdates).length === 0;
   const set = field => event => setValues(previous => ({ ...previous, [field]: event.target.value }));
   const submit = async event => {
     event.preventDefault();
-    if (needsPermission) return;
+    if (needsPermission || emptyProfileChange) return;
     let data = {};
-    if (kind === 'PROFILE_CHANGE') data = { full_name: values.full_name, ...(values.phone ? { phone: values.phone } : {}), ...(values.email ? { email: values.email } : {}) };
+    if (kind === 'PROFILE_CHANGE') data = profileUpdates;
     if (kind === 'MOVE_IN') data = { full_name: values.full_name, relationship_type: 'family_member' };
     if (kind === 'LEASE') data = { target_person_id: values.target_username, contract_reference: values.contract_reference };
     if (kind === 'DELEGATION') data = { delegate_username: values.delegate_username, permissions };
@@ -135,12 +166,24 @@ export function DossierForm({ unitId, command, isOwner }) {
     }
   };
   return <form className="surface portal-form" onSubmit={submit}><h2>{copyText("Gửi hồ sơ mới")}</h2><div className="portal-grid">
-    <Field label={copyText("Loại hồ sơ")}><select value={kind} onChange={event => setKind(event.target.value)}>{Object.entries(DOSSIER_KINDS).filter(([key]) => isOwner || ['PROFILE_CHANGE', 'MOVE_OUT', 'ABSENCE', 'RETURN'].includes(key)).map(([key, label]) => <option key={key} value={key}>{copyText(label)}</option>)}</select></Field>
+    <Field label={copyText("Loại hồ sơ")}><select value={kind} onChange={event => setKind(event.target.value)}>{Object.entries(RESIDENT_DOSSIER_KINDS).filter(([key]) => isOwner || ['PROFILE_CHANGE', 'MOVE_OUT', 'ABSENCE', 'RETURN'].includes(key)).map(([key, label]) => <option key={key} value={key}>{copyText(label)}</option>)}</select></Field>
     <Field label={copyText("Tiêu đề")} value={values.title} onChange={set('title')} minLength={3} maxLength={200} required />
     <Field label={copyText("Ngày có hiệu lực")} type="date" value={values.valid_from} onChange={set('valid_from')} required />
     <Field label={copyText("Ngày kết thúc")} type="date" value={values.valid_to} onChange={set('valid_to')} required={['LEASE', 'DELEGATION', 'RENOVATION'].includes(kind)} />
-    {['PROFILE_CHANGE', 'MOVE_IN'].includes(kind) && <Field label={kind === 'PROFILE_CHANGE' ? copyText("Họ tên đề nghị cập nhật") : copyText("Họ tên thành viên")} value={values.full_name} onChange={set('full_name')} minLength={3} maxLength={200} required />}
-    {kind === 'PROFILE_CHANGE' && <><Field label={copyText("Số điện thoại")} type="tel" maxLength={30} value={values.phone} onChange={set('phone')} /><Field label={copyText("Địa chỉ thư điện tử")} type="email" maxLength={254} value={values.email} onChange={set('email')} /></>}{['LEASE', 'TRANSFER'].includes(kind) && <Field label={copyText("Mã người thuê (hợp đồng) / tên đăng nhập người nhận (chuyển nhượng)")} value={values.target_username} onChange={set('target_username')} required />}
+    {['PROFILE_CHANGE', 'MOVE_IN'].includes(kind) && <Field label={kind === 'PROFILE_CHANGE' ? copyText("Họ tên đề nghị cập nhật") : copyText("Họ tên thành viên")} value={values.full_name} onChange={set('full_name')} minLength={kind === 'MOVE_IN' || values.full_name ? 3 : undefined} maxLength={200} required={kind === 'MOVE_IN'} />}
+    {kind === 'PROFILE_CHANGE' && <>
+      <Field label={copyText("Số điện thoại")} type="tel" maxLength={30} value={values.phone} onChange={set('phone')} />
+      <Field label={copyText("Địa chỉ thư điện tử")} type="email" maxLength={254} value={values.email} onChange={set('email')} />
+      <Field label={copyText("Ngày sinh")} type="date" min="1900-01-01" value={values.birth_date} onChange={set('birth_date')} />
+      <Field label={copyText("Quốc tịch")} maxLength={80} value={values.nationality} onChange={set('nationality')} />
+      <Field label={copyText("Tình trạng cư trú")}><select value={values.residency_type} onChange={set('residency_type')}>
+        <option value="">{copyText("Giữ nguyên")}</option>
+        <option value="PERMANENT">{codeLabel("PERMANENT")}</option>
+        <option value="TEMPORARY">{codeLabel("TEMPORARY")}</option>
+        <option value="UNSPECIFIED">{codeLabel("UNSPECIFIED")}</option>
+      </select></Field>
+      <Field label={copyText("Liên hệ khẩn cấp")} maxLength={200} value={values.emergency_contact} onChange={set('emergency_contact')} />
+    </>}{['LEASE', 'TRANSFER'].includes(kind) && <Field label={copyText("Mã người thuê (hợp đồng) / tên đăng nhập người nhận (chuyển nhượng)")} value={values.target_username} onChange={set('target_username')} required />}
     {kind === 'LEASE' && <Field label={copyText("Mã hợp đồng thuê")} value={values.contract_reference} onChange={set('contract_reference')} required />}
     {kind === 'TRANSFER' && <Field label={copyText("Tỷ lệ chuyển nhượng (1 = toàn phần)")} type="number" min="0.0001" max="1" step="0.0001" value={values.ownership_ratio} onChange={set('ownership_ratio')} required />}
     {kind === 'DELEGATION' && <>
@@ -155,20 +198,48 @@ export function DossierForm({ unitId, command, isOwner }) {
       {permissions.includes('payment') && <p>{copyText('Người nhận quyền cần có tài khoản đã liên kết với căn hộ này.')}</p>}
     </>}
     {kind === 'RENOVATION' && <><Field label={copyText("Nội dung thi công")} value={values.description} onChange={set('description')} minLength={3} required /><Field label={copyText("Nhà thầu / đơn vị thi công")} value={values.contractor} onChange={set('contractor')} required /></>}
-  </div><p className="portal-help">{copyText("Sau khi gửi, mở hồ sơ để bổ sung tài liệu PDF hoặc ảnh. Thông tin có hiệu lực sau khi Ban quản lý xử lý.")}</p><button className="resident-primary" disabled={command.busy || needsPermission} type="submit">{command.busy ? copyText("Đang gửi…") : copyText("Gửi hồ sơ")}</button></form>;
+  </div>{emptyProfileChange && <p className="portal-help">{copyText("Nhập ít nhất một trường thông tin đề nghị cập nhật.")}</p>}<p className="portal-help">{copyText("Sau khi gửi, mở hồ sơ để bổ sung tài liệu PDF hoặc ảnh. Thông tin có hiệu lực sau khi Ban quản lý xử lý.")}</p><button className="resident-primary" disabled={command.busy || needsPermission || emptyProfileChange} type="submit">{command.busy ? copyText("Đang gửi…") : copyText("Gửi hồ sơ")}</button></form>;
 }
 
-function DossierDetail({ row, client, unitId, onChange, manager = false }) {
+function DossierDetail({ row, client, unitId, onChange, manager = false, canCheckLease = false }) {
   const detail = usePortalData(client, `/dossiers/${row.id}`); const [file, setFile] = useState(null); const [supplement, setSupplement] = useState('');
   const command = usePortalCommand(client, () => { detail.refresh(); documents.refresh(); onChange(); });
   const data = detail.data || row;
   const documents = usePortalData(client, '/documents', { unit_id: data.unit_id || unitId });
+  const dossierFiles = documents.data?.items?.filter(document => document.dossier_id === data.id) || [];
   const [downloadError, setDownloadError] = useState(null);
   const [supplementData, setSupplementData] = useState(row.data || {});
   const [renovationAllowed, setRenovationAllowed] = useState([]); const [renovationReason, setRenovationReason] = useState('');
   return <div className="portal-detail"><State state={detail} /><State state={command} /><p>{data.decision_reason}</p>
-    <State state={{ error: downloadError }} /><ul>{documents.data?.items?.filter(d => d.dossier_id === data.id).map(d => <li key={d.id}><button className="button-secondary" onClick={async () => { try { const result = await client.downloadPortalDocument(d.id, data.unit_id || unitId); const url = URL.createObjectURL(result.blob); const a = document.createElement("a"); a.href = url; a.download = result.filename; a.click(); setTimeout(() => URL.revokeObjectURL(url), 1000); } catch (error) { setDownloadError(error); } }}>{phrase("{0} · phiên bản {1}", d.title, d.content_version)}</button></li>)}</ul><p>{copyText("Hiệu lực ")}{data.valid_from}{data.valid_to ? ` → ${data.valid_to}` : ''}</p>
-    <dl className="portal-facts">{Object.entries(data.data || {}).map(([key, value]) => <div key={key}><dt>{copyText({ full_name: 'Họ tên', phone: 'Điện thoại', email: 'Email', target_username: 'Người nhận', delegate_username: 'Người được ủy quyền', contractor: 'Nhà thầu', description: 'Nội dung', contract_reference: 'Hợp đồng', ownership_ratio: 'Tỷ lệ', permissions: 'Phạm vi', allowed_operations: 'Nghiệp vụ được phép khi thi công' }[key]) || key}</dt><dd>{Array.isArray(value) ? value.map(item => key === 'permissions' ? copyText(delegationPermissions[item] || item) : item).join(', ') : String(value)}</dd></div>)}</dl>
+    <State state={{ error: downloadError }} /><ul>{dossierFiles.map(d => <li key={d.id}><button className="button-secondary" onClick={async () => { try { const result = await client.downloadPortalDocument(d.id, data.unit_id || unitId); const url = URL.createObjectURL(result.blob); const a = document.createElement("a"); a.href = url; a.download = result.filename; a.click(); setTimeout(() => URL.revokeObjectURL(url), 1000); } catch (error) { setDownloadError(error); } }}>{phrase("{0} · phiên bản {1}", d.title, d.content_version)}</button></li>)}</ul><p>{copyText("Hiệu lực ")}{data.valid_from}{data.valid_to ? ` → ${data.valid_to}` : ''}</p>
+    {canCheckLease && detail.data && !detail.error && data.kind === 'LEASE'
+      && ['SUBMITTED', 'WAITING_INFO'].includes(data.status) && client.getLeaseCheckOptions && <LeasePreflightPanel
+        key={`${data.id}:${data.version}:${dossierFiles.map(document => `${document.id}:${document.version}`).join(',')}`}
+        client={client} dossierId={data.id} dossierVersion={data.version} />}
+    <dl className="portal-facts">{Object.entries(data.data || {}).map(([key, value]) => <div key={key}><dt>{copyText({
+      full_name: 'Họ tên', phone: 'Điện thoại', email: 'Email', birth_date: 'Ngày sinh', nationality: 'Quốc tịch',
+      residency_type: 'Tình trạng cư trú', emergency_contact: 'Liên hệ khẩn cấp', target_username: 'Người nhận',
+      delegate_username: 'Người được ủy quyền', contractor: 'Nhà thầu', description: 'Nội dung',
+      contract_reference: 'Hợp đồng', ownership_ratio: 'Tỷ lệ sở hữu', co_owners: 'Đồng sở hữu',
+      open_billing_account: 'Tự động mở tài khoản tính phí', billing_account_number: 'Mã tài khoản tính phí',
+      area_m2: 'Diện tích quản lý (m²)', net_area_m2: 'Diện tích thông thủy (m²)', gross_area_m2: 'Diện tích tim tường (m²)',
+      use_purpose: 'Mục đích sử dụng', operating_status: 'Trạng thái vận hành', evidence_reference: 'Căn cứ / mã tài liệu',
+      reference: 'Mã biên bản', checklist: 'Điều kiện bàn giao', accepted_items: 'Các mục đã nghiệm thu',
+      disputed_items: 'Mục chưa nghiệm thu / bất đồng', defects: 'Tồn tại / lỗi', followup_owner: 'Đầu mối theo dõi',
+      handover_from: 'Bên bàn giao', handover_to: 'Bên nhận bàn giao',
+      electricity_meter_code: 'Mã công tơ điện', electricity_reading: 'Chỉ số điện (kWh)',
+      water_meter_code: 'Mã đồng hồ nước', water_reading: 'Chỉ số nước (m³)',
+      keys_count: 'Số bộ chìa khóa', access_cards_count: 'Số thẻ ra vào',
+      permissions: 'Phạm vi', allowed_operations: 'Nghiệp vụ được phép khi thi công',
+    }[key]) || key}</dt><dd>{Array.isArray(value)
+      ? value.map(item => {
+          if (key === 'permissions') return copyText(delegationPermissions[item] || item);
+          if (item && typeof item === 'object') return `${item.person_id || ''} (${Number(item.ownership_ratio || 0) * 100}%)`.trim();
+          return String(item);
+        }).join(', ')
+      : typeof value === 'boolean' ? copyText(value ? 'Có' : 'Không')
+      : key === 'residency_type' || key === 'operating_status' ? codeLabel(value)
+      : String(value)}</dd></div>)}</dl>
     {['SUBMITTED', 'WAITING_INFO'].includes(data.status) && <form className="portal-upload" onSubmit={async event => { event.preventDefault(); if (file && await command.run('/documents', { unit_id: data.unit_id || unitId, dossier_id: data.id, title: file.name }, file)) setFile(null); }}><Field label={copyText("Tài liệu minh chứng")}><input type="file" accept="application/pdf,image/png,image/jpeg" onChange={event => setFile(event.target.files?.[0] || null)} /></Field><button className="button-secondary" disabled={!file || command.busy} type="submit">{copyText("Tải tài liệu")}</button></form>}
     <div className="portal-actions">{manager && ['SUBMITTED', 'WAITING_INFO'].includes(data.status) && <><Action row={data} command={command} path={`/dossiers/${data.id}/actions`} action="REJECT" label={copyText("Từ chối")} />{data.status === 'SUBMITTED' && <><Action row={data} command={command} path={`/dossiers/${data.id}/actions`} action="REQUEST_INFO" label={copyText("Yêu cầu bổ sung")} /><Action row={data} command={command} path={`/dossiers/${data.id}/actions`} action="APPROVE" label={copyText("Phê duyệt")} /></>}</>}
       {!manager && ['SUBMITTED', 'WAITING_INFO'].includes(data.status) && <Action row={data} command={command} path={`/dossiers/${data.id}/actions`} action="CANCEL" label={copyText("Hủy hồ sơ")} />}
@@ -179,11 +250,44 @@ function DossierDetail({ row, client, unitId, onChange, manager = false }) {
   </div>;
 }
 
-export function DossiersPanel({ client, unitId, profile, manager = false }) {
-  const state = usePortalData(client, '/dossiers', { unit_id: unitId }); const command = usePortalCommand(client, state.refresh); const [selected, setSelected] = useState(null);
+export function DossiersPanel({ client, unitId, buildingId, profile, manager = false, canCheckLease = false }) {
+  const [page, setPage] = useState(1);
+  const [filterKind, setFilterKind] = useState('');
+  const [filterStatus, setFilterStatus] = useState('');
+  const [filterQuery, setFilterQuery] = useState('');
+  const pageSize = 25;
+  const state = usePortalData(client, '/dossiers', {
+    unit_id: unitId,
+    building_id: buildingId,
+    kind: filterKind || undefined,
+    status: filterStatus || undefined,
+    q: filterQuery.trim() || undefined,
+    page,
+    page_size: pageSize,
+  });
+  const command = usePortalCommand(client, state.refresh); const [selected, setSelected] = useState(null);
   const isOwner = profile?.relationships?.some(r => r.relationship_type === 'owner');
+  const total = state.data?.total ?? state.data?.items?.length ?? 0;
+  const totalPages = Math.max(1, Math.ceil(total / pageSize));
+  const hasMore = state.data?.has_more ?? page < totalPages;
   return <Page title={manager ? copyText("Tiếp nhận hồ sơ cư dân") : copyText("Hồ sơ đăng ký")} description={copyText("Theo dõi đề nghị, minh chứng và quyết định xử lý.")} onRefresh={state.refresh}><State state={state} /><State state={command} />{!manager && <DossierForm unitId={unitId} command={command} isOwner={isOwner} />}
-    {!state.loading && !state.error && <Records items={state.data?.items}>{row => <><div className="portal-record-head"><div><p>{DOSSIER_KINDS[row.kind]}</p><h2>{row.title}</h2><small>{when(row.created_at)}</small></div><Badge status={row.status} /></div><button className="button-secondary" type="button" onClick={() => setSelected(selected === row.id ? null : row.id)} aria-expanded={selected === row.id}>{copyText("Chi tiết hồ sơ")}</button>{selected === row.id && <DossierDetail row={row} unitId={unitId} client={client} onChange={state.refresh} manager={manager} />}</>}</Records>}
+    <div className="surface portal-form"><div className="portal-grid">
+      <Field label={copyText("Lọc theo loại hồ sơ")}><select value={filterKind} onChange={e => { setFilterKind(e.target.value); setPage(1); setSelected(null); }}>
+        <option value="">{copyText("Tất cả loại hồ sơ")}</option>
+        {Object.entries(manager ? DOSSIER_KINDS : RESIDENT_DOSSIER_KINDS).map(([key, label]) => <option key={key} value={key}>{copyText(label)}</option>)}
+      </select></Field>
+      <Field label={copyText("Lọc theo trạng thái")}><select value={filterStatus} onChange={e => { setFilterStatus(e.target.value); setPage(1); setSelected(null); }}>
+        <option value="">{copyText("Tất cả trạng thái")}</option>
+        {['SUBMITTED', 'WAITING_INFO', 'APPROVED', 'IN_PROGRESS', 'COMPLETED', 'REJECTED', 'CANCELLED', 'REVOKED'].map(status => <option key={status} value={status}>{PORTAL_LABELS[status] ? copyText(PORTAL_LABELS[status]) : codeLabel(status)}</option>)}
+      </select></Field>
+      <Field label={copyText("Tìm theo tiêu đề")} type="search" maxLength={120} value={filterQuery} onChange={e => { setFilterQuery(e.target.value); setPage(1); setSelected(null); }} />
+    </div></div>
+    {!state.loading && !state.error && <Records items={state.data?.items}>{row => <><div className="portal-record-head"><div><p>{DOSSIER_KINDS[row.kind] || codeLabel(row.kind)}</p><h2>{row.title}</h2><small>{when(row.created_at)}</small></div><Badge status={row.status} /></div><button className="button-secondary" type="button" onClick={() => setSelected(selected === row.id ? null : row.id)} aria-expanded={selected === row.id}>{copyText("Chi tiết hồ sơ")}</button>{selected === row.id && <DossierDetail row={row} unitId={unitId} client={client} onChange={state.refresh} manager={manager} canCheckLease={canCheckLease} />}</>}</Records>}
+    {(page > 1 || hasMore || total > pageSize) && <div className="portal-actions" role="navigation" aria-label={copyText("Phân trang hồ sơ")}>
+      <button type="button" className="button-secondary" disabled={page <= 1 || state.loading} onClick={() => { setPage(p => Math.max(1, p - 1)); setSelected(null); }}>{copyText("Trang trước")}</button>
+      <span>{phrase("Trang {0} / {1} ({2} hồ sơ)", page, totalPages, total)}</span>
+      <button type="button" className="button-secondary" disabled={!hasMore || state.loading} onClick={() => { setPage(p => p + 1); setSelected(null); }}>{copyText("Trang sau")}</button>
+    </div>}
   </Page>;
 }
 
@@ -227,16 +331,48 @@ export function BookingsPanel({ client, unitId, manager = false }) {
   </Page>;
 }
 
-export function RequestConversation({ client, requestId, onChange, manager = false, readOnly = false }) {
+export function RequestConversation({ client, requestId, onChange, manager = false, readOnly = false, renderReplyDraft, initialCounterpartText = '' }) {
   const state = usePortalData(client, `/requests/${requestId}/messages`); const command = usePortalCommand(client, () => { state.refresh(); onChange?.(); });
   const [message, setMessage] = useState(''); const [score, setScore] = useState(5); const data = state.data;
+  const [detectedCounterpartLang, setDetectedCounterpartLang] = useState('');
+  const translationEnabled = data?.translation_enabled;
+  const inferredFromHistory = (() => {
+    const items = data?.items || [];
+    for (let idx = items.length - 1; idx >= 0; idx -= 1) {
+      const guessed = inferTextLanguage(items[idx]?.message);
+      if (guessed && (manager ? guessed !== 'vi' : true)) return guessed;
+    }
+    const fallbackGuess = inferTextLanguage(initialCounterpartText);
+    if (fallbackGuess && (manager ? fallbackGuess !== 'vi' : true)) return fallbackGuess;
+    return '';
+  })();
+  const activeCounterpartLang = detectedCounterpartLang || inferredFromHistory;
+  const rememberDetected = lang => {
+    if (lang && lang !== 'other' && (manager ? lang !== 'vi' : true)) setDetectedCounterpartLang(lang);
+  };
   const waitingForResident = !manager && data?.status === 'WAITING_INFO';
   const lastQuestion = waitingForResident && data.items?.findLast(item => item.action === 'REQUEST_INFO');
-  const history = <ol className="portal-history">{data?.items?.map(row => <li key={row.id}><strong>{when(row.created_at)}</strong><span>{row.message}</span></li>)}</ol>;
+  const history = <ol className="portal-history">{data?.items?.map(row => <li key={row.id}>
+    <TranslatedRecord client={client} resourceType="REQUEST_MESSAGE" resourceId={row.id} version={row.version || 1}
+      enabled={translationEnabled} compact original={{ message: row.message }} onLanguageDetected={rememberDetected}>
+      {({ values, controls }) => <><strong>{when(row.created_at)}</strong><span>{values.message}</span>{controls}</>}
+    </TranslatedRecord>
+  </li>)}</ol>;
   return <section className="portal-conversation"><h3>{copyText(waitingForResident ? 'Bổ sung thông tin' : 'Trao đổi & phản hồi')}</h3><State state={state} /><State state={command} />
-    {lastQuestion && <div className="resident-followup-question"><strong>{copyText('Nội dung cần bổ sung')}</strong><p>{lastQuestion.message}</p></div>}
+    {lastQuestion && <TranslatedRecord client={client} resourceType="REQUEST_MESSAGE" resourceId={lastQuestion.id}
+      version={lastQuestion.version || 1} enabled={translationEnabled} compact original={{ message: lastQuestion.message }}
+      onLanguageDetected={rememberDetected}>
+      {({ values, controls }) => <div className="resident-followup-question"><strong>{copyText('Nội dung cần bổ sung')}</strong><p>{values.message}</p>{controls}</div>}
+    </TranslatedRecord>}
     {!waitingForResident && history}
-    {data && !readOnly && <>{!["CLOSED", "CANCELLED"].includes(data.status) && <form className="portal-action-form" onSubmit={async event => { event.preventDefault(); if (await command.run(`/requests/${requestId}/messages`, { action: 'REPLY', expected_version: data.version, reason: message.trim(), data: {} })) setMessage(''); }}><Field label={copyText(waitingForResident ? 'Thông tin bổ sung' : 'Nội dung trao đổi')}><textarea value={message} onChange={event => setMessage(event.target.value)} minLength={3} maxLength={4000} required rows={3} /></Field><button className="resident-primary" disabled={command.busy || message.trim().length < 3}>{copyText(waitingForResident ? 'Gửi bổ sung' : 'Gửi trao đổi')}</button></form>}
+    {manager && !readOnly && data?.copilot_enabled && ['NEW', 'TRIAGED', 'IN_PROGRESS', 'WAITING_INFO'].includes(data.status)
+      && renderReplyDraft?.({
+        version: data.version, disabled: command.busy || state.loading || Boolean(state.error), canInsert: !message.trim(),
+        translationEnabled: Boolean(translationEnabled),
+        suggestedTargetLanguage: activeCounterpartLang || 'en',
+        onInsert: draft => setMessage(current => current.trim() ? current : draft),
+      })}
+    {data && !readOnly && <>{!["CLOSED", "CANCELLED"].includes(data.status) && <form className="portal-action-form" onSubmit={async event => { event.preventDefault(); if (await command.run(`/requests/${requestId}/messages`, { action: 'REPLY', expected_version: data.version, reason: message.trim(), data: {} })) setMessage(''); }}><Field label={copyText(waitingForResident ? 'Thông tin bổ sung' : 'Nội dung trao đổi')}><textarea value={message} onChange={event => setMessage(event.target.value)} minLength={3} maxLength={4000} required rows={3} /></Field><DraftTranslationBar client={client} text={message} enabled={translationEnabled} suggestedTargetLanguage={activeCounterpartLang || (manager ? 'en' : 'vi')} onReplace={setMessage} onAppendBilingual={setMessage} /><button className="resident-primary" disabled={command.busy || message.trim().length < 3}>{copyText(waitingForResident ? 'Gửi bổ sung' : 'Gửi trao đổi')}</button></form>}
     {waitingForResident && <details><summary>{copyText('Lịch sử trao đổi')}</summary>{history}</details>}<div className="portal-actions">
       {manager && ['NEW', 'TRIAGED', 'IN_PROGRESS'].includes(data.status) && <Action row={data} command={command} path={`/requests/${requestId}/messages`} action="REQUEST_INFO" label={copyText("Yêu cầu bổ sung")} />}
       {manager && data.status === 'WAITING_INFO' && <Action row={data} command={command} path={`/requests/${requestId}/messages`} action="RESUME" label={copyText("Tiếp tục xử lý")} />}

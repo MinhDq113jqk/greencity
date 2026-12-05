@@ -1,45 +1,36 @@
 import { message as copyText } from "../preferences/messages.js";
 import React from 'react';
 
+export const GreenCityMark = ({ className = "w-8 h-8", size }) => (
+  <svg
+    viewBox="0 0 256 256"
+    width={size}
+    height={size}
+    fill="none"
+    className={className}
+    aria-hidden="true"
+  >
+    {/* Terraced Canopy — Concept C: eco-towers, morning sun & concentric canal horizon */}
+    <path fill="#12B877" d="M 33 120 A 44 44 0 0 1 77 76 A 6 6 0 0 1 83 82 V 176.43 A 418 418 0 0 0 33 184.94 Z" />
+    <path fill="#0B5D56" d="M 103 36 A 6 6 0 0 1 109 30 A 44 44 0 0 1 153 74 V 174.75 A 418 418 0 0 0 103 174.75 Z" />
+    <path fill="#12B877" d="M 173 114 A 6 6 0 0 1 179 108 A 44 44 0 0 1 223 152 V 184.94 A 418 418 0 0 0 173 176.43 Z" />
+    <circle fill="#EB8C00" cx="198" cy="64" r="19" />
+    <path fill="#0284C7" d="M 24.47 205.63 A 400 400 0 0 1 231.53 205.63 A 13 13 0 0 1 224.8 230.74 A 374 374 0 0 0 31.2 230.74 A 13 13 0 0 1 24.47 205.63 Z" />
+  </svg>
+);
+
 export const GreenCityLogo = ({ collapsed = false, className = "" }) => {
   return (
     <div className={`gc-logo flex items-center gap-3 select-none ${className}`}>
-      {/* Brand Icon: Smart Urban Building + Radiant Eco Leaf */}
-      <div className="gc-logo-mark relative w-10 h-10 rounded-xl bg-gradient-to-br from-emerald-500 via-teal-500 to-sky-600 flex items-center justify-center shadow-lg shadow-teal-500/30 text-white flex-shrink-0 ring-1 ring-white/25">
-        <svg
-          viewBox="0 0 24 24"
-          fill="none"
-          stroke="currentColor"
-          strokeWidth="2"
-          strokeLinecap="round"
-          strokeLinejoin="round"
-          className="w-6 h-6"
-          aria-hidden="true"
-        >
-          {/* Smart Modern Urban Towers */}
-          <path d="M4 21V5a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v16" stroke="currentColor" strokeWidth="1.8" />
-          <path d="M12 11h6a2 2 0 0 1 2 2v8" stroke="currentColor" strokeWidth="1.8" />
-          {/* Illuminated Tech Grid Windows */}
-          <line x1="8" y1="7" x2="8.01" y2="7" stroke="#fef08a" strokeWidth="2.5" />
-          <line x1="8" y1="11" x2="8.01" y2="11" stroke="#a7f3d0" strokeWidth="2.5" />
-          <line x1="8" y1="15" x2="8.01" y2="15" stroke="#bae6fd" strokeWidth="2.5" />
-          <line x1="16" y1="15" x2="16.01" y2="15" stroke="#fef08a" strokeWidth="2.5" />
-          {/* Radiant Leaf Accent - Eco Architecture */}
-          <path
-            d="M17.5 2.8c0 4.2-4.2 5.2-4.2 5.2s1-3.2 4.2-5.2z"
-            fill="#99f6e4"
-            stroke="#34d399"
-            strokeWidth="1.2"
-          />
-        </svg>
-        <div className="gc-logo-dot absolute -bottom-0.5 -right-0.5 w-3 h-3 bg-emerald-400 rounded-full border-2 border-white ring-1 ring-teal-500/40"></div>
+      <div className="gc-logo-mark relative w-10 h-10 rounded-xl bg-white flex items-center justify-center shadow-md shadow-teal-950/15 flex-shrink-0 ring-1 ring-teal-700/15">
+        <GreenCityMark className="w-8 h-8" />
       </div>
 
       {!collapsed && (
         <div className="flex flex-col">
           <div className="flex items-center gap-1.5">
-            <span className="gc-logo-wordmark font-bold text-lg tracking-tight text-slate-900 leading-none">
-              Green<span className="gc-logo-accent text-teal-600">City</span>
+            <span className="gc-logo-wordmark font-extrabold text-lg tracking-tight text-[#0B5D56] leading-none">
+              Green<span className="gc-logo-accent text-[#0284C7]">City</span>
             </span>
           </div>
           <span className="gc-logo-subtitle text-[11px] text-slate-500 font-medium tracking-normal mt-0.5 leading-tight">{copyText("Quản trị Vận hành Đô thị ")}</span>

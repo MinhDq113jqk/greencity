@@ -15,7 +15,7 @@ from app.services.local_assistant_client import LocalAssistantError
 from app.services.meter_photo import MeterPhotoResult, compare_meter_photo, read_meter_display
 from app.services.operational_control import TECHNICAL, load, require_meter_unit, require_meter_version, state
 from app.services.r2 import utc_now
-from app.services.photo_images import IMAGE_FORMATS, prepare_image_for_local_model
+from app.services.request_triage_vision import IMAGE_FORMATS, prepare_image_for_local_model
 
 
 router = APIRouter(tags=['Meter photo reading'])

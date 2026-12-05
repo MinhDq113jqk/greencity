@@ -52,6 +52,9 @@ def capture_sla(session, record):
 def sla_deadline(record, *, as_of=None):
     """Consume only published working minutes, excluding authorized pause intervals."""
     now = as_of or utc_now()
+    # Older closed requests may still have a pause without an end time.
+    if getattr(record, 'status', None) == 'CLOSED' and record.closed_at is not None:
+        now = min(now, record.closed_at)
     policy = record.sla_policy_snapshot or {}
     pauses = [(datetime.fromisoformat(p['started_at']), datetime.fromisoformat(p['ended_at']) if p.get('ended_at') else now)
               for p in (record.sla_pauses or [])]
@@ -76,6 +79,18 @@ def sla_deadline(record, *, as_of=None):
     raise AppError('ERR-SLA-CALENDAR', 'Lịch SLA vượt giới hạn tính toán.', 422)
 
 
+def sla_is_paused(record):
+    return any(not pause.get('ended_at') for pause in (record.sla_pauses or []))
+
+
+def end_sla_pauses(record, ended_at: datetime) -> None:
+    if sla_is_paused(record):
+        record.sla_pauses = [
+            pause if pause.get('ended_at') else {**pause, 'ended_at': ended_at.isoformat()}
+            for pause in record.sla_pauses
+        ]
+
+
 def scan_sla(session, context, request, cutoff, *, building_id=None, identifier=None):
     from app.models.service import ServiceRequest
     from app.services.r2 import audit, emit
@@ -94,8 +109,7 @@ def scan_sla(session, context, request, cutoff, *, building_id=None, identifier=
             audit(session, context, request, event_type='RequestHandoffEscalated', action='escalate',
                 resource_type='ServiceRequest', resource_id=row.id, building_id=row.building_id)
             emit(session, context, request, event_type='RequestHandoffEscalated', resource_type='ServiceRequest', resource_id=row.id)
-        paused = any(not p.get('ended_at') for p in (row.sla_pauses or []))
-        if not paused and not row.sla_breached_at and sla_deadline(row, as_of=cutoff) <= cutoff:
+        if not sla_is_paused(row) and not row.sla_breached_at and sla_deadline(row, as_of=cutoff) <= cutoff:
             row.sla_breached_at = cutoff; breached.append(row.id); changed = True
             audit(session, context, request, event_type='SlaBreached', action='escalate', resource_type='ServiceRequest', resource_id=row.id, building_id=row.building_id)
             emit(session, context, request, event_type='SlaBreached', resource_type='ServiceRequest', resource_id=row.id)

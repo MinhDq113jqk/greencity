@@ -1,7 +1,8 @@
 """Extractive assistant: published sources and authorized requests only."""
 import re
 import unicodedata
-from sqlalchemy import and_, select, or_
+from sqlalchemy import and_, literal, select, or_
+from sqlalchemy.orm import aliased
 from app.core.exceptions import AppError
 from app.core.policy import scope_not_found
 from app.models.resident_portal import PortalContent, PortalRequestMessage
@@ -9,16 +10,58 @@ from app.models.service import ServiceRequest, ServiceCategory
 from app.services.operational_control import MANAGEMENT
 from app.services.resident_portal import unit_for, resident, staff_conditions, visible_conditions
 from app.services.r2 import utc_now
+from app.services.request_routing import DEPARTMENT_LABELS, extract_routing, routing_department_expr
 
 
-def words(text):
+def words(text, *, is_query=False):
+    if is_query:
+        from app.services.assistant_knowledge_search import expand_query_for_vietnamese_search
+        from app.services.hybrid_rag import expand_colloquial_query_terms
+        expanded, _ = expand_query_for_vietnamese_search(text)
+        tokens = set(re.findall(r'[a-z0-9]{2,}', expanded))
+        tokens.update(tok for tok in expand_colloquial_query_terms(text) if len(tok) >= 2 and tok.isalnum())
+        return tokens
     normalized = ''.join(c for c in unicodedata.normalize('NFD', text.lower().replace('đ', 'd')) if unicodedata.category(c) != 'Mn')
     return set(re.findall(r'[a-z0-9]{2,}', normalized))
 
 
-def published_content_query(session, context, unit_id=None, *, now=None):
+def superseded_guide_ids(context, now):
+    # An effective replacement retires its whole lineage. Expiration must not
+    # restore the earlier rules. Closing or withdrawing it records retirement.
+    lineage = select(
+        PortalContent.id, PortalContent.previous_id, PortalContent.building_id, PortalContent.unit_id,
+        literal(False).label('superseded'),
+    ).where(
+        *context.scope_conditions(PortalContent),
+        PortalContent.kind == 'GUIDE',
+        PortalContent.previous_id.is_not(None),
+        PortalContent.approved_by_id.is_not(None),
+        PortalContent.status == 'PUBLISHED',
+        PortalContent.publish_at <= now,
+        or_(PortalContent.starts_at.is_(None), PortalContent.starts_at <= now),
+        or_(PortalContent.ends_at.is_(None), PortalContent.ends_at > PortalContent.publish_at),
+    ).cte('guide_lineage', recursive=True)
+    previous = aliased(PortalContent)
+    lineage = lineage.union(
+        select(previous.id, previous.previous_id, previous.building_id, previous.unit_id, literal(True))
+        .join(lineage, previous.id == lineage.c.previous_id)
+        .where(
+            *context.scope_conditions(previous),
+            previous.kind == 'GUIDE',
+            previous.building_id.is_not_distinct_from(lineage.c.building_id),
+            previous.unit_id.is_not_distinct_from(lineage.c.unit_id),
+        )
+    )
+    return select(lineage.c.id).where(lineage.c.superseded)
+
+
+def published_content_query(session, context, unit_id=None, *, now=None, building_id=None):
     unit = unit_for(session, context, unit_id, 'documents', roles=(*MANAGEMENT, 'technical_lead', 'accountant', 'security', 'cleaning', 'technician')) if unit_id else None
-    if resident(context) and unit is None:
+    if building_id is not None:
+        context.assert_building_role(building_id, *MANAGEMENT)
+        scope = (or_(PortalContent.building_id.is_(None), PortalContent.building_id == building_id),
+                 PortalContent.unit_id.is_(None))
+    elif resident(context) and unit is None:
         # Building-level publications only within the resident's current relationships.
         from app.models.unit import Unit
         building_ids = session.scalars(select(Unit.building_id).where(Unit.id.in_(context.resident_units_for('documents')))).all()
@@ -33,15 +76,29 @@ def published_content_query(session, context, unit_id=None, *, now=None):
     return select(PortalContent).where(*context.scope_conditions(PortalContent), *scope,
         PortalContent.status == 'PUBLISHED', PortalContent.publish_at <= now,
         or_(PortalContent.starts_at.is_(None), PortalContent.starts_at <= now),
-        or_(PortalContent.ends_at.is_(None), PortalContent.ends_at > now))
+        or_(PortalContent.ends_at.is_(None), PortalContent.ends_at > now),
+        PortalContent.id.not_in(superseded_guide_ids(context, now)))
+
+
+def _row_allowed_for_actor(row, context) -> bool:
+    pol = getattr(row, 'policy', None)
+    if not isinstance(pol, dict):
+        return True
+    allowed = pol.get('allowed_roles')
+    if not allowed or not isinstance(allowed, list):
+        return True
+    actor_roles = set(getattr(context, 'roles', ()) or ())
+    if resident(context):
+        actor_roles.add('resident')
+    return bool(actor_roles.intersection(allowed))
 
 
 def retrieve(session, context, query, unit_id=None, content_id=None):
     statement = published_content_query(session, context, unit_id)
     if content_id:
         statement = statement.where(PortalContent.id == content_id)
-    rows = session.scalars(statement).all()
-    terms = words(query)
+    rows = [r for r in session.scalars(statement).all() if _row_allowed_for_actor(r, context)]
+    terms = words(query, is_query=True)
     ranked = sorted(((len(terms & words(r.title + ' ' + r.body)), r) for r in rows), key=lambda x: (-x[0], str(x[1].id)))
     return [{'source': 'portal_content', 'id': str(r.id), 'title': r.title, 'version': r.version,
              'excerpt': r.body[:1500], 'document_id': str(r.document_id) if r.document_id else None}
@@ -55,10 +112,15 @@ def request_query(context):
         _assert_resident_scope(context)
         visibility = and_(ServiceRequest.unit_id.in_(context.resident_units_for('requests')), resident_request_ownership(context))
     else:
-        from app.api.service_requests import _request_list_visibility, REQUEST_LIST_ROLES
-        own = and_(ServiceRequest.created_by_id == context.account_id,
-            *staff_conditions(context, ServiceRequest, (*MANAGEMENT, 'technical_lead', 'accountant', 'technician', 'cleaning', 'security')))
-        visibility = or_(own, _request_list_visibility(context)) if set(context.roles).intersection(REQUEST_LIST_ROLES) else own
+        from app.api.service_requests import _request_list_visibility, REQUEST_LIST_ROLES, REQUEST_SITE_WIDE_ROLES
+        visibility = _request_list_visibility(context)
+        grants = [grant for grant in context.role_grants if grant.role in REQUEST_LIST_ROLES
+                  and (grant.building_id is not None or grant.role in REQUEST_SITE_WIDE_ROLES or grant.role == 'cleaning')]
+        if grants:
+            # Preserve access to requests the assistant just handed to CSKH while they are awaiting routing.
+            own = and_(ServiceRequest.created_by_id == context.account_id, routing_department_expr().is_(None),
+                       or_(*(ServiceRequest.building_id == grant.building_id if grant.building_id else True for grant in grants)))
+            visibility = or_(visibility, own)
     return select(ServiceRequest).where(*context.scope_conditions(ServiceRequest), visibility)
 
 
@@ -66,6 +128,10 @@ def authorized_request(session, context, identifier):
     row = session.scalar(request_query(context).where(ServiceRequest.id == identifier))
     if row is None: raise scope_not_found()
     return row
+
+
+def can_read_request_conversation(context, record):
+    return resident(context) or bool(context.matching_grants(frozenset(MANAGEMENT), record.building_id))
 
 
 def record_query(context, source):
@@ -140,8 +206,14 @@ def answer(session, context, body):
         req = authorized_request(session, context, body.request_id)
         citations = [{'source': 'service_requests', 'id': str(req.id), 'title': req.code, 'version': req.version}]
         result = f'{req.code} · {req.title}\nTrạng thái: {req.status}\nMô tả: {req.description[:1500]}'
-        if body.mode != 'STATUS':
-            messages = session.scalars(select(PortalRequestMessage).where(PortalRequestMessage.service_request_id == req.id).order_by(PortalRequestMessage.created_at).limit(50)).all()
+        routing = extract_routing(req)
+        if not resident(context) and routing['routing_department']:
+            result += f'\nBộ phận xử lý: {DEPARTMENT_LABELS[routing["routing_department"]]}'
+        if body.mode != 'STATUS' and can_read_request_conversation(context, req):
+            messages = session.scalars(select(PortalRequestMessage).where(
+                *context.scope_conditions(PortalRequestMessage), PortalRequestMessage.service_request_id == req.id,
+                PortalRequestMessage.building_id == req.building_id,
+            ).order_by(PortalRequestMessage.created_at).limit(50)).all()
             result += '\nDiễn biến:\n' + '\n'.join(f'{m.created_at.isoformat()} · {m.message[:300]}' for m in messages)
             citations += [{'source': 'resident_request_messages', 'id': str(m.id), 'title': m.action, 'version': m.version} for m in messages]
     else:
@@ -151,6 +223,13 @@ def answer(session, context, body):
         context.assert_role(*MANAGEMENT)
         result = 'Bản nháp để người phụ trách xem xét:\nKính gửi anh/chị,\nBan quản lý xin phản hồi nội dung: ' + body.query + '\nThông tin đã đối chiếu theo hồ sơ hiện tại:\n' + (result or 'Chưa có đủ tài liệu làm căn cứ; CSKH cần xác minh và bổ sung trước khi phản hồi.') + '\nAnh/chị có thể bổ sung thông tin trong yêu cầu hoặc liên hệ CSKH để được hỗ trợ.\nTrân trọng, Ban quản lý GreenCity.'
     elif not result:
+        if re.search(r"^\s*(?:xin\s+chào|chào(?:\s+\w+)?|hi|hello|bạn\s+làm\s+được\s+gì|giúp\s+tôi)\b", body.query, re.IGNORECASE):
+            result = (
+                "Xin chào! Mình là GreenAssistant — Trợ lý hỗ trợ GreenCity. "
+                "Bạn có thể hỏi mình về công việc quá hạn, công nợ hóa đơn, bưu phẩm chờ nhận, "
+                "tiến độ yêu cầu dịch vụ hoặc quy chế vận hành tòa nhà."
+            )
+            return {'reply': result, 'citations': [], 'needs_handoff': False, 'mode': body.mode}
         result = 'Chưa tìm được tài liệu đã công bố phù hợp trong phạm vi của bạn. Bạn có thể chuyển nội dung này đến CSKH.'
     return {'reply': result, 'citations': citations, 'needs_handoff': not bool(citations), 'mode': body.mode}
 
@@ -160,7 +239,7 @@ def handoff(session, context, body, conversation):
         return authorized_request(session, context, conversation.request_id)
     if not body.unit_id or not body.category_id:
         raise AppError('ERR-ASSISTANT-HANDOFF', 'Chọn căn và danh mục để chuyển đến CSKH.', 422)
-    unit = unit_for(session, context, body.unit_id, 'requests', roles=(*MANAGEMENT,'technical_lead','accountant','technician','cleaning','security'))
+    unit = unit_for(session, context, body.unit_id, 'requests', roles=(*MANAGEMENT,'technical_lead','accountant','technician','cleaning','security'), lock=True)
     category = session.scalar(select(ServiceCategory).where(ServiceCategory.id == body.category_id,
         *context.scope_conditions(ServiceCategory), ServiceCategory.is_active.is_(True),
         or_(ServiceCategory.building_id.is_(None), ServiceCategory.building_id == unit.building_id)))

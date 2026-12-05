@@ -1,38 +1,48 @@
-import React, { useEffect, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { errorMessage, message as copyText, phrase } from '../preferences/messages.js';
 
 const ISSUES = {
   UNREADABLE: 'Chưa đọc được ảnh. Hãy mở ảnh để kiểm tra hoặc tải ảnh thay thế.',
   TOO_DARK: 'Ảnh có thể quá tối. Hãy kiểm tra lại ánh sáng tại vùng cần chứng minh.',
   LOW_DETAIL: 'Ảnh có thể bị mờ hoặc thiếu chi tiết. Hãy đối chiếu trực tiếp với hiện trạng.',
-  EXACT_DUPLICATE: 'Tệp trùng với một ảnh đã tải trước đó trên phiếu.',
-  POSSIBLE_DUPLICATE: 'Ảnh có thể giống một ảnh đã tải trước đó trên phiếu.',
+  EXACT_DUPLICATE: 'Tệp trùng với một ảnh đã tải trước đó trong hồ sơ này.',
+  POSSIBLE_DUPLICATE: 'Ảnh có thể giống một ảnh đã tải trước đó trong hồ sơ này.',
 };
 
 export function WorkOrderPhotoCheck({ client, orderId, version, photoId, evidence, disabled }) {
   const [enabled, setEnabled] = useState(false);
+  const requestCheck = useCallback(signal => client.checkWorkOrderPhoto(orderId, photoId, version, { signal }),
+    [client, orderId, photoId, version]);
+
+  useEffect(() => {
+    const controller = new AbortController();
+    setEnabled(false);
+    client.getWorkOrderPhotoCheckOptions(orderId, { signal: controller.signal }).then(options => {
+      if (!controller.signal.aborted) setEnabled(options.enabled === true);
+    }).catch(() => {
+      if (!controller.signal.aborted) setEnabled(false);
+    });
+    return () => controller.abort();
+  }, [client, orderId]);
+
+  return enabled && <PhotoQualityCheck requestCheck={requestCheck} evidence={evidence} disabled={disabled} />;
+}
+
+export function PhotoQualityCheck({ requestCheck, evidence, disabled }) {
   const [busy, setBusy] = useState(false);
   const [result, setResult] = useState(null);
   const [error, setError] = useState(null);
   const pending = useRef(null);
 
   useEffect(() => {
-    const controller = new AbortController();
-    setEnabled(false);
     setBusy(false);
     setResult(null);
     setError(null);
-    client.getWorkOrderPhotoCheckOptions(orderId, { signal: controller.signal }).then(options => {
-      if (!controller.signal.aborted) setEnabled(options.enabled === true);
-    }).catch(() => {
-      if (!controller.signal.aborted) setEnabled(false);
-    });
     return () => {
-      controller.abort();
       pending.current?.abort();
       pending.current = null;
     };
-  }, [client, orderId]);
+  }, [requestCheck]);
 
   const check = async () => {
     if (pending.current) return;
@@ -42,7 +52,7 @@ export function WorkOrderPhotoCheck({ client, orderId, version, photoId, evidenc
     setResult(null);
     setError(null);
     try {
-      const assessment = await client.checkWorkOrderPhoto(orderId, photoId, version, { signal: controller.signal });
+      const assessment = await requestCheck(controller.signal);
       if (!controller.signal.aborted) setResult(assessment);
     } catch (failure) {
       if (!controller.signal.aborted) setError(failure);
@@ -52,7 +62,6 @@ export function WorkOrderPhotoCheck({ client, orderId, version, photoId, evidenc
     }
   };
 
-  if (!enabled) return null;
   const previous = evidence.find(item => item.id === result?.compared_photo_id);
   return <div>
     <button className="button-secondary" type="button" disabled={disabled || busy} onClick={check}>

@@ -242,3 +242,17 @@
   .overview-record svg { grid-column: 2; grid-row: 1 / span 2; }
   .overview-chart-day { font-size: 11px; }
 }
+.overview-recommended-list {
+  display: grid;
+  gap: .75rem;
+  padding-inline-start: 1.5rem;
+}
+
+.overview-recommended-list li {
+  padding-block: .5rem;
+  border-block-start: 1px solid var(--border, #e1e5e1);
+}
+
+.overview-recommended-list li p {
+  margin: .35rem 0;
+}

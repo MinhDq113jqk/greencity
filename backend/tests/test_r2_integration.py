@@ -2,9 +2,9 @@
 from datetime import UTC, datetime, timedelta
 import hashlib
 import os
+from pathlib import Path
 import secrets
 import time
-from pathlib import Path
 from uuid import uuid4
 
 import pytest
@@ -57,12 +57,15 @@ def r2_case(request):
     assert settings.app_env == "test"
     assert settings.sqlalchemy_url().host == "127.0.0.1"
     database = Database(settings)
-    connection = None
-    if getattr(request, "param", None) != "independent_sessions":
-        connection = database.engine.connect()
-        transaction = connection.begin()
+    rollback_connection = None
+    if getattr(request, "param", None) == "independent_sessions":
+        # Real commits are needed for tests that use multiple concurrent sessions.
+        assert os.getenv("GREENCITY_ISOLATED_SECURITY_TESTS") == "1"
+    else:
+        rollback_connection = database.engine.connect()
+        transaction = rollback_connection.begin()
         database.sessions = sessionmaker(
-            bind=connection,
+            bind=rollback_connection,
             expire_on_commit=False,
             join_transaction_mode="create_savepoint",
         )
@@ -168,9 +171,9 @@ def r2_case(request):
             "categories": categories,
             "auth": auth,
         }
-    if connection is not None:
+    if rollback_connection is not None:
         transaction.rollback()
-        connection.close()
+        rollback_connection.close()
     database.close()
 
 
@@ -680,7 +683,10 @@ def test_service_request_list_contract_scope_filter_and_pagination(
     assert set(first.json()["items"][0]) == {
         "id", "code", "title", "unit_id", "unit_number", "building_id",
         "building_code", "building_name", "status", "priority", "sla_deadline",
-        "created_at",
+        "sla_paused", "created_at", "category_code", "category_name", "owner_name", "work_order_count",
+        "active_work_order_status", "active_work_order_assignment_pending", "active_work_order_needs_redispatch",
+        "active_work_order_has_rework", "routing_department", "routing_status", "routing_assignee_name",
+        "routing_note", "routing_result_summary", "routing_rework_reason", "version",
     }
     assert first.json()["items"][0]["unit_number"] == case["units"][0].unit_number
     assert first.json()["items"][0]["building_name"] == case["buildings"][0].name
@@ -692,15 +698,15 @@ def test_service_request_list_contract_scope_filter_and_pagination(
     }
     assert hidden_ids.isdisjoint(returned_ids)
 
-    for actor in ("lead", "cskh"):
+    for actor, expected in (("lead", set()), ("cskh", set(expected_ids))):
         response = case["client"].get(
             "/api/v1/service-requests",
             headers=case["auth"][actor],
             params={"status": "WAITING_INFO", "page_size": 100},
         )
         assert response.status_code == 200, response.text
-        assert response.json()["total"] == 3
-        assert {item["id"] for item in response.json()["items"]} == set(expected_ids)
+        assert response.json()["total"] == len(expected)
+        assert {item["id"] for item in response.json()["items"]} == expected
 
     other_site = case["client"].get(
         "/api/v1/service-requests",
@@ -1334,6 +1340,8 @@ def test_ac38_ac39_scheduler_and_maintenance_completion(r2_case):
 
 def test_maintenance_defer_is_not_undone_by_early_scheduler_retry(r2_case):
     case = r2_case
+    from sad_assignment_support import prepare_worker
+    prepare_worker(case, case["accounts"]["tech"], case["buildings"][0].id, "repair")
     due_at = datetime.now(UTC) - timedelta(hours=1)
     asset = case["client"].post(
         "/api/v1/assets",
@@ -1365,9 +1373,21 @@ def test_maintenance_defer_is_not_undone_by_early_scheduler_retry(r2_case):
         json={"as_of": as_of.isoformat()},
     ).json()["items"]
     item = next(entry for entry in scheduled if entry["plan_id"] == plan["id"])
+    order_path = f"/api/v1/work-orders/{item['work_order_id']}"
+    lead = case["auth"]["lead"]
+    before = case["client"].get(order_path, headers=lead).json()
+    offered = case["client"].post(f"{order_path}/assign", headers=lead, json={
+        "assignee_id": str(case["accounts"]["tech"].id), "expected_version": before["version"],
+    })
+    assert offered.status_code == 200 and offered.json()["assignment_pending"], offered.text
+    from app.models.operational_control import OperationsRecord
     with case["database"].get_session() as session:
         occurrence = session.get(MaintenanceOccurrence, item["occurrence_id"])
         expected_version = occurrence.version
+        offer = session.scalar(select(OperationsRecord).where(
+            OperationsRecord.kind == "WORK_ASSIGNMENT", OperationsRecord.status == "APPROVED",
+            OperationsRecord.data["target_id"].as_string() == str(item["work_order_id"]),
+        ))
     deferred_until = as_of + timedelta(days=2)
     deferred = case["client"].post(
         f"/api/v1/maintenance-occurrences/{item['occurrence_id']}/defer",
@@ -1379,6 +1399,18 @@ def test_maintenance_defer_is_not_undone_by_early_scheduler_retry(r2_case):
         },
     )
     assert deferred.status_code == 200, deferred.text
+    current = case["client"].get(order_path, headers=lead).json()
+    assert not current["assignment_pending"] and current["maintenance_deferred_until"]
+    retry_assign = case["client"].post(f"{order_path}/assign", headers=lead, json={
+        "assignee_id": str(case["accounts"]["tech"].id), "expected_version": current["version"],
+    })
+    assert retry_assign.status_code == 409 and retry_assign.json()["error"]["code"] == "ERR-MNT-DEFERRED"
+    ack = case["client"].post(f"/api/v1/portal/operations/my-work/{offer.id}/acknowledge",
+        headers=with_key(case, "tech", "maintenance-deferral-block"), json={
+            "action": "ACCEPT_TECHNICAL_WORK", "expected_version": offer.version,
+            "reason": "Kiểm thử phiếu bảo trì hoãn.",
+        })
+    assert ack.status_code == 409 and ack.json()["error"]["code"] == "ERR-MNT-DEFERRED"
     retried = case["client"].post(
         "/api/v1/maintenance/scheduler/run",
         headers=with_key(case, "lead", "scheduler-defer-02"),
@@ -1389,6 +1421,12 @@ def test_maintenance_defer_is_not_undone_by_early_scheduler_retry(r2_case):
         occurrence = session.get(MaintenanceOccurrence, item["occurrence_id"])
         assert occurrence.status == "DEFERRED"
         assert occurrence.defer_until == deferred_until
+    future = case["client"].post("/api/v1/maintenance/scheduler/run",
+        headers=with_key(case, "lead", "scheduler-defer-03"),
+        json={"as_of": (deferred_until + timedelta(minutes=1)).isoformat()})
+    assert future.status_code == 200, future.text
+    after_future_scheduler = case["client"].get(order_path, headers=lead).json()
+    assert after_future_scheduler["maintenance_deferred_until"] and not after_future_scheduler["assignment_pending"]
 
 
 def test_database_scope_constraint_rejects_cross_site_asset(r2_case):

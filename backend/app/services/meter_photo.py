@@ -17,6 +17,14 @@ from app.services.meter_billing import (
 MeterPhotoUnit = Literal['M3', 'KWH', 'OTHER']
 
 
+def _observed_unit(label: str | None) -> MeterPhotoUnit | None:
+    unit = (label or '').strip()
+    if unit.casefold() in {'', 'null', 'none', 'n/a'}:
+        return None
+    key = re.sub(r'[\s·⋅^]', '', normalize('NFKC', unit).casefold())
+    return {'m3': 'M3', 'kwh': 'KWH'}.get(key, 'OTHER')
+
+
 class MeterPhotoObservation(BaseModel):
     model_config = ConfigDict(extra='forbid')
 
@@ -27,10 +35,14 @@ class MeterPhotoObservation(BaseModel):
 
     def value(self) -> Decimal | None:
         display = (self.display_text or '').strip()
-        parts = re.fullmatch(r'([0-9]{1,18})(?:\.([0-9]{1,4}))?', display)
+        parts = re.fullmatch(r'([0-9]{1,18})(?:\.([0-9]{1,4}))?(?:\s+(.+))?', display)
         if not parts:
             return None
-        whole, fraction = parts.groups()
+        whole, fraction, suffix = parts.groups()
+        if suffix is not None:
+            unit = self.observed_unit()
+            if unit not in {'M3', 'KWH'} or _observed_unit(suffix) != unit:
+                return None
         if fraction is None and self.red_digits is not None:
             # A printed decimal point is authoritative. Otherwise accept a color-based split
             # only when the identified red digits are an exact suffix of the full reading.
@@ -44,11 +56,7 @@ class MeterPhotoObservation(BaseModel):
         return Decimal(whole if fraction is None else f'{whole}.{fraction}')
 
     def observed_unit(self) -> MeterPhotoUnit | None:
-        unit = (self.unit or '').strip()
-        if unit.casefold() in {'', 'null', 'none', 'n/a'}:
-            return None
-        key = re.sub(r'[\s·⋅^]', '', normalize('NFKC', unit).casefold())
-        return {'m3': 'M3', 'kwh': 'KWH'}.get(key, 'OTHER')
+        return _observed_unit(self.unit)
 
 
 MeterPhotoWarning = Literal[

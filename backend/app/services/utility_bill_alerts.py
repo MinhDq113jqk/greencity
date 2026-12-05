@@ -110,7 +110,7 @@ def _charge_signature(rows):
 
 
 def _meter_coverage(rows):
-    """An eligible bill has contiguous intervals for each meter, with one shared duration."""
+    """An eligible bill has contiguous intervals covering the same dates for all meters."""
     windows = defaultdict(list)
     try:
         for row in rows:
@@ -123,13 +123,16 @@ def _meter_coverage(rows):
     except (KeyError, TypeError, ValueError, AttributeError):
         return None
 
-    durations = set()
+    spans = set()
     for intervals in windows.values():
         intervals.sort()
         if any(previous_end != next_start for (_, previous_end), (next_start, _) in zip(intervals, intervals[1:])):
             return None
-        durations.add((intervals[-1][1] - intervals[0][0]).days)
-    return (next(iter(durations)), len(windows)) if len(durations) == 1 else None
+        spans.add((intervals[0][0], intervals[-1][1]))
+    if len(spans) != 1:
+        return None
+    start, end = spans.pop()
+    return (end - start).days, len(windows)
 
 
 def _drivers(current_rows, prior_rows, current_days):

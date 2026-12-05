@@ -33,7 +33,7 @@ def adjustments(request: Request, unit_id: UUID | None = None, context: UserCont
 def create_adjustment(body: FinancialAdjustmentInput, request: Request, context: UserContext = Depends(get_current_user_context), key: str = Header(..., alias='Idempotency-Key')):
     def execute(session):
         context.assert_role(*FINANCE)
-        unit = unit_for(session, context, body.unit_id, 'finance', roles=FINANCE)
+        unit = unit_for(session, context, body.unit_id, 'finance', roles=FINANCE, lock=True)
         intent = scoped(session, context, PortalPaymentIntent, body.payment_intent_id, 'finance', lock=True, roles=FINANCE) if body.kind == 'REFUND' else None
         account = session.scalar(select(BillingAccount).where(BillingAccount.unit_id == unit.id, *context.scope_conditions(BillingAccount)).with_for_update())
         invoice = session.scalar(select(BillingInvoice).where(BillingInvoice.id == body.invoice_id,

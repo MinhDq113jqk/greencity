@@ -1,5 +1,6 @@
 """Resident applications and one-time activation within an approved property scope."""
 
+from collections import defaultdict
 import hashlib
 import hmac
 import secrets
@@ -10,28 +11,28 @@ from urllib.parse import urlencode
 from uuid import UUID, uuid4
 
 from fastapi import APIRouter, Depends, Query, Request, Response
-from sqlalchemy import func, or_, select
+from sqlalchemy import and_, func, or_, select
 
 from app.core.exceptions import AppError
 from app.core.policy import UserContext, context_for_account, get_current_user_context, scope_not_found
 from app.core.security import create_token, decode_token, hash_password
 from app.models.account import Account, AccountRole
 from app.models.building import Building
-from app.models.person import Person, UnitPersonRelationship
+from app.models.person import Person, UnitPersonRelationship, normalize_person_name
 from app.models.resident_registration import ResidentRegistration
 from app.models.site import Site
 from app.models.unit import Unit
 from app.schemas.resident_registration import (
     ActivationChannel, ApartmentLinkCode, ApartmentLinkRequest, RegistrationActivation, RegistrationDecision, RegistrationDelivery, RegistrationSupplement,
-    RegistrationTrack, ResidentLinkInput, ResidentRegistrationInput,
+    RegistrationTrack, ResidentLinkInput, ResidentRegistrationInput, validate_identity_number,
 )
 from app.services.login_throttle import (
     load_active_throttle, lock_login_identity, lock_new_identity_admission, login_throttle_has_capacity,
     prune_expired_login_identities, record_recovery_request, recovery_identity_key, retry_after_seconds,
 )
-from app.services.person_contacts import mask_email, mask_phone
+from app.services.person_contacts import identity_digest, mask_email, mask_phone
 from app.services.person_lookup import normalized_name
-from app.services.property import person_family
+from app.services.property import person_families_batch, person_family
 from app.services.r2 import audit, require_version, utc_now
 from app.services.resident_portal import resident, staff_conditions, unit_for
 
@@ -139,9 +140,11 @@ def _submit(request, body, context=None):
             row.person_id = context.resident_person_id
             row.full_name = context.full_name
         else:
-            raw = body.identity_number.get_secret_value()
-            row.identity_hash = _digest(request, "identity", f"{site.tenant_id}:{raw}")
-            row.identity_suffix = raw[-4:]
+            normalized_id = validate_identity_number(body.identity_type, body.identity_number.get_secret_value())
+            row.identity_type = body.identity_type
+            row.identity_hash, row.identity_suffix = identity_digest(
+                request.app.state.settings.auth_secret(), site.tenant_id, body.identity_type, normalized_id
+            )
             row.full_name = " ".join(body.full_name.split())
             row.birth_date = body.birth_date
             row.phone = body.phone
@@ -190,7 +193,7 @@ def issue_apartment_link(body: ApartmentLinkRequest, request: Request, response:
     if not resident(context):
         raise scope_not_found()
     with request.app.state.database.get_session() as session:
-        unit = unit_for(session, context, body.unit_id, owner=True)
+        unit = unit_for(session, context, body.unit_id, owner=True, lock=True)
         secret = _digest(request, "apartment-link", "v1")
         code = create_token({"sub": str(unit.id)}, secret, APARTMENT_LINK_LIFETIME)
         expires_at = datetime.fromtimestamp(decode_token(code, secret)["exp"], UTC)
@@ -280,7 +283,7 @@ def confirm_owner(identifier: UUID, request: Request, context: UserContext = Dep
         ).with_for_update())
         if row is None:
             raise scope_not_found()
-        unit_for(session, context, row.unit_id, owner=True)
+        unit_for(session, context, row.unit_id, owner=True, lock=True)
         if row.status not in PENDING or row.account_id == context.account_id:
             raise AppError("ERR-REGISTRATION-STATE", "Hồ sơ hiện chưa thể xác nhận.", 409)
         if not _owner_remains(session, row):
@@ -309,24 +312,34 @@ def _review_row(session, context, identifier):
     ).with_for_update())
     if row is None:
         raise scope_not_found()
-    unit_for(session, context, row.unit_id, roles=REVIEWERS)
+    unit_for(session, context, row.unit_id, roles=REVIEWERS, lock=True)
     return row
 
 
 def _matched_people(session, row):
+    match_cond = Person.full_name_normalized == normalize_person_name(row.full_name)
+    if row.identity_hash is not None:
+        match_cond = or_(match_cond, and_(Person.identity_hash.is_not(None), Person.identity_hash == row.identity_hash))
     return session.execute(select(Person.id, Person.full_name).select_from(Person).join(
         UnitPersonRelationship, UnitPersonRelationship.person_id == Person.id,
     ).where(
-        Person.tenant_id == row.tenant_id, *_active_relationships(row),
-        normalized_name(Person.full_name) == row.full_name.lower(),
+        Person.tenant_id == row.tenant_id, *_active_relationships(row), match_cond,
     ).distinct().limit(6)).all()
 
 
 def _duplicate_identity(session, row):
-    return row.identity_hash is not None and session.scalar(select(ResidentRegistration.id).where(
+    if row.identity_hash is None:
+        return False
+    if session.scalar(select(ResidentRegistration.id).where(
         ResidentRegistration.tenant_id == row.tenant_id, ResidentRegistration.id != row.id,
         ResidentRegistration.identity_hash == row.identity_hash,
         ResidentRegistration.status == "ACTIVATED",
+    ).limit(1)) is not None:
+        return True
+    return session.scalar(select(Account.id).join(Person, Account.person_id == Person.id).where(
+        Account.tenant_id == row.tenant_id,
+        Person.tenant_id == row.tenant_id,
+        Person.identity_hash == row.identity_hash,
     ).limit(1)) is not None
 
 
@@ -352,18 +365,131 @@ def review_queue(request: Request, building_id: UUID | None = None, unit_id: UUI
             query = query.where(ResidentRegistration.unit_id == unit_id)
         rows = session.execute(query.order_by(ResidentRegistration.created_at.desc(), ResidentRegistration.id)
                                .offset((page - 1) * 25).limit(26)).all()
-        return {"items": [{
-            "id": row.id, "version": row.version, "status": row.status, "full_name": row.full_name,
-            "unit_number": unit_number, "building_name": building_name, "relationship_type": row.relationship_type,
-            "residency_type": row.residency_type, "identity_suffix": row.identity_suffix, "birth_date": row.birth_date,
-            "phone_masked": mask_phone(row.phone) if row.phone else None,
-            "email_masked": mask_email(row.email) if row.email else None, "owner_confirmed": _owner_remains(session, row),
-            "decision_reason": row.decision_reason, "supplement": row.supplement,
-            "existing_account": row.account_id is not None, "activation_delivery": row.activation_delivery,
-            "duplicate_identity": _duplicate_identity(session, row),
-            "matching_people": [{"id": p.id, "full_name": p.full_name} for p in _matched_people(session, row)]
-                if row.status == "SUBMITTED" and not row.account_id else [],
-        } for row, unit_number, building_name in rows[:25]], "has_more": len(rows) > 25}
+        page_entries = rows[:25]
+        page_rows = [row for row, _, _ in page_entries]
+        today = date.today()
+
+        # Batch 1: verify active owner confirmations for the page without N+1 queries.
+        confirmer_ids = {r.owner_confirmed_by for r in page_rows if r.owner_confirmed_by}
+        confirmer_person_by_account: dict[UUID, UUID] = {}
+        if confirmer_ids:
+            confirmer_person_by_account = {
+                aid: pid for aid, pid in session.execute(
+                    select(Account.id, Account.person_id).where(
+                        Account.id.in_(confirmer_ids),
+                        Account.tenant_id == context.tenant_id,
+                        Account.is_active.is_(True),
+                        Account.person_id.is_not(None),
+                    )
+                ).all()
+            }
+        confirmer_families = person_families_batch(
+            session, context.tenant_id, set(confirmer_person_by_account.values())
+        ) if confirmer_person_by_account else {}
+        active_owners_by_unit: dict[UUID, set[UUID]] = defaultdict(set)
+        if confirmer_families:
+            all_family_pids = {pid for fam in confirmer_families.values() for pid in fam}
+            confirmed_unit_ids = {
+                r.unit_id for r in page_rows if r.owner_confirmed_by in confirmer_person_by_account
+            }
+            if confirmed_unit_ids and all_family_pids:
+                for uid, pid in session.execute(
+                    select(UnitPersonRelationship.unit_id, UnitPersonRelationship.person_id).where(
+                        UnitPersonRelationship.tenant_id == context.tenant_id,
+                        UnitPersonRelationship.unit_id.in_(confirmed_unit_ids),
+                        UnitPersonRelationship.person_id.in_(all_family_pids),
+                        UnitPersonRelationship.relationship_type == "owner",
+                        UnitPersonRelationship.valid_from <= today,
+                        or_(UnitPersonRelationship.valid_to.is_(None), UnitPersonRelationship.valid_to > today),
+                    )
+                ).all():
+                    active_owners_by_unit[uid].add(pid)
+
+        # Batch 2: detect duplicate activated registrations or existing accounts by identity_hash.
+        hashes = {r.identity_hash for r in page_rows if r.identity_hash}
+        activated_ids_by_hash: dict[str, set[UUID]] = defaultdict(set)
+        account_hashes: set[str] = set()
+        if hashes:
+            for id_hash, reg_id in session.execute(
+                select(ResidentRegistration.identity_hash, ResidentRegistration.id).where(
+                    ResidentRegistration.tenant_id == context.tenant_id,
+                    ResidentRegistration.identity_hash.in_(hashes),
+                    ResidentRegistration.status == "ACTIVATED",
+                )
+            ).all():
+                activated_ids_by_hash[id_hash].add(reg_id)
+            account_hashes = set(session.scalars(
+                select(Person.identity_hash).join(Account, Account.person_id == Person.id).where(
+                    Account.tenant_id == context.tenant_id,
+                    Person.tenant_id == context.tenant_id,
+                    Person.identity_hash.in_(hashes),
+                )
+            ).all())
+
+        # Batch 3: load active unit people for SUBMITTED rows without existing account.
+        match_unit_ids = {r.unit_id for r in page_rows if r.status == "SUBMITTED" and not r.account_id}
+        unit_people: dict[UUID, list[tuple[UUID, str, str | None, str | None]]] = defaultdict(list)
+        if match_unit_ids:
+            seen_unit_person: set[tuple[UUID, UUID]] = set()
+            for uid, pid, full_name, full_name_norm, id_hash in session.execute(
+                select(
+                    UnitPersonRelationship.unit_id,
+                    Person.id,
+                    Person.full_name,
+                    Person.full_name_normalized,
+                    Person.identity_hash,
+                )
+                .select_from(Person)
+                .join(UnitPersonRelationship, UnitPersonRelationship.person_id == Person.id)
+                .where(
+                    Person.tenant_id == context.tenant_id,
+                    UnitPersonRelationship.tenant_id == context.tenant_id,
+                    UnitPersonRelationship.unit_id.in_(match_unit_ids),
+                    UnitPersonRelationship.valid_from <= today,
+                    or_(UnitPersonRelationship.valid_to.is_(None), UnitPersonRelationship.valid_to > today),
+                )
+                .order_by(Person.full_name, Person.id)
+            ).all():
+                key = (uid, pid)
+                if key not in seen_unit_person:
+                    seen_unit_person.add(key)
+                    unit_people[uid].append((pid, full_name, full_name_norm, id_hash))
+
+        items = []
+        for row, unit_number, building_name in page_entries:
+            confirmer_pid = confirmer_person_by_account.get(row.owner_confirmed_by) if row.owner_confirmed_by else None
+            owner_confirmed = bool(
+                confirmer_pid
+                and (confirmer_families.get(confirmer_pid, {confirmer_pid}) & active_owners_by_unit.get(row.unit_id, set()))
+            )
+            duplicate_identity = bool(
+                row.identity_hash
+                and (
+                    row.identity_hash in account_hashes
+                    or any(rid != row.id for rid in activated_ids_by_hash.get(row.identity_hash, ()))
+                )
+            )
+            matching_people = []
+            if row.status == "SUBMITTED" and not row.account_id:
+                target_norm = normalize_person_name(row.full_name)
+                for pid, full_name, full_name_norm, id_hash in unit_people.get(row.unit_id, ()):
+                    if (target_norm and full_name_norm == target_norm) or (row.identity_hash is not None and id_hash == row.identity_hash):
+                        matching_people.append({"id": pid, "full_name": full_name})
+                        if len(matching_people) >= 6:
+                            break
+            items.append({
+                "id": row.id, "version": row.version, "status": row.status, "full_name": row.full_name,
+                "unit_number": unit_number, "building_name": building_name, "relationship_type": row.relationship_type,
+                "residency_type": row.residency_type, "identity_type": row.identity_type,
+                "identity_suffix": row.identity_suffix, "birth_date": row.birth_date,
+                "phone_masked": mask_phone(row.phone) if row.phone else None,
+                "email_masked": mask_email(row.email) if row.email else None, "owner_confirmed": owner_confirmed,
+                "decision_reason": row.decision_reason, "supplement": row.supplement,
+                "existing_account": row.account_id is not None, "activation_delivery": row.activation_delivery,
+                "duplicate_identity": duplicate_identity,
+                "matching_people": matching_people,
+            })
+        return {"items": items, "has_more": len(rows) > 25}
 
 
 def _link_relation(session, row, person_id):
@@ -402,8 +528,16 @@ def decide(identifier: UUID, body: RegistrationDecision, request: Request, respo
                 _link_relation(session, row, account.person_id)
                 row.status = "LINKED"
             else:
-                raw = body.identity_number.get_secret_value() if body.identity_number else ""
-                if not hmac.compare_digest(_digest(request, "identity", f"{row.tenant_id}:{raw}"), row.identity_hash or ""):
+                if not body.identity_number:
+                    raise AppError("ERR-REGISTRATION-IDENTITY", "Số định danh đối chiếu chưa khớp hồ sơ.", 422)
+                try:
+                    normalized_id = validate_identity_number(row.identity_type, body.identity_number.get_secret_value())
+                except ValueError:
+                    raise AppError("ERR-REGISTRATION-IDENTITY", "Số định danh đối chiếu chưa khớp hồ sơ.", 422) from None
+                expected_hash, _ = identity_digest(
+                    request.app.state.settings.auth_secret(), row.tenant_id, row.identity_type, normalized_id
+                )
+                if not hmac.compare_digest(expected_hash, row.identity_hash or ""):
                     raise AppError("ERR-REGISTRATION-IDENTITY", "Số định danh đối chiếu chưa khớp hồ sơ.", 422)
                 if _duplicate_identity(session, row):
                     raise AppError("ERR-REGISTRATION-DUPLICATE", "Hồ sơ đã có tài khoản. Dùng tài khoản hiện có để đề nghị liên kết căn hộ.", 409)
@@ -534,10 +668,27 @@ def activate(identifier: UUID, body: RegistrationActivation, request: Request, r
             if person is None or session.scalar(select(Account.id).where(
                     Account.person_id == row.person_id, Account.tenant_id == row.tenant_id)):
                 raise AppError("ERR-REGISTRATION-DUPLICATE", "Hồ sơ đã có tài khoản. Dùng tài khoản hiện có để đề nghị liên kết căn hộ.", 409)
+            if person.birth_date is None and row.birth_date is not None:
+                person.birth_date = row.birth_date
+            if person.identity_hash is None and row.identity_hash is not None:
+                person.identity_type = row.identity_type
+                person.identity_hash = row.identity_hash
+                person.identity_suffix = row.identity_suffix
+            if person.residency_type is None and row.residency_type is not None:
+                person.residency_type = row.residency_type
+            if person.phone is None and row.phone is not None:
+                person.phone = row.phone
+                person.phone_masked = mask_phone(row.phone)
+            if person.email is None and row.email is not None:
+                person.email = row.email
+                person.email_masked = mask_email(row.email)
         else:
             person = Person(tenant_id=row.tenant_id, full_name=row.full_name, phone=row.phone,
                 phone_masked=mask_phone(row.phone), email=row.email,
-                email_masked=mask_email(row.email) if row.email else "")
+                email_masked=mask_email(row.email) if row.email else "",
+                birth_date=row.birth_date, identity_type=row.identity_type,
+                identity_hash=row.identity_hash, identity_suffix=row.identity_suffix,
+                residency_type=row.residency_type)
             session.add(person)
             session.flush()
         _link_relation(session, row, person.id)

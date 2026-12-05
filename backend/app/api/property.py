@@ -1,27 +1,31 @@
 """Scoped property history, independent identity records and spatial hierarchy."""
+from collections import defaultdict
+from datetime import date
 from itertools import combinations
 import hashlib
+import re
 import unicodedata
 from typing import Literal
 from uuid import UUID
 from fastapi import APIRouter, Depends, Header, Query, Request
-from sqlalchemy import cast, func, or_, select
+from sqlalchemy import cast, exists, func, or_, select
 from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.exc import IntegrityError
 from app.core.exceptions import AppError
 from app.core.policy import UserContext, get_current_user_context, scope_not_found
 from app.models.billing import AccountingPeriod, BillingAccount, BillingInvoice
 from app.models.building import Building
-from app.models.person import Person, UnitPersonRelationship
+from app.models.person import Person, UnitPersonRelationship, normalize_person_name, normalize_person_phone
 from app.models.property import LeaseContract, PersonMerge, PropertyNode, UnitProfileEpisode, UnitLocation
 from app.models.resident_portal import LiabilityEpisode, PortalDossier, PortalDossierEvent
 from app.models.site import Site
 from app.models.unit import Unit
 from app.schemas.property import NodeInput
 from app.schemas.resident_portal import PortalAction, PortalInput
-from pydantic import Field, model_validator
-from app.services.person_contacts import EMAIL_PATTERN, PHONE_PATTERN, contact_details, contact_updates, masked_contact_snapshot
-from app.services.person_lookup import normalized_name, search_people
+from app.schemas.resident_registration import validate_identity_number
+from pydantic import Field, SecretStr, model_validator
+from app.services.person_contacts import EMAIL_PATTERN, PHONE_PATTERN, contact_details, contact_updates, identity_digest, masked_contact_snapshot
+from app.services.person_lookup import _person_places, identifier_condition, normalized_name, search_people
 from app.services.property import person_family
 from app.services.r2 import audit, idempotency_replay, remember_idempotency, require_version, validate_idempotency_key
 from app.services.resident_portal import FINANCE, MANAGERS, command, resident, scope_values, scoped, staff_conditions, unit_for, view, visible_conditions
@@ -36,17 +40,28 @@ class PersonInput(PortalInput):
     email: str | None = Field(default=None, max_length=254)
     phone_masked: str | None = Field(default=None, min_length=1, max_length=50)
     email_masked: str | None = Field(default=None, min_length=1, max_length=100)
+    entity_type: Literal["INDIVIDUAL", "ORGANIZATION"] = "INDIVIDUAL"
+    birth_date: date | None = None
+    identity_type: Literal["CCCD", "PASSPORT", "BIRTH_CERT", "TAX_ID", "OTHER"] | None = None
+    identity_number: SecretStr | None = Field(default=None, min_length=4, max_length=30)
+    nationality: str | None = Field(default=None, min_length=2, max_length=80)
+    residency_type: Literal["TEMPORARY", "PERMANENT", "UNSPECIFIED"] | None = None
+    emergency_contact: str | None = Field(default=None, min_length=3, max_length=200)
 
     @model_validator(mode="after")
     def validate_contacts(self):
         if self.phone is None and self.phone_masked is None:
             raise ValueError("Cần nhập số điện thoại.")
-        if self.email is None and self.email_masked is None:
-            raise ValueError("Cần nhập địa chỉ thư điện tử.")
         if self.phone is not None and not PHONE_PATTERN.fullmatch(self.phone):
             raise ValueError("Số điện thoại không hợp lệ.")
         if self.email is not None and not EMAIL_PATTERN.fullmatch(self.email):
             raise ValueError("Địa chỉ thư điện tử không hợp lệ.")
+        if self.birth_date is not None and not date(1900, 1, 1) <= self.birth_date < date.today():
+            raise ValueError("Ngày sinh không hợp lệ.")
+        if self.identity_number is not None:
+            if self.identity_type is None:
+                self.identity_type = "TAX_ID" if self.entity_type == "ORGANIZATION" else "CCCD"
+            validate_identity_number(self.identity_type, self.identity_number.get_secret_value())
         return self
 
 
@@ -58,9 +73,12 @@ def person_view(person: Person, masked: bool = True):
 
 
 class PersonLookupInput(PortalInput):
-    method: Literal["code", "phone", "email", "name"]
+    method: Literal["code", "phone", "email", "name", "identity"]
     value: str = Field(min_length=1, max_length=254)
     unit_id: UUID | None = None
+    identity_type: Literal["CCCD", "PASSPORT", "TAX_ID", "BIRTH_CERT", "OTHER"] = "CCCD"
+    page: int = Field(default=1, ge=1, le=1000)
+    page_size: int = Field(default=5, ge=1, le=25)
 
     @model_validator(mode="after")
     def check_name_scope(self):
@@ -74,27 +92,152 @@ def lookup_person(body: PersonLookupInput, request: Request,
                   context: UserContext = Depends(get_current_user_context)):
     context.assert_role(*ROLES)
     with request.app.state.database.get_session() as session:
-        return search_people(session, context, ROLES, body.method, body.value, body.unit_id)
+        return search_people(
+            session,
+            context,
+            ROLES,
+            body.method,
+            body.value,
+            body.unit_id,
+            identity_type=body.identity_type,
+            auth_secret=request.app.state.settings.auth_secret(),
+            page=body.page,
+            page_size=body.page_size,
+        )
+
+
+def _scoped_persons_query(context: UserContext):
+    show_full_contacts = bool({'admin', 'director'}.intersection(context.roles))
+    query = select(Person).where(Person.tenant_id == context.tenant_id)
+    if not show_full_contacts:
+        allowed = context.units_query().with_only_columns(Unit.id)
+        associated = select(UnitPersonRelationship.person_id).where(UnitPersonRelationship.unit_id.in_(allowed))
+        if 'cskh' in context.roles:
+            places = _person_places(context.tenant_id)
+            query = query.where(or_(Person.id.in_(associated), ~Person.id.in_(select(places.c.person_id))))
+        else:
+            query = query.where(Person.id.in_(associated))
+    return query, show_full_contacts
 
 
 @router.get('/persons')
-def people(request: Request, context: UserContext=Depends(get_current_user_context)):
+def people(
+    request: Request,
+    q: str | None = Query(default=None, max_length=120),
+    entity_type: Literal["INDIVIDUAL", "ORGANIZATION"] | None = None,
+    residency_type: Literal["TEMPORARY", "PERMANENT", "UNSPECIFIED"] | None = None,
+    has_unit: bool | None = None,
+    include_units: bool = False,
+    page: int = Query(default=1, ge=1, le=10000),
+    page_size: int = Query(default=50, ge=1, le=500),
+    context: UserContext = Depends(get_current_user_context),
+):
     context.assert_role(*ROLES)
     with request.app.state.database.get_session() as session:
-        show_full_contacts = bool({'admin', 'director'}.intersection(context.roles))
-        query = select(Person).where(Person.tenant_id == context.tenant_id)
-        if not show_full_contacts:
-            allowed = context.units_query().with_only_columns(Unit.id)
-            associated = select(UnitPersonRelationship.person_id).where(UnitPersonRelationship.unit_id.in_(allowed))
-            query = query.where(Person.id.in_(associated))
-        rows = session.scalars(query.order_by(Person.full_name, Person.id).limit(500))
-        return {'items': [person_view(person, masked=not show_full_contacts) for person in rows]}
+        query, show_full_contacts = _scoped_persons_query(context)
+        today = date.today()
+        if entity_type is not None:
+            query = query.where(Person.entity_type == entity_type)
+        if residency_type is not None:
+            query = query.where(Person.residency_type == residency_type)
+        if has_unit is not None:
+            active_unit_exists = exists(
+                select(UnitPersonRelationship.id).where(
+                    UnitPersonRelationship.person_id == Person.id,
+                    UnitPersonRelationship.tenant_id == context.tenant_id,
+                    UnitPersonRelationship.valid_from <= today,
+                    or_(UnitPersonRelationship.valid_to.is_(None), UnitPersonRelationship.valid_to > today),
+                )
+            )
+            query = query.where(active_unit_exists if has_unit else ~active_unit_exists)
+        if q and q.strip():
+            stripped = q.strip()
+            needle = stripped.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
+            norm_name = normalize_person_name(stripped)
+            norm_needle = (norm_name or stripped.lower()).replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
+            search_clauses = [
+                Person.full_name_normalized.like(f"%{norm_needle}%", escape="\\"),
+                Person.identity_suffix == stripped,
+            ]
+            if show_full_contacts:
+                norm_phone = normalize_person_phone(stripped)
+                if norm_phone:
+                    search_clauses.append(Person.phone_normalized == norm_phone)
+                search_clauses.extend((
+                    Person.phone.ilike(f"%{needle}%", escape="\\"),
+                    Person.email_normalized.like(f"%{needle.lower()}%", escape="\\"),
+                ))
+            query = query.where(or_(*search_clauses))
+        total = session.scalar(select(func.count()).select_from(query.subquery())) or 0
+        rows = session.scalars(
+            query.order_by(Person.full_name, Person.id)
+            .offset((page - 1) * page_size)
+            .limit(page_size)
+        ).all()
+        units_by_person: dict[UUID, list[dict]] = defaultdict(list)
+        if include_units and rows:
+            person_ids = [p.id for p in rows]
+            allowed_units = context.units_query().with_only_columns(Unit.id)
+            for pid, uid, unit_number, building_id, building_name, rel_type, ratio in session.execute(
+                select(
+                    UnitPersonRelationship.person_id,
+                    Unit.id,
+                    Unit.unit_number,
+                    Unit.building_id,
+                    Building.name,
+                    UnitPersonRelationship.relationship_type,
+                    UnitPersonRelationship.ownership_ratio,
+                )
+                .select_from(UnitPersonRelationship)
+                .join(Unit, Unit.id == UnitPersonRelationship.unit_id)
+                .join(Building, Building.id == Unit.building_id)
+                .where(
+                    UnitPersonRelationship.tenant_id == context.tenant_id,
+                    UnitPersonRelationship.person_id.in_(person_ids),
+                    UnitPersonRelationship.unit_id.in_(allowed_units),
+                    UnitPersonRelationship.valid_from <= today,
+                    or_(UnitPersonRelationship.valid_to.is_(None), UnitPersonRelationship.valid_to > today),
+                )
+                .order_by(UnitPersonRelationship.person_id, Building.name, Unit.unit_number)
+            ).all():
+                if len(units_by_person[pid]) < 10:
+                    units_by_person[pid].append({
+                        'id': uid,
+                        'unit_number': unit_number,
+                        'building_id': building_id,
+                        'building_name': building_name,
+                        'relationship_type': rel_type,
+                        'ownership_ratio': ratio,
+                    })
+        items = []
+        for person in rows:
+            entry = person_view(person, masked=not show_full_contacts)
+            if include_units:
+                entry['units'] = units_by_person.get(person.id, [])
+            items.append(entry)
+        return {
+            'items': items,
+            'page': page,
+            'page_size': page_size,
+            'total': total,
+            'has_more': page * page_size < total,
+        }
 
 
 @router.post('/persons',status_code=201)
 def create_person(body:PersonInput,request:Request,context:UserContext=Depends(get_current_user_context),key:str=Header(...,alias='Idempotency-Key')):
-    context.assert_role('admin','director')
-    payload=body.model_dump(mode='json', exclude_none=True)
+    context.assert_role(*MANAGERS)
+    show_full_contacts = bool({'admin', 'director'}.intersection(context.roles))
+    id_hash = None
+    id_suffix = None
+    if body.identity_number is not None:
+        normalized_id = validate_identity_number(body.identity_type, body.identity_number.get_secret_value())
+        id_hash, id_suffix = identity_digest(
+            request.app.state.settings.auth_secret(), context.tenant_id, body.identity_type, normalized_id
+        )
+    payload = body.model_dump(mode='json', exclude_none=True, exclude={'identity_number'})
+    if id_hash is not None:
+        payload['identity_hash'] = id_hash
     with request.app.state.database.get_session() as session:
         validate_idempotency_key(key)
         session.execute(select(func.pg_advisory_xact_lock(int.from_bytes(hashlib.sha256(f'{context.tenant_id}:{context.account_id}:person:{key}'.encode()).digest()[:8], 'big', signed=True))))
@@ -102,25 +245,131 @@ def create_person(body:PersonInput,request:Request,context:UserContext=Depends(g
         if replay:
             person=session.scalar(select(Person).where(Person.id==replay.resource_id,Person.tenant_id==context.tenant_id))
             if person is None: raise scope_not_found()
-            return person_view(person, masked=False)
-        person=Person(tenant_id=context.tenant_id, full_name=body.full_name, **contact_updates(payload))
+            return person_view(person, masked=not show_full_contacts)
+        if id_hash is not None:
+            existing_id = session.scalar(select(Person.id).where(
+                Person.tenant_id == context.tenant_id, Person.identity_hash == id_hash
+            ).limit(1))
+            if existing_id is not None:
+                raise AppError('ERR-PERSON-DUPLICATE-IDENTITY', 'Số giấy tờ định danh đã tồn tại trên hồ sơ cá nhân khác.', 409)
+        contacts = contact_updates(payload)
+        contacts.setdefault('email_masked', '')
+        duplicate_conditions = []
+        if contacts.get('phone') and 8 <= len(re.sub(r'[^0-9]', '', contacts['phone'])) <= 15:
+            duplicate_conditions.append(identifier_condition('phone', contacts['phone']))
+        if contacts.get('email') and EMAIL_PATTERN.fullmatch(contacts['email']):
+            duplicate_conditions.append(identifier_condition('email', contacts['email']))
+        duplicate_contact_count = 0
+        if duplicate_conditions:
+            duplicate_contact_count = session.scalar(select(func.count(Person.id)).where(
+                Person.tenant_id == context.tenant_id, or_(*duplicate_conditions)
+            )) or 0
+        person=Person(
+            tenant_id=context.tenant_id,
+            full_name=body.full_name,
+            entity_type=body.entity_type,
+            birth_date=body.birth_date,
+            identity_type=body.identity_type,
+            identity_hash=id_hash,
+            identity_suffix=id_suffix,
+            nationality=body.nationality,
+            residency_type=body.residency_type,
+            emergency_contact=body.emergency_contact,
+            **contacts,
+        )
         session.add(person);session.flush()
-        audit(session,context,request,event_type='PersonCreated',action='create',resource_type='Person',resource_id=person.id,after={'full_name':person.full_name})
+        audit(session,context,request,event_type='PersonCreated',action='create',resource_type='Person',resource_id=person.id,after={'full_name':person.full_name,'entity_type':person.entity_type,'identity_type':person.identity_type})
         remember_idempotency(session,context,operation='property.person.create',key=key,payload=payload,
             resource_type='Person',resource_id=person.id,response_status=201)
-        session.commit();return person_view(person, masked=False)
+        session.commit()
+        result = person_view(person, masked=not show_full_contacts)
+        if duplicate_contact_count:
+            result['duplicate_contact_count'] = duplicate_contact_count
+        return result
 
 
 @router.get('/duplicates')
-def duplicates(request:Request,context:UserContext=Depends(get_current_user_context)):
-    result=people(request,context)['items']
-    normalize=lambda value: ''.join(c for c in unicodedata.normalize('NFKD',value.casefold()) if not unicodedata.combining(c)).strip()
-    candidates=[]
-    for left,right in combinations(result,2):
-        if normalize(left['full_name'])==normalize(right['full_name']):
-            candidates.append({'source_person_id':left['id'],'target_person_id':right['id'],
-                'name':left['full_name'],'basis':'NAME_MATCH_REQUIRES_EVIDENCE'})
-    return {'items':candidates[:200],'automatic_merge':False}
+def duplicates(
+    request: Request,
+    basis: Literal["IDENTITY", "PHONE", "NAME"] | None = None,
+    page: int = Query(default=1, ge=1, le=1000),
+    page_size: int = Query(default=50, ge=1, le=200),
+    context: UserContext = Depends(get_current_user_context),
+):
+    context.assert_role(*ROLES)
+    with request.app.state.database.get_session() as session:
+        base_query, _ = _scoped_persons_query(context)
+        already_merged = select(PersonMerge.source_person_id).where(PersonMerge.tenant_id == context.tenant_id)
+        scoped_ids = base_query.where(~Person.id.in_(already_merged)).with_only_columns(Person.id).subquery()
+
+        def collect_pairs(group_expr, label, extra_filter, max_pairs):
+            groups = session.scalars(
+                select(group_expr.label("dup_key"))
+                .select_from(Person)
+                .where(Person.id.in_(select(scoped_ids.c.id)), *extra_filter)
+                .group_by(group_expr)
+                .having(func.count(Person.id) > 1)
+                .order_by(func.count(Person.id).desc(), group_expr)
+                .limit(max_pairs)
+            ).all()
+            if not groups:
+                return []
+            rows = session.execute(
+                select(Person.id, Person.full_name, group_expr.label("dup_key"))
+                .where(Person.id.in_(select(scoped_ids.c.id)), group_expr.in_(groups))
+                .order_by(group_expr, Person.created_at, Person.id)
+            ).all()
+            grouped: dict = {}
+            for pid, full_name, key in rows:
+                grouped.setdefault(key, []).append((pid, full_name))
+            found = []
+            for key in groups:
+                members = grouped.get(key, [])
+                if len(members) < 2:
+                    continue
+                target_id, target_name = members[0]
+                for source_id, _ in members[1:]:
+                    found.append({
+                        'source_person_id': source_id,
+                        'target_person_id': target_id,
+                        'name': target_name,
+                        'basis': label,
+                    })
+                    if len(found) >= max_pairs:
+                        return found
+            return found
+
+        needed = page * page_size + 1
+        candidates: list[dict] = []
+        seen_pairs: set[tuple[UUID, UUID]] = set()
+        checks = []
+        if basis in (None, "IDENTITY"):
+            checks.append((Person.identity_hash, 'IDENTITY_HASH_MATCH_REQUIRES_EVIDENCE', [Person.identity_hash.is_not(None)]))
+        if basis in (None, "PHONE"):
+            checks.append((Person.phone_normalized, 'PHONE_MATCH_REQUIRES_EVIDENCE', [Person.phone_normalized.is_not(None)]))
+        if basis in (None, "NAME"):
+            checks.append((Person.full_name_normalized, 'NAME_MATCH_REQUIRES_EVIDENCE', [Person.full_name_normalized.is_not(None)]))
+
+        for expr, label, extra_filter in checks:
+            if len(candidates) >= needed:
+                break
+            for item in collect_pairs(expr, label, extra_filter, needed):
+                pair = (item['source_person_id'], item['target_person_id'])
+                if pair not in seen_pairs:
+                    seen_pairs.add(pair)
+                    candidates.append(item)
+                    if len(candidates) >= needed:
+                        break
+
+        start = (page - 1) * page_size
+        page_items = candidates[start:start + page_size]
+        return {
+            'items': page_items,
+            'page': page,
+            'page_size': page_size,
+            'has_more': len(candidates) > start + page_size,
+            'automatic_merge': False,
+        }
 
 
 def _person_invoice_history(session, context, unit_id, person_ids):
@@ -189,16 +438,44 @@ def unit_history(unit_id: UUID, request: Request, person_id: UUID | None = None,
 
 
 @router.get('/leases')
-def leases(request:Request,unit_id:UUID|None=None,context:UserContext=Depends(get_current_user_context)):
+def leases(
+    request: Request,
+    unit_id: UUID | None = None,
+    status: str | None = None,
+    q: str | None = Query(default=None, max_length=120),
+    page: int = Query(default=1, ge=1, le=10000),
+    page_size: int = Query(default=50, ge=1, le=200),
+    context: UserContext = Depends(get_current_user_context),
+):
     with request.app.state.database.get_session() as session:
-        conditions=list(visible_conditions(context,LeaseContract,roles=ROLES,own=False))
+        conditions = list(visible_conditions(context, LeaseContract, roles=ROLES, own=False))
         if resident(context):
             limited = set(context.resident_limited_unit_ids) - set(context.resident_units_for("documents"))
             if limited:
                 conditions.append(LeaseContract.unit_id.not_in(limited))
         if unit_id:
-            unit_for(session,context,unit_id,roles=ROLES);conditions.append(LeaseContract.unit_id==unit_id)
-        return {'items':[view(r) for r in session.scalars(select(LeaseContract).where(*conditions).order_by(LeaseContract.valid_from.desc()).limit(200))]}
+            unit_for(session, context, unit_id, roles=ROLES)
+            conditions.append(LeaseContract.unit_id == unit_id)
+        if status:
+            conditions.append(LeaseContract.status == status)
+        if q and q.strip():
+            needle = q.strip().replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
+            conditions.append(LeaseContract.reference.ilike(f"%{needle}%", escape="\\"))
+        total = session.scalar(select(func.count(LeaseContract.id)).where(*conditions)) or 0
+        rows = session.scalars(
+            select(LeaseContract)
+            .where(*conditions)
+            .order_by(LeaseContract.valid_from.desc(), LeaseContract.id)
+            .offset((page - 1) * page_size)
+            .limit(page_size)
+        )
+        return {
+            'items': [view(r) for r in rows],
+            'page': page,
+            'page_size': page_size,
+            'total': total,
+            'has_more': page * page_size < total,
+        }
 
 
 @router.get('/nodes')
@@ -243,18 +520,44 @@ def search_nodes(request: Request, value: str = Query(min_length=1, max_length=2
 
 
 @router.get('/buildings')
-def spatial_buildings(request: Request, include_units: bool = True,
-                      context: UserContext=Depends(get_current_user_context)):
+def spatial_buildings(
+    request: Request,
+    include_units: bool = True,
+    building_id: UUID | None = None,
+    unit_q: str | None = Query(default=None, max_length=50),
+    unit_limit: int = Query(default=200, ge=1, le=500),
+    context: UserContext = Depends(get_current_user_context),
+):
     context.assert_role(*MANAGERS)
     with request.app.state.database.get_session() as session:
         buildings = session.scalars(select(Building).join(Site).where(Building.site_id == context.assert_active_site(), Site.tenant_id == context.tenant_id).order_by(Building.code)).all()
         buildings = [b for b in buildings if context.matching_grants(frozenset(MANAGERS), b.id)]
+        allowed_ids = [b.id for b in buildings]
+        if building_id is not None and building_id not in allowed_ids:
+            raise scope_not_found()
         if not include_units:
-            return {'items': [view(b) for b in buildings], 'units': []}
-        ids = [b.id for b in buildings]
-        units = session.scalars(select(Unit).where(Unit.building_id.in_(ids))).all()
-        locations = {l.unit_id: l.floor_node_id for l in session.scalars(select(UnitLocation).where(UnitLocation.building_id.in_(ids), *context.scope_conditions(UnitLocation)))}
-        return {'items': [view(b) for b in buildings], 'units': [{**view(u), 'floor_node_id': locations.get(u.id)} for u in units]}
+            return {'items': [view(b) for b in buildings], 'units': [], 'units_total': 0, 'units_truncated': False}
+        ids = [building_id] if building_id is not None else allowed_ids
+        units_query = select(Unit).where(Unit.building_id.in_(ids)) if ids else select(Unit).where(False)
+        if unit_q and unit_q.strip():
+            needle = unit_q.strip().lower().replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
+            units_query = units_query.where(Unit.unit_number_normalized.like(f"%{needle}%", escape="\\"))
+        units_total = session.scalar(select(func.count()).select_from(units_query.subquery())) or 0
+        units = session.scalars(units_query.order_by(Unit.building_id, Unit.unit_number, Unit.id).limit(unit_limit)).all()
+        unit_ids = [u.id for u in units]
+        locations = (
+            {
+                l.unit_id: l.floor_node_id
+                for l in session.scalars(select(UnitLocation).where(UnitLocation.unit_id.in_(unit_ids), *context.scope_conditions(UnitLocation)))
+            }
+            if unit_ids else {}
+        )
+        return {
+            'items': [view(b) for b in buildings],
+            'units': [{**view(u), 'floor_node_id': locations.get(u.id)} for u in units],
+            'units_total': units_total,
+            'units_truncated': units_total > len(units),
+        }
 
 
 @router.post('/nodes',status_code=201)

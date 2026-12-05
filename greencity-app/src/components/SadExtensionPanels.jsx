@@ -1,10 +1,11 @@
 import { assistantReplyCopy } from '../preferences/serverCopy.js';
 import { message as copyText, messageLocale, phrase } from "../preferences/messages.js";
-import React, { useRef, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import { Field, Page, Records, State, Badge, money, usePortalCommand, usePortalData } from './PortalPanels';
 import { StructuredDetails } from './SadWorkDetails';
 import { SchemaFields } from './SchemaFields';
 import { serializeFields } from '../data/operationalForms';
+import { GreenPet } from './assistant/GreenPet';
 
 export function ExtensionProgress({ client, row }) {
   const [open, setOpen] = useState(false);
@@ -50,6 +51,45 @@ export function DeliveryPackage({ client, row }) {
   return <section><button type="button" className="button-secondary" onClick={() => setOpen(!open)} aria-expanded={open}>{copyText("Mở gói dữ liệu & mã đối chiếu")}</button>{open && <><State state={state} />{state.data && <><StructuredDetails value={state.data} /><button className="button-secondary" type="button" onClick={() => { const url=URL.createObjectURL(new Blob([JSON.stringify(state.data,null,2)],{type:'application/json'})); const a=document.createElement('a');a.href=url;a.download=`greencity-${row.id}.json`;a.click();setTimeout(() => URL.revokeObjectURL(url),1000); }}>{copyText("Tải gói JSON")}</button></>}</>}</section>;
 }
 
+function AssistantReplyTranslation({ client, text, defaultLang = 'en' }) {
+  const [targetLang, setTargetLang] = useState(defaultLang && defaultLang !== 'vi' && defaultLang !== 'other' ? defaultLang : 'en');
+  const [state, setState] = useState({ loading: false, error: null, result: null, sourceText: '' });
+  const pendingRef = useRef(null);
+  useEffect(() => () => pendingRef.current?.abort(), []);
+  const trimmed = typeof text === 'string' ? text.trim().slice(0, 4000) : '';
+  if (!client || typeof client.previewTranslation !== 'function' || trimmed.length < 3) return null;
+  const langs = [['en', 'English'], ['ko', '한국어'], ['ja', '日本語'], ['zh', '中文'], ['ru', 'Русский'], ['fr', 'Français'], ['vi', 'Tiếng Việt']];
+  const run = async () => {
+    pendingRef.current?.abort();
+    const controller = new AbortController();
+    pendingRef.current = controller;
+    setState({ loading: true, error: null, result: null, sourceText: trimmed });
+    try {
+      const res = await client.previewTranslation({ text: trimmed, targetLanguage: targetLang, signal: controller.signal });
+      if (!controller.signal.aborted) setState({ loading: false, error: null, result: res, sourceText: trimmed });
+    } catch (error) {
+      if (!controller.signal.aborted && error?.name !== 'AbortError') setState({ loading: false, error, result: null, sourceText: trimmed });
+    } finally {
+      if (pendingRef.current === controller) pendingRef.current = null;
+    }
+  };
+  const currentResult = state.result && state.sourceText === trimmed && state.result.target_language === targetLang ? state.result : null;
+  return <div className="portal-inline-action" style={{ marginTop: 8 }}>
+    <select aria-label={copyText("Ngôn ngữ dịch câu trả lời")} value={targetLang} disabled={state.loading}
+      onChange={e => { pendingRef.current?.abort(); setState({ loading: false, result: null, error: null, sourceText: '' }); setTargetLang(e.target.value); }}>
+      {langs.map(([code, label]) => <option key={code} value={code}>{label}</option>)}
+    </select>{' '}
+    <button type="button" className="button-secondary" disabled={state.loading} onClick={run}>
+      {state.loading ? copyText("Đang dịch…") : copyText("Dịch nội dung trả lời")}
+    </button>
+    {state.error && <State state={{ error: state.error }} />}
+    {currentResult && (currentResult.is_translated ? <div className="surface" style={{ marginTop: 8, padding: 10 }}>
+      <small>{`${String(currentResult.detected_language).toUpperCase()} → ${String(currentResult.target_language).toUpperCase()} · ${copyText(currentResult.disclaimer)}`}</small>
+      <p style={{ whiteSpace: 'pre-wrap', marginTop: 4 }}>{currentResult.translated_text}</p>
+    </div> : <p className="ai-translation-note" style={{ marginTop: 6 }}>{copyText("Nội dung đã ở ngôn ngữ đã chọn.")}</p>)}
+  </div>;
+}
+
 function CitationSource({ client, citation, unitId, index }) {
   const [open, setOpen] = useState(false);
   const state = usePortalData(client, `/assistant/sources/${citation.source.replaceAll('_','-')}/${citation.id}`, {unit_id:unitId}, open);
@@ -80,23 +120,73 @@ export function GroundedAssistantWorkspace({ client, roles = [] }) {
 export function GroundedAssistantPanel({ client, unitId, roles = [] }) {
   const history = usePortalData(client, '/assistant/conversations'); const options = usePortalData(client, '/assistant/options', {unit_id:unitId});
   const [selected, setSelected] = useState(''); const [mode, setMode] = useState('SEARCH'); const [query, setQuery] = useState(''); const [requestId,setRequestId] = useState(''); const [categoryId,setCategoryId] = useState('');
+  const userPickedMode = useRef(false);
+  useEffect(() => {
+    if (!userPickedMode.current && options.data?.workflow_enabled === true) {
+      setMode('WORKFLOW');
+    }
+  }, [options.data?.workflow_enabled]);
   const [statusReference,setStatusReference] = useState('');
   const [statusSource,statusId] = statusReference.split(':');
   const statusChoices = [...(options.data?.requests || []).map(r => ({...r,source:'service_requests'})),...(options.data?.records || [])];
   const statusField = <Field label={copyText("Hồ sơ cần tra cứu")}><select required value={statusReference} onChange={e => setStatusReference(e.target.value)}><option value="">{copyText("Chọn hồ sơ hoặc yêu cầu")}</option>{statusChoices.map(r => <option key={`${r.source}:${r.id}`} value={`${r.source}:${r.id}`}>{copyText(r.label)}</option>)}</select></Field>;
   const contextRevision = useRef(0); const submittedRevision = useRef(null);
-  const [result,setResult] = useState(null); const command = usePortalCommand(client, row => { if (submittedRevision.current === contextRevision.current) { setResult(row); setSelected(row.id); } history.refresh(); });
+  const [celebrateKey, setCelebrateKey] = useState(0);
+  const [result,setResult] = useState(null); const command = usePortalCommand(client, row => { if (submittedRevision.current === contextRevision.current) { setResult(row); setSelected(row.id); setCelebrateKey(value => value + 1); } history.refresh(); });
   const [knowledgeAnswer, setKnowledgeAnswer] = useState(null);
-  const knowledgeCommand = usePortalCommand(client, setKnowledgeAnswer);
+  const knowledgeCommand = usePortalCommand(client, answer => { setKnowledgeAnswer(answer); setCelebrateKey(value => value + 1); });
+  const [workflowHistory, setWorkflowHistory] = useState([]);
+  const [workflowSession, setWorkflowSession] = useState({ id: null, version: null });
+  const submittedWorkflowQueryRef = useRef('');
+  const workflowCommand = usePortalCommand(client, answer => {
+    if (answer?.conversation_id) {
+      setWorkflowSession({ id: answer.conversation_id, version: answer.conversation_version || 1 });
+    }
+    const usedQuery = submittedWorkflowQueryRef.current || query.trim();
+    setWorkflowHistory(prev => [...prev, { query: usedQuery, response: answer }]);
+    submittedWorkflowQueryRef.current = '';
+    setQuery('');
+    setCelebrateKey(value => value + 1);
+  });
+  const submitWorkflowPrompt = promptText => {
+    const clean = String(promptText || '').trim();
+    if (!clean || busy) return;
+    submittedWorkflowQueryRef.current = clean;
+    const turns = workflowHistory.slice(-3).flatMap(item => [
+      { role: 'user', content: item.query.slice(0, 2000) },
+      { role: 'assistant', content: String(item.response?.reply || '').slice(0, 2000) },
+    ]).filter(item => item.content);
+    workflowCommand.run('/assistant/workflow', {
+      query: clean,
+      unit_id: unitId || null,
+      history: turns,
+      ...(workflowSession.id ? { conversation_id: workflowSession.id } : {}),
+      ...(Number.isInteger(workflowSession.version) && workflowSession.version >= 1 ? { expected_version: workflowSession.version } : {}),
+    });
+  };
+  const resumeCommand = usePortalCommand(client, res => {
+    setWorkflowSession({ id: res.conversation_id, version: res.conversation_version });
+    setWorkflowHistory(prev => prev.map(entry =>
+      entry.response?.checkpoint?.checkpoint_id && entry.response.checkpoint.checkpoint_id === res.checkpoint?.checkpoint_id
+        ? { ...entry, response: { ...entry.response, checkpoint: res.checkpoint, reply: `${entry.response.reply}\n\n${res.reply}` } }
+        : entry,
+    ));
+    setCelebrateKey(value => value + 1);
+  });
   const askingKnowledge = mode === 'KNOWLEDGE' && options.data?.knowledge_enabled === true;
-  const busy = command.busy || knowledgeCommand.busy;
+  const usingWorkflow = mode === 'WORKFLOW' && options.data?.workflow_enabled === true;
+  const busy = command.busy || knowledgeCommand.busy || workflowCommand.busy || resumeCommand.busy;
   const row = result?.id === selected ? result : history.data?.items?.find(r => r.id === selected);
-  return <Page title="GreenAssistant" description={copyText("Tra cứu nguồn được công bố, xem hồ sơ và chuyển nội dung tới CSKH.")} onRefresh={history.refresh}>
+  return <Page title="GreenAssistant" description={copyText("Tra cứu nguồn được công bố, xem hồ sơ và chuyển nội dung tới CSKH.")} logo={<div className="assistant-page-logo"><GreenPet playWelcome thinking={busy} listening={query.trim().length > 0 && !busy} celebrateKey={celebrateKey} /></div>} onRefresh={history.refresh}>
     <State state={history} /><State state={options} /><State state={command} />
-    {!askingKnowledge && <Field label={copyText("Cuộc trao đổi")}><select value={selected} onChange={e => { contextRevision.current += 1; setSelected(e.target.value); setResult(null); }}><option value="">{copyText("Mở cuộc mới")}</option>{history.data?.items?.map(r => <option key={r.id} value={r.id}>{r.title}</option>)}</select></Field>}
+    {!askingKnowledge && !usingWorkflow && <Field label={copyText("Cuộc trao đổi")}><select value={selected} onChange={e => { contextRevision.current += 1; setSelected(e.target.value); setResult(null); }}><option value="">{copyText("Mở cuộc mới")}</option>{history.data?.items?.map(r => <option key={r.id} value={r.id}>{r.title}</option>)}</select></Field>}
     <form className="portal-form" onSubmit={e => {
       e.preventDefault();
       if (busy) return;
+      if (usingWorkflow) {
+        submitWorkflowPrompt(query);
+        return;
+      }
       if (askingKnowledge) {
         setKnowledgeAnswer(null);
         knowledgeCommand.run('/assistant/knowledge', { query, unit_id: unitId || null });
@@ -109,12 +199,14 @@ export function GroundedAssistantPanel({ client, unitId, roles = [] }) {
         record_source:record ? statusSource : null,record_id:record ? statusId : null,
         category_id:categoryId || null,conversation_id:row?.id || null,expected_version:row?.version || null});
     }}>
-      <Field label={copyText("Nội dung cần hỗ trợ")} required minLength={3} maxLength={askingKnowledge ? 1000 : 2000} value={query} onChange={e => setQuery(e.target.value)} />
+      <Field label={copyText("Nội dung cần hỗ trợ")} required minLength={usingWorkflow ? 1 : 3} maxLength={askingKnowledge ? 1000 : 2000} value={query} onChange={e => setQuery(e.target.value)} />
       <Field label={copyText("Thao tác")}><select value={mode} disabled={busy} onChange={e => {
+        userPickedMode.current = true;
         setKnowledgeAnswer(null);
         setMode(e.target.value);
       }}>
         {[
+          ...(options.data?.workflow_enabled ? [['WORKFLOW', copyText("Trò chuyện AI đa bước")]] : []),
           ...(options.data?.knowledge_enabled ? [['KNOWLEDGE', copyText("Hỏi nội quy")]] : []),
           ['SEARCH', 'Tra cứu sổ tay / quy định'], ['STATUS', 'Xem trạng thái yêu cầu / hồ sơ'],
           ['SUMMARY', 'Tóm tắt diễn biến'],
@@ -125,15 +217,57 @@ export function GroundedAssistantPanel({ client, unitId, roles = [] }) {
       {mode === 'STATUS' && statusField}
       {['SUMMARY','DRAFT'].includes(mode) && <Field label={copyText("Yêu cầu nguồn")}><select value={requestId} onChange={e => setRequestId(e.target.value)} required={mode !== 'DRAFT'}><option value="">{copyText("Chọn yêu cầu")}</option>{options.data?.requests?.map(r => <option key={r.id} value={r.id}>{copyText(r.label)}</option>)}</select></Field>}
       {mode === 'HANDOFF' && <Field label={copyText("Danh mục tiếp nhận")}><select value={categoryId} onChange={e => setCategoryId(e.target.value)} required><option value="">{copyText("Chọn danh mục")}</option>{options.data?.categories?.map(r => <option key={r.id} value={r.id}>{copyText(r.label)}</option>)}</select></Field>}
-      <button className="resident-primary" disabled={busy || mode === 'HANDOFF' && !unitId || mode === 'KNOWLEDGE' && !askingKnowledge}>
-        {askingKnowledge ? copyText("Hỏi nội quy") : mode === 'HANDOFF' ? copyText("Chuyển đến CSKH") : copyText("Tra cứu và lưu trao đổi")}
+      <button className="resident-primary" disabled={busy || mode === 'HANDOFF' && !unitId || mode === 'KNOWLEDGE' && !askingKnowledge || mode === 'WORKFLOW' && !usingWorkflow}>
+        {usingWorkflow ? copyText("Gửi câu hỏi AI") : askingKnowledge ? copyText("Hỏi nội quy") : mode === 'HANDOFF' ? copyText("Chuyển đến CSKH") : copyText("Tra cứu và lưu trao đổi")}
       </button>
       {mode === 'HANDOFF' && !unitId && <p>{copyText("Chọn căn hộ để chuyển yêu cầu đến CSKH.")}</p>}
     </form>
-    {askingKnowledge ? <div aria-live="polite">
+    {usingWorkflow ? <div aria-live="polite">
+      <State state={{ loading: workflowCommand.busy || resumeCommand.busy, error: workflowCommand.error || resumeCommand.error }} />
+      {workflowHistory.map((item, idx) => <article key={idx} className="surface portal-record" style={{ marginTop: 10 }}>
+        <h2>{item.query}</h2>
+        <p style={{ whiteSpace: 'pre-wrap' }}>{item.response.reply}</p>
+        <small>{`${copyText("Luồng xử lý")}: ${(item.response.routes || []).join(', ')} · ${item.response.evaluation?.status || 'VERIFIED'}${item.response.retrieval_strategy ? ` · ${item.response.retrieval_strategy}` : ''}`}</small>
+        {item.response.tool_cards?.length > 0 && <div style={{ marginTop: 8, display: 'grid', gap: 6 }}>
+          {item.response.tool_cards.map((card, cIdx) => <div key={`${card.tool_name}:${cIdx}`} className="surface" style={{ padding: '8px 10px' }}>
+            <strong>{card.title}</strong>
+            <p style={{ margin: '2px 0 0', fontSize: 13 }}>{card.summary}</p>
+          </div>)}
+        </div>}
+        {item.response.checkpoint?.status === 'COLLECTING_SLOTS' && item.response.checkpoint.available_units?.length > 0 && <div className="portal-inline-action" style={{ marginTop: 8, display: 'flex', gap: 6, flexWrap: 'wrap', alignItems: 'center' }}>
+          <small>{copyText("Chọn nhanh căn hộ để tiếp tục:")}</small>
+          {item.response.checkpoint.available_units.map(u => <button key={u.id} type="button" className="button-secondary" disabled={busy} onClick={() => submitWorkflowPrompt(u.unit_number)}>{u.unit_number}</button>)}
+        </div>}
+        {item.response.checkpoint?.status === 'AWAITING_APPROVAL' && workflowSession.id && <div className="portal-inline-action" style={{ marginTop: 8, display: 'flex', gap: 8, flexWrap: 'wrap' }}>
+          <button type="button" className="resident-primary" disabled={busy} onClick={() => resumeCommand.run('/assistant/workflow/resume', {
+            conversation_id: workflowSession.id,
+            expected_version: workflowSession.version || 1,
+            checkpoint_id: item.response.checkpoint.checkpoint_id,
+            decision: 'APPROVE',
+          })}>{copyText("Xác nhận tạo yêu cầu")}</button>
+          <button type="button" className="button-secondary" disabled={busy} onClick={() => resumeCommand.run('/assistant/workflow/resume', {
+            conversation_id: workflowSession.id,
+            expected_version: workflowSession.version || 1,
+            checkpoint_id: item.response.checkpoint.checkpoint_id,
+            decision: 'CANCEL',
+          })}>{copyText("Hủy đề xuất")}</button>
+        </div>}
+        {item.response.checkpoint?.status === 'EXECUTED' && item.response.checkpoint.created_request_code && <p style={{ marginTop: 6 }}><strong>{phrase("Đã tạo phiếu {0}", item.response.checkpoint.created_request_code)}</strong></p>}
+        {item.response.checkpoint?.status === 'CANCELLED' && <p style={{ marginTop: 6 }}><small>{copyText("Đã hủy đề xuất")}</small></p>}
+        {options.data?.translation_enabled === true && <AssistantReplyTranslation
+          key={`wf-${idx}-${item.response.detected_language || 'vi'}`}
+          client={client} text={item.response.reply} defaultLang={item.response.detected_language || 'en'} />}
+        {item.response.citations?.length > 0 && <ul>{item.response.citations.filter(c => ['portal_content', 'service_requests'].includes(c.source)).map((citation, cidx) =>
+          <CitationSource key={`${citation.id}:${cidx}`} index={cidx + 1} client={client} citation={citation} unitId={unitId} />
+        )}</ul>}
+      </article>)}
+    </div> : askingKnowledge ? <div aria-live="polite">
       <State state={{ loading: knowledgeCommand.busy, error: knowledgeCommand.error }} />
       {knowledgeAnswer && <article className="surface portal-record">
         <p style={{ whiteSpace: 'pre-wrap' }}>{copyText(knowledgeAnswer.reply)}</p>
+        {options.data?.translation_enabled === true && <AssistantReplyTranslation
+          key={`${knowledgeAnswer.reply}:${knowledgeAnswer.detected_language || 'vi'}`}
+          client={client} text={knowledgeAnswer.reply} defaultLang={knowledgeAnswer.detected_language || 'en'} />}
         {knowledgeAnswer.citations?.length > 0 && <ul>{knowledgeAnswer.citations.map((citation, index) =>
           <CitationSource key={`${citation.id}:${index}`} index={index + 1} client={client} citation={citation} unitId={unitId} />
         )}</ul>}
@@ -144,6 +278,6 @@ export function GroundedAssistantPanel({ client, unitId, roles = [] }) {
           setMode('HANDOFF');
         }}>{copyText("Chuyển tới người phụ trách")}</button>}
       </article>}
-    </div> : <Records items={row?.messages?.map((m,i) => ({...m,id:`${row.id}:${i}`}))}>{m => <><h2>{m.query}</h2><p style={{whiteSpace:'pre-wrap'}}>{assistantReplyCopy(m.reply)}</p><ul>{m.citations?.map(c => <CitationSource key={`${c.source}:${c.id}`} client={client} citation={c} unitId={unitId} />)}</ul>{m.needs_handoff && <button type="button" className="button-secondary" onClick={() => setMode('HANDOFF')}>{copyText("Chuyển tới người phụ trách")}</button>}</>}</Records>}
+    </div> : <Records items={row?.messages?.map((m,i) => ({...m,id:`${row.id}:${i}`}))}>{m => <><h2>{m.query}</h2><p style={{whiteSpace:'pre-wrap'}}>{assistantReplyCopy(m.reply)}</p>{options.data?.translation_enabled === true && <AssistantReplyTranslation client={client} text={m.reply} />}<ul>{m.citations?.map(c => <CitationSource key={`${c.source}:${c.id}`} client={client} citation={c} unitId={unitId} />)}</ul>{m.needs_handoff && <button type="button" className="button-secondary" onClick={() => setMode('HANDOFF')}>{copyText("Chuyển tới người phụ trách")}</button>}</>}</Records>}
   </Page>;
 }

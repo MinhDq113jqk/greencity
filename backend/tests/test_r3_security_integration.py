@@ -1,5 +1,6 @@
 """R3 AC-42/AC-43 acceptance tests against the disposable PostgreSQL cluster."""
 from datetime import UTC, datetime, timedelta
+import json
 import os
 from uuid import UUID, uuid4
 
@@ -9,7 +10,10 @@ from sqlalchemy.exc import DBAPIError
 
 from app.models.account import Account, AccountRole
 from app.models.building import Building
-from app.models.operations import IncidentEscalation, PatrolPoint, SecurityIncident, SecurityShift, SecurityShiftHandoff
+from app.models.operations import (
+    IncidentEscalation, PatrolPoint, PatrolWindow, SecurityIncident, SecurityShift, SecurityShiftHandoff, SecurityVisitorLog,
+)
+from app.services.local_assistant_client import LocalAssistantError
 from test_r2_integration import r2_case, with_key
 from auth_test_support import mint_session_token
 
@@ -601,6 +605,121 @@ def _transition(case, incident, actor, status, conclusion=None):
         headers=case["auth"][actor], json=payload,
     )
     return response
+
+
+@pytest.mark.parametrize("r2_case", ["independent_sessions"], indirect=True, scope="module")
+def test_security_handoff_draft_scopes_sources_and_falls_back_without_saving(security_case, monkeypatch):
+    case = security_case
+    client = case["client"]
+    scope = {"tenant_id": case["tenant"].id, "site_id": case["sites"][0].id, "building_id": case["buildings"][0].id}
+    start = datetime(2026, 5, 11, 16, tzinfo=UTC)  # 23:00 in Vietnam, with activity on both calendar days.
+    end = start + timedelta(hours=4)
+    as_of = end - timedelta(minutes=15)
+    assigned = case["guards"]["guard_a"].id
+    other = case["guards"]["guard_b"].id
+
+    with case["database"].get_session() as session:
+        shift = SecurityShift(**scope, assigned_to_id=assigned, scheduled_start_at=start, scheduled_end_at=end,
+                              status="IN_PROGRESS")
+        empty = SecurityShift(**scope, assigned_to_id=assigned, scheduled_start_at=end, scheduled_end_at=end + timedelta(hours=4))
+        session.add_all([shift, empty])
+        session.flush()
+        window = PatrolWindow(**scope, security_shift_id=shift.id, patrol_point_id=case["points"][0].id,
+                              window_start_at=start, window_end_at=start + timedelta(minutes=40), status="MISSED",
+                              missed_reason="Private note")
+        session.add(window)
+        session.flush()
+        visits = [SecurityVisitorLog(**scope, security_shift_id=shift.id, recorded_by_id=assigned,
+                                     visitor_name="PRIVATE_VISITOR", visit_purpose="PRIVATE_PURPOSE",
+                                     document_reference="PRIVATE_DOCUMENT", checked_in_at=seen_at)
+                  for seen_at in (start, start + timedelta(hours=2), start - timedelta(seconds=1), end)]
+        session.add_all(visits)
+        incident_rows = []
+        for label, window_id, actor, status in (("LINKED", window.id, assigned, "NEW"),
+                                                ("OTHER", None, other, "NEW"), ("CLOSED", None, assigned, "CLOSED")):
+            incident = SecurityIncident(**scope, patrol_window_id=window_id, code=f"TEST-{label}-{uuid4().hex[:5]}",
+                                        incident_type="SECURITY", severity="HIGH", status=status, title="Private title",
+                                        description="PRIVATE_INCIDENT", occurred_at=start + timedelta(hours=2), reported_by_id=actor)
+            session.add(incident)
+            incident_rows.append(incident)
+        session.flush()
+        request_data = {"shift_id": str(shift.id), "expected_version": shift.version}
+        empty_data = {"shift_id": str(empty.id), "expected_version": empty.version}
+        visit_ids = {str(visit.id) for visit in visits[:2]}
+        linked_id, other_id, _ = (str(row.id) for row in incident_rows)
+        patrol_id = str(window.id)
+        session.commit()
+
+    monkeypatch.setattr("app.api.security.utc_now", lambda: as_of)
+    monkeypatch.setattr(case["settings"], "ai_security_handoff_enabled", False)
+    endpoint = "/api/v1/ai/security/shift-handoff-summary"
+
+    def make(actor="guard_a", data=request_data):
+        return client.post(endpoint, headers=case["auth"][actor], json=data)
+
+    assert make().status_code == 503
+    monkeypatch.setattr(case["settings"], "ai_security_handoff_enabled", True)
+    assert client.get("/api/v1/security/dashboard", headers=case["auth"]["guard_a"]).json()["handoff_draft_enabled"]
+    assert make("guard_b").status_code == 404
+    assert make("foreign_guard").status_code == 404
+    assert make("cskh").status_code == 403
+    assert make(data=request_data | {"expected_version": 99}).status_code == 409
+
+    recipients = "/api/v1/security/assignees"
+    assert client.get(recipients, headers=case["auth"]["guard_a"], params={"building_id": scope["building_id"]}).status_code == 403
+    params = {"building_id": scope["building_id"], "shift_id": request_data["shift_id"]}
+    allowed = client.get(recipients, headers=case["auth"]["guard_a"], params=params)
+    assert allowed.status_code == 200 and {row["id"] for row in allowed.json()} == {str(assigned), str(other)}
+    assert client.get(recipients, headers=case["auth"]["guard_b"], params=params).status_code == 404
+    assert client.get(recipients, headers=case["auth"]["guard_a"], params=params | {"building_id": case["buildings"][1].id}).status_code == 404
+
+    class Model:
+        fail = False
+        invalid = False
+        calls = []
+
+        async def generate_content(self, prompt, **kwargs):
+            self.calls.append(json.loads(prompt))
+            assert "PRIVATE" not in prompt and kwargs["schema_name"] == "security_handoff_order"
+            if self.fail:
+                raise LocalAssistantError("Simulated offline server")
+            if self.invalid:
+                return '{"sections":["patrol","patrol","visitor"]}'
+            return '{"sections":["visitor","incident","patrol"]}'
+
+    model = Model()
+    monkeypatch.setattr(client.app.state, "local_assistant_client", model, raising=False)
+    success = make()
+    assert success.status_code == 200, success.text
+    assert success.headers["cache-control"] == "private, no-store"
+    result = success.json()
+    assert result["mode"] == "MODEL" and result["summary"].startswith("Đã ghi nhận 2 lượt khách")
+    assert model.calls == [{"patrol_completed": 0, "patrol_missed": 1, "patrol_scheduled": 0, "patrol_cancelled": 0,
+                            "visitors_recorded": 2, "incidents_open": 1, "incidents_high": 1,
+                            "available_sections": ["incident", "patrol", "visitor"]}]
+
+    def source_ids(draft):
+        return {group["kind"]: {row["id"] for row in group["items"]} for group in draft["sources"]}
+
+    assert source_ids(result) == {"patrol": {patrol_id}, "visitor": visit_ids, "incident": {linked_id}}
+    assert "PRIVATE" not in success.text
+    assert source_ids(make("director").json())["incident"] == {linked_id, other_id}
+    model.invalid = True
+    assert make().json()["mode"] == "RULES"
+    model.fail = True
+    fallback = make().json()
+    assert fallback["mode"] == "RULES" and fallback["summary"].startswith("Sự cố chưa đóng")
+    assert source_ids(fallback) == source_ids(result)
+    calls = len(model.calls)
+    empty_result = make(data=empty_data).json()
+    assert empty_result["mode"] == "RULES" and all(group["count"] == 0 for group in empty_result["sources"])
+    assert len(model.calls) == calls
+    assert client.get(f"/api/v1/security/shifts/{request_data['shift_id']}", headers=case["auth"]["guard_a"]).json()["handoffs"] == []
+    saved = client.post(f"/api/v1/security/shifts/{request_data['shift_id']}/handoffs",
+                        headers=with_key(case, "guard_a", "handoff-from-draft-001"),
+                        json={"received_by_id": str(other), "summary": fallback["summary"] + "\nĐã đối chiếu."})
+    assert saved.status_code == 201, saved.text
+    assert saved.json()["handoffs"][0]["summary"].endswith("Đã đối chiếu.")
 
 
 def test_ac42_security_shift_handoff_patrol_and_missed_exception(security_case):

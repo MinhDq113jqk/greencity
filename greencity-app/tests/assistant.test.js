@@ -1,7 +1,10 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import { fileURLToPath } from 'node:url';
 import { ASSISTANT_STORAGE_KEY, assistantAccountClearSignalKey, assistantReducer, clearAssistantHistory, clearAssistantHistoryForAccount, createAssistantState, createConversation, loadAssistantHistory, persistAssistantHistory, restoreAssistantState, shouldSendOnEnter } from '../src/data/assistantStore.js';
 import { requestAssistantReply } from '../src/services/greenAssistant.js';
+import { ASSISTANT_ANIMATIONS, resolveMascotState } from '../src/components/assistant/assistantMascot.js';
 
 const fresh = () => createAssistantState(createConversation('one', 1000));
 const user = { id: 'u1', role: 'user', text: 'Công việc quá hạn', status: 'complete', createdAt: 1001 };
@@ -135,4 +138,29 @@ test('assistant adapter sends only the question and AbortSignal to the authentic
 
   assert.equal(result, 'Câu trả lời từ backend');
   assert.deepEqual(calls, [{ message: '  Xin chào  ', options: { signal: controller.signal } }]);
+});
+
+test('assistant mascot registers all six GIF animations and every asset exists in public/', () => {
+  const expected = {
+    welcome: '/assistant-animations/01_chao_hoi.gif',
+    idle: '/assistant-animations/02_cho.gif',
+    hover: '/assistant-animations/03_vui_mung.gif',
+    listen: '/assistant-animations/04_lang_nghe.gif',
+    talk: '/assistant-animations/05_dang_noi.gif',
+    success: '/assistant-animations/06_hoan_thanh.gif',
+  };
+  for (const [key, src] of Object.entries(expected)) {
+    assert.equal(ASSISTANT_ANIMATIONS[key].src, src);
+    const filePath = fileURLToPath(new URL(`../public${src}`, import.meta.url));
+    assert.ok(fs.existsSync(filePath), `Missing animation asset ${filePath}`);
+  }
+});
+test('assistant mascot resolves animation state priority cleanly', () => {
+  assert.equal(resolveMascotState({}), 'idle');
+  assert.equal(resolveMascotState({ transient: 'hover' }), 'hover');
+  assert.equal(resolveMascotState({ transient: 'welcome' }), 'welcome');
+  assert.equal(resolveMascotState({ listening: true, transient: 'welcome' }), 'listen');
+  assert.equal(resolveMascotState({ listening: true, transient: 'success' }), 'success');
+  assert.equal(resolveMascotState({ thinking: true, listening: true, transient: 'success' }), 'talk');
+  assert.equal(resolveMascotState({ state: 'hover', thinking: true }), 'hover');
 });

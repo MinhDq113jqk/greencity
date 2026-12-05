@@ -94,6 +94,7 @@ class CommunityResponse(IdentityTimestampMixin, PortalScope, Base):
     __table_args__ = portal_scope(__tablename__) + (UniqueConstraint("content_id", "unit_id", name="uq_community_response_unit"),)
     content_id: Mapped[UUID] = mapped_column(ForeignKey("greencity.portal_content.id"))
     answer: Mapped[str] = mapped_column(String(2000))
+    survey_comment: Mapped[str | None] = mapped_column(String(1000))
     quantity: Mapped[int] = mapped_column(Integer, default=1)
     status: Mapped[str] = mapped_column(String(24), default="CONFIRMED")
 

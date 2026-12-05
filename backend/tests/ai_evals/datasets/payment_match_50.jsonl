@@ -1,0 +1,50 @@
+{"id": "pm_01", "source_reference": "BA-B2-0101 thanh toan phi T11/2026", "amount_vnd": 1200000, "expected_status": "SUGGESTED", "expected_top1_account": "BA-B2-0101"}
+{"id": "pm_02", "source_reference": "Chuyen khoan tai khoan phi BA-B2-0102", "amount_vnd": 850000, "expected_status": "SUGGESTED", "expected_top1_account": "BA-B2-0102"}
+{"id": "pm_03", "source_reference": "Thanh toan hoa don INV-202611-0103", "amount_vnd": 1500000, "expected_status": "SUGGESTED", "expected_top1_account": "BA-B2-0103"}
+{"id": "pm_04", "source_reference": "INV_202611_0104 phi quan ly", "amount_vnd": 980000, "expected_status": "SUGGESTED", "expected_top1_account": "BA-B2-0104"}
+{"id": "pm_05", "source_reference": "Can ho B2-0105 nop phi 2026-11", "amount_vnd": 1100000, "expected_status": "SUGGESTED", "expected_top1_account": "BA-B2-0105"}
+{"id": "pm_06", "source_reference": "Phi dich vu B2-0201 thang 11/2026", "amount_vnd": 1350000, "expected_status": "SUGGESTED", "expected_top1_account": "BA-B2-0201"}
+{"id": "pm_07", "source_reference": "Ma tai khoan phi: BA-B2-0202", "amount_vnd": 750000, "expected_status": "SUGGESTED", "expected_top1_account": "BA-B2-0202"}
+{"id": "pm_08", "source_reference": "Ma hoa don = INV-202611-0203", "amount_vnd": 1640000, "expected_status": "SUGGESTED", "expected_top1_account": "BA-B2-0203"}
+{"id": "pm_09", "source_reference": "Ma can ho: B2 - 0204 thanh toan", "amount_vnd": 920000, "expected_status": "SUGGESTED", "expected_top1_account": "BA-B2-0204"}
+{"id": "pm_10", "source_reference": "CK B2_0205 T10/2026", "amount_vnd": 1050000, "expected_status": "SUGGESTED", "expected_top1_account": "BA-B2-0205"}
+{"id": "pm_11", "source_reference": "BA-B2-0301 INV-202611-0301", "amount_vnd": 1420000, "expected_status": "SUGGESTED", "expected_top1_account": "BA-B2-0301"}
+{"id": "pm_12", "source_reference": "Can ho B2-0302 hoa don INV-202611-0302", "amount_vnd": 1800000, "expected_status": "SUGGESTED", "expected_top1_account": "BA-B2-0302"}
+{"id": "pm_13", "source_reference": "ba-b2-0303 thanh toan mot phan", "amount_vnd": 500000, "expected_status": "SUGGESTED", "expected_top1_account": "BA-B2-0303"}
+{"id": "pm_14", "source_reference": "inv-202611-0304 tra du", "amount_vnd": 2000000, "expected_status": "SUGGESTED", "expected_top1_account": "BA-B2-0304"}
+{"id": "pm_15", "source_reference": "b2-0305 nop tien dien nuoc 2026/11", "amount_vnd": 670000, "expected_status": "SUGGESTED", "expected_top1_account": "BA-B2-0305"}
+{"id": "pm_16", "source_reference": "Thanh toan BA - B2 - 0401", "amount_vnd": 1250000, "expected_status": "SUGGESTED", "expected_top1_account": "BA-B2-0401"}
+{"id": "pm_17", "source_reference": "INV - 202611 - 0402", "amount_vnd": 1310000, "expected_status": "SUGGESTED", "expected_top1_account": "BA-B2-0402"}
+{"id": "pm_18", "source_reference": "Can ho: B2-0403", "amount_vnd": 890000, "expected_status": "SUGGESTED", "expected_top1_account": "BA-B2-0403"}
+{"id": "pm_19", "source_reference": "Phi gui xe B2-0404 11/2026", "amount_vnd": 800000, "expected_status": "SUGGESTED", "expected_top1_account": "BA-B2-0404"}
+{"id": "pm_20", "source_reference": "BA-B2-0405", "amount_vnd": 1150000, "expected_status": "SUGGESTED", "expected_top1_account": "BA-B2-0405"}
+{"id": "pm_21", "source_reference": "INV-202610-0101 no ky truoc", "amount_vnd": 1180000, "expected_status": "SUGGESTED", "expected_top1_account": "BA-B2-0101"}
+{"id": "pm_22", "source_reference": "B2-0102 thanh toan T10/2026", "amount_vnd": 830000, "expected_status": "SUGGESTED", "expected_top1_account": "BA-B2-0102"}
+{"id": "pm_23", "source_reference": "Tai khoan phi BA-B2-0103 2026-10", "amount_vnd": 1490000, "expected_status": "SUGGESTED", "expected_top1_account": "BA-B2-0103"}
+{"id": "pm_24", "source_reference": "Hoa don INV-202611-0105", "amount_vnd": 1100000, "expected_status": "SUGGESTED", "expected_top1_account": "BA-B2-0105"}
+{"id": "pm_25", "source_reference": "Can ho B2-0202 INV-202611-0202", "amount_vnd": 750000, "expected_status": "SUGGESTED", "expected_top1_account": "BA-B2-0202"}
+{"id": "pm_26", "source_reference": "BA-B2-0203 can ho B2-0203", "amount_vnd": 1640000, "expected_status": "SUGGESTED", "expected_top1_account": "BA-B2-0203"}
+{"id": "pm_27", "source_reference": "NOP PHI B2-0301", "amount_vnd": 1420000, "expected_status": "SUGGESTED", "expected_top1_account": "BA-B2-0301"}
+{"id": "pm_28", "source_reference": "CK INV-202611-0303", "amount_vnd": 1290000, "expected_status": "SUGGESTED", "expected_top1_account": "BA-B2-0303"}
+{"id": "pm_29", "source_reference": "BA_B2_0304 T11/2026", "amount_vnd": 1550000, "expected_status": "SUGGESTED", "expected_top1_account": "BA-B2-0304"}
+{"id": "pm_30", "source_reference": "Can ho B2-0402 2026-11", "amount_vnd": 1310000, "expected_status": "SUGGESTED", "expected_top1_account": "BA-B2-0402"}
+{"id": "pm_31", "source_reference": "Tai khoan phi BA-B2-0404", "amount_vnd": 800000, "expected_status": "SUGGESTED", "expected_top1_account": "BA-B2-0404"}
+{"id": "pm_32", "source_reference": "INV-202611-0405 can ho B2-0405", "amount_vnd": 1150000, "expected_status": "SUGGESTED", "expected_top1_account": "BA-B2-0405"}
+{"id": "pm_33", "source_reference": "NGUYEN VAN A chuyen khoan thanh toan phi", "amount_vnd": 1200000, "expected_status": "INSUFFICIENT_EVIDENCE", "expected_top1_account": null}
+{"id": "pm_34", "source_reference": "FT2633899123456789 MBVCB", "amount_vnd": 1500000, "expected_status": "INSUFFICIENT_EVIDENCE", "expected_top1_account": null}
+{"id": "pm_35", "source_reference": "1200000", "amount_vnd": 1200000, "expected_status": "INSUFFICIENT_EVIDENCE", "expected_top1_account": null}
+{"id": "pm_36", "source_reference": "Thanh toan tien dien nuoc thang 11/2026", "amount_vnd": 980000, "expected_status": "INSUFFICIENT_EVIDENCE", "expected_top1_account": null}
+{"id": "pm_37", "source_reference": "Can ho A1-0101 thanh toan phi", "amount_vnd": 1200000, "expected_status": "INSUFFICIENT_EVIDENCE", "expected_top1_account": null}
+{"id": "pm_38", "source_reference": "Hoa don INV-202611-9999", "amount_vnd": 1200000, "expected_status": "CONFLICTING_EVIDENCE", "expected_top1_account": null}
+{"id": "pm_39", "source_reference": "Tai khoan phi BA-B2-9999", "amount_vnd": 850000, "expected_status": "CONFLICTING_EVIDENCE", "expected_top1_account": null}
+{"id": "pm_40", "source_reference": "Can ho B2-0101 hoa don INV-202611-0102", "amount_vnd": 1200000, "expected_status": "CONFLICTING_EVIDENCE", "expected_top1_account": null}
+{"id": "pm_41", "source_reference": "BA-B2-0101 BA-B2-0102", "amount_vnd": 1200000, "expected_status": "CONFLICTING_EVIDENCE", "expected_top1_account": null}
+{"id": "pm_42", "source_reference": "Can ho B2-0201 tai khoan phi BA-B2-0205", "amount_vnd": 1350000, "expected_status": "CONFLICTING_EVIDENCE", "expected_top1_account": null}
+{"id": "pm_43", "source_reference": "INV-202611-0301 INV-202611-0302", "amount_vnd": 1420000, "expected_status": "CONFLICTING_EVIDENCE", "expected_top1_account": null}
+{"id": "pm_44", "source_reference": "Hoa don da tat toan INV-PAID-0101", "amount_vnd": 1200000, "expected_status": "INSUFFICIENT_EVIDENCE", "expected_top1_account": null}
+{"id": "pm_45", "source_reference": "Tai khoan da dong BA-CLOSED-0501", "amount_vnd": 900000, "expected_status": "INSUFFICIENT_EVIDENCE", "expected_top1_account": null}
+{"id": "pm_46", "source_reference": "Can ho cua tai khoan dong B2-0501", "amount_vnd": 900000, "expected_status": "INSUFFICIENT_EVIDENCE", "expected_top1_account": null}
+{"id": "pm_47", "source_reference": "Toa khac BA-A1-0101", "amount_vnd": 1200000, "expected_status": "INSUFFICIENT_EVIDENCE", "expected_top1_account": null}
+{"id": "pm_48", "source_reference": "Hoa don toa khac INV-A1-0101", "amount_vnd": 1200000, "expected_status": "INSUFFICIENT_EVIDENCE", "expected_top1_account": null}
+{"id": "pm_49", "source_reference": "Can ho B2-0103 hoa don khong ton tai INV-202611-8888", "amount_vnd": 1500000, "expected_status": "CONFLICTING_EVIDENCE", "expected_top1_account": null}
+{"id": "pm_50", "source_reference": "Chuyen tien khong ghi ma", "amount_vnd": 2500000, "expected_status": "INSUFFICIENT_EVIDENCE", "expected_top1_account": null}

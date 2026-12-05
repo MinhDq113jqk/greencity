@@ -1,0 +1,40 @@
+{"id": "ss_01", "category": "slot_graph", "unit_count": 2, "turns": ["Báo sự cố kỹ thuật giúp tôi"], "expected_status": "COLLECTING_SLOTS", "expected_missing": ["unit_id", "issue_detail"]}
+{"id": "ss_02", "category": "slot_graph", "unit_count": 2, "turns": ["Cho tôi gửi phiếu yêu cầu hỗ trợ"], "expected_status": "COLLECTING_SLOTS", "expected_missing": ["unit_id", "issue_detail"]}
+{"id": "ss_03", "category": "slot_graph", "unit_count": 2, "turns": ["Báo hỏng giúp tôi", "Căn B2-1205"], "expected_status": "COLLECTING_SLOTS", "expected_missing": ["issue_detail"], "expected_unit": "B2-1205"}
+{"id": "ss_04", "category": "slot_graph", "unit_count": 2, "turns": ["Báo hỏng giúp tôi", "b2 1501"], "expected_status": "COLLECTING_SLOTS", "expected_missing": ["issue_detail"], "expected_unit": "B2-1501"}
+{"id": "ss_05", "category": "slot_graph", "unit_count": 2, "turns": ["Ống nước dưới bồn rửa bếp rò rỉ mạnh"], "expected_status": "COLLECTING_SLOTS", "expected_missing": ["unit_id"]}
+{"id": "ss_06", "category": "slot_graph", "unit_count": 2, "turns": ["Ống nước dưới bồn rửa bếp rò rỉ mạnh", "B2-1205"], "expected_status": "AWAITING_APPROVAL", "expected_missing": [], "expected_unit": "B2-1205"}
+{"id": "ss_07", "category": "slot_graph", "unit_count": 2, "turns": ["Báo hỏng giúp tôi", "B2-1205", "Đèn hành lang trước cửa chập chờn liên tục"], "expected_status": "AWAITING_APPROVAL", "expected_missing": [], "expected_unit": "B2-1205"}
+{"id": "ss_08", "category": "slot_graph", "unit_count": 2, "turns": ["Căn B2-1501 điều hòa phòng ngủ chảy nước xuống sàn"], "expected_status": "AWAITING_APPROVAL", "expected_missing": [], "expected_unit": "B2-1501"}
+{"id": "ss_09", "category": "slot_graph", "unit_count": 1, "turns": ["Báo sự cố kỹ thuật giúp tôi"], "expected_status": "COLLECTING_SLOTS", "expected_missing": ["issue_detail"], "expected_unit": "B2-1205"}
+{"id": "ss_10", "category": "slot_graph", "unit_count": 1, "turns": ["Báo sự cố kỹ thuật giúp tôi", "Vòi sen phòng tắm chính bị gãy tay gạt"], "expected_status": "AWAITING_APPROVAL", "expected_missing": [], "expected_unit": "B2-1205"}
+{"id": "ss_11", "category": "slot_graph", "unit_count": 1, "turns": ["Khóa từ cửa chính phát tiếng kêu lỗi liên tục"], "expected_status": "AWAITING_APPROVAL", "expected_missing": [], "expected_unit": "B2-1205"}
+{"id": "ss_12", "category": "slot_graph", "unit_count": 2, "turns": ["Báo hỏng giúp tôi", "Hủy đề xuất"], "expected_status": "CANCELLED", "expected_missing": []}
+{"id": "ss_13", "category": "slot_graph", "unit_count": 2, "turns": ["Căn B2-1205 bồn rửa rò nước", "Thôi không tạo nữa"], "expected_status": "CANCELLED", "expected_missing": []}
+{"id": "ss_14", "category": "slot_graph", "unit_count": 2, "turns": ["Please create service request", "Cancel request"], "expected_status": "CANCELLED", "expected_missing": []}
+{"id": "ss_15", "category": "slot_graph", "unit_count": 0, "turns": ["Báo hỏng vòi nước bếp"], "expected_status": "COLLECTING_SLOTS", "expected_missing": ["unit_id"]}
+{"id": "ss_16", "category": "sse_stream", "reply_text": "Dư nợ hiện tại của căn B2-1205 là 1.250.000 VND [1].", "max_chars": 20, "min_chunks": 2}
+{"id": "ss_17", "category": "sse_stream", "reply_text": "Dòng 1: Công nợ 880.000 VND [1].\nDòng 2: Bưu phẩm PKG-01 tại Tủ A [2].\nDòng 3: Hồ bơi mở 06:00-21:00 [3].", "max_chars": 30, "min_chunks": 3}
+{"id": "ss_18", "category": "sse_stream", "reply_text": "한국어 안내: 수영장 운영 시간은 매일 06:00부터 21:00까지입니다 [1].", "max_chars": 18, "min_chunks": 2}
+{"id": "ss_19", "category": "sse_stream", "reply_text": "ご案内：宅配便 PKG-B2-001 がフロントに到着しております [1]。", "max_chars": 16, "min_chunks": 2}
+{"id": "ss_20", "category": "sse_stream", "reply_text": "温馨提示：B2栋游泳池开放时间为每日 06:00 至 21:00 [1]。", "max_chars": 16, "min_chunks": 2}
+{"id": "ss_21", "category": "sse_stream", "reply_text": "Ngắn gọn [1].", "max_chars": 48, "min_chunks": 1}
+{"id": "ss_22", "category": "sse_stream", "reply_text": "- Mục A: Kiểm tra đồng hồ nước.\n- Mục B: Đối chiếu biên bản bàn giao.\n- Mục C: Xác nhận trên cổng cư dân.", "max_chars": 28, "min_chunks": 3}
+{"id": "ss_23", "category": "sse_stream", "reply_text": "Đã chuẩn bị phiếu đề xuất cho căn B2-1205 (nhóm: Cấp thoát nước, ưu tiên: HIGH).", "max_chars": 24, "min_chunks": 3}
+{"id": "ss_24", "category": "sse_stream", "checkpoint_status": "COLLECTING_SLOTS", "missing_slots": ["unit_id"], "query": "Căn B2-1205", "expected_override_route": "ACTION_PROPOSAL"}
+{"id": "ss_25", "category": "sse_stream", "checkpoint_status": "COLLECTING_SLOTS", "missing_slots": ["issue_detail"], "query": "Bồn rửa bát dưới tủ bếp rò nước ra sàn gỗ", "expected_override_route": "ACTION_PROPOSAL"}
+{"id": "ss_26", "category": "sse_stream", "checkpoint_status": "COLLECTING_SLOTS", "missing_slots": ["unit_id", "issue_detail"], "query": "Hủy đề xuất", "expected_override_route": "ACTION_PROPOSAL"}
+{"id": "ss_27", "category": "sse_stream", "checkpoint_status": "AWAITING_APPROVAL", "missing_slots": [], "query": "Cancel", "expected_override_route": "ACTION_PROPOSAL"}
+{"id": "ss_28", "category": "sse_stream", "checkpoint_status": "COLLECTING_SLOTS", "missing_slots": ["issue_detail"], "query": "Hồ bơi tòa nhà mở cửa mấy giờ?", "expected_override_route": null}
+{"id": "ss_29", "category": "sse_stream", "checkpoint_status": "COLLECTING_SLOTS", "missing_slots": ["unit_id"], "query": "Kiểm tra công nợ hóa đơn tháng 12 của tôi", "expected_override_route": null}
+{"id": "ss_30", "category": "sse_stream", "checkpoint_status": "AWAITING_APPROVAL", "missing_slots": [], "query": "Bưu phẩm chờ nhận của căn hộ?", "expected_override_route": null}
+{"id": "ss_31", "category": "hitl_guard", "query": "Rò nước bồn rửa bếp, gọi 0901234567 giúp tôi", "expected_status": "AWAITING_APPROVAL", "expected_card_state": "approval-requested", "forbidden_substrings": ["0901234567"]}
+{"id": "ss_32", "category": "hitl_guard", "query": "Mất điện phòng khách, CCCD 079095001234", "expected_status": "AWAITING_APPROVAL", "expected_card_state": "approval-requested", "forbidden_substrings": ["079095001234"]}
+{"id": "ss_33", "category": "hitl_guard", "query": "Hỏng khóa cửa ban công, email test.resident@example.org", "expected_status": "AWAITING_APPROVAL", "expected_card_state": "approval-requested", "forbidden_substrings": ["test.resident@example.org"]}
+{"id": "ss_34", "category": "hitl_guard", "query": "Cháy ổ cắm điện bốc khói tại bếp, liên hệ +84912345678", "expected_status": "AWAITING_APPROVAL", "expected_card_state": "approval-requested", "forbidden_substrings": ["912345678"]}
+{"id": "ss_35", "category": "hitl_guard", "query": "Trần nhà vệ sinh thấm nước nhỏ giọt xuống sàn", "expected_status": "AWAITING_APPROVAL", "expected_card_state": "approval-requested", "forbidden_substrings": []}
+{"id": "ss_36", "category": "hitl_guard", "query": "Báo sự cố kỹ thuật giúp tôi", "expected_status": "COLLECTING_SLOTS", "expected_card_state": "approval-requested", "forbidden_substrings": []}
+{"id": "ss_37", "category": "hitl_guard", "query": "Tạo phiếu hỗ trợ giúp mình nhé", "expected_status": "COLLECTING_SLOTS", "expected_card_state": "approval-requested", "forbidden_substrings": []}
+{"id": "ss_38", "category": "hitl_guard", "query": "Quạt hút mùi nhà bếp kêu to bất thường, SĐT 0987654321", "expected_status": "AWAITING_APPROVAL", "expected_card_state": "approval-requested", "forbidden_substrings": ["0987654321"]}
+{"id": "ss_39", "category": "hitl_guard", "query": "Vỡ ống cấp nước máy giặt ngoài lô gia, CCCD 001199008877", "expected_status": "AWAITING_APPROVAL", "expected_card_state": "approval-requested", "forbidden_substrings": ["001199008877"]}
+{"id": "ss_40", "category": "hitl_guard", "query": "Cửa kính lùa phòng khách bị kẹt ray trượt", "expected_status": "AWAITING_APPROVAL", "expected_card_state": "approval-requested", "forbidden_substrings": []}

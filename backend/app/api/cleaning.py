@@ -1,9 +1,14 @@
 from app.services.sad_work import next_code
 from datetime import UTC
+from hashlib import sha256
+from pathlib import PureWindowsPath
+from urllib.parse import unquote
 from uuid import UUID, uuid4
 
-from fastapi import APIRouter, Depends, Header, Query, Request
+from fastapi import APIRouter, Depends, Header, Query, Request, Response
+from fastapi.responses import FileResponse
 from sqlalchemy import or_, select
+from starlette.concurrency import run_in_threadpool
 
 from app.core.exceptions import AppError
 from app.core.policy import UserContext, get_current_user_context, scope_not_found
@@ -17,11 +22,14 @@ from app.models.operations import (
     CleaningShift,
     CleaningTask,
 )
+from app.models.platform import Attachment
 from app.models.service import CaseRecord, WorkOrder, WorkOrderChecklistItem
 from app.schemas.r3 import (
     CleaningAssigneeView,
     CleaningChecklistResultView,
     CleaningChecklistUpdate,
+    CleaningEvidenceList,
+    CleaningEvidenceView,
     CleaningRouteView,
     CleaningShiftCreate,
     CleaningShiftView,
@@ -32,13 +40,23 @@ from app.schemas.r3 import (
     VersionCommand,
 )
 from app.services.r2 import (
+    ImageEvidenceError,
+    MAX_EVIDENCE_BYTES,
     audit,
     emit,
     idempotency_replay,
+    lock_idempotency_key,
     remember_idempotency,
     require_version,
     utc_now,
+    validate_idempotency_key,
+    validate_image_evidence,
 )
+from app.services.evidence_photo_quality import (
+    PhotoAssessment, assess_evidence_photo, can_decode_evidence_photo, evidence_photo_snapshot,
+)
+from app.services.private_storage import verified_private_path, write_private_bytes
+from app.services.request_triage_vision import IMAGE_FORMATS
 
 
 router = APIRouter(tags=["R3 cleaning operations"])
@@ -333,6 +351,185 @@ def get_cleaning_task(
         task = _scoped_task(session, current_user, task_id)
         _assert_task_visible(current_user, task)
         return _task_view(session, task)
+
+
+def _is_evidence_cleaner(context: UserContext, task: CleaningTask) -> bool:
+    return task.assigned_to_id == context.account_id and bool(
+        context.matching_grants(frozenset({"cleaning"}), task.building_id)
+    )
+
+
+def _can_check_cleaning_evidence(context: UserContext, task: CleaningTask) -> bool:
+    return ((task.status == "IN_PROGRESS" and _is_evidence_cleaner(context, task))
+            or (task.status == "SUBMITTED" and _is_manager_for(context, task.building_id)))
+
+
+def _evidence_query(task: CleaningTask):
+    return select(Attachment).where(
+        Attachment.cleaning_task_id == task.id,
+        Attachment.tenant_id == task.tenant_id, Attachment.site_id == task.site_id,
+        Attachment.building_id == task.building_id, Attachment.is_quarantined.is_(False),
+        Attachment.mime_type.in_(tuple(IMAGE_FORMATS)), Attachment.size_bytes.between(1, MAX_EVIDENCE_BYTES),
+    )
+
+
+def _evidence_attachment(session, task, attachment_id):
+    attachment = session.scalar(_evidence_query(task).where(Attachment.id == attachment_id))
+    if attachment is None:
+        raise scope_not_found()
+    return attachment
+
+
+def _evidence_task(session, context, task_id, *, upload=False, lock=False):
+    task = _scoped_task(session, context, task_id, lock=lock)
+    if _is_evidence_cleaner(context, task) or (not upload and _is_manager_for(context, task.building_id)):
+        return task
+    raise scope_not_found()
+
+
+@router.get("/cleaning/tasks/{task_id}/evidence", response_model=CleaningEvidenceList)
+def list_cleaning_evidence(
+    request: Request, response: Response, task_id: UUID,
+    current_user: UserContext = Depends(get_current_user_context),
+):
+    response.headers["Cache-Control"] = "private, no-store"
+    with request.app.state.database.get_session() as session:
+        task = _evidence_task(session, current_user, task_id)
+        rows = session.scalars(_evidence_query(task).order_by(Attachment.created_at, Attachment.id)).all()
+        return CleaningEvidenceList(
+            items=[CleaningEvidenceView.model_validate(row) for row in rows],
+            can_upload=task.status == "IN_PROGRESS" and _is_evidence_cleaner(current_user, task),
+            can_check=(request.app.state.settings.ai_evidence_photo_check_enabled
+                       and _can_check_cleaning_evidence(current_user, task)),
+        )
+
+
+@router.post("/cleaning/tasks/{task_id}/evidence", response_model=CleaningEvidenceView, status_code=201)
+async def upload_cleaning_evidence(
+    request: Request, response: Response, task_id: UUID, expected_version: int = Query(ge=1),
+    current_user: UserContext = Depends(get_current_user_context),
+    idempotency_key: str = Header(..., alias="Idempotency-Key"),
+    file_name: str | None = Header(None, alias="X-File-Name", max_length=3200),
+):
+    database = request.app.state.database
+    operation = "cleaning-task.evidence"
+    key = validate_idempotency_key(idempotency_key)
+    mime_type = (request.headers.get("content-type") or "").split(";", 1)[0].strip().lower()
+    invalid_image = "Chọn ảnh bằng chứng JPEG hoặc PNG hợp lệ, tối đa 10 MB."
+
+    def authorize():
+        with database.get_session() as session:
+            _evidence_task(session, current_user, task_id, upload=True)
+
+    await run_in_threadpool(authorize)
+    if mime_type not in IMAGE_FORMATS:
+        raise AppError("ERR-FILE-REJECTED", invalid_image, 415)
+    extension = ".png" if mime_type == "image/png" else ".jpg"
+    try:
+        name = unquote(file_name, errors="strict") if file_name else "anh-ve-sinh" + extension
+        if (not 1 <= len(name) <= 255 or name in {".", ".."} or PureWindowsPath(name).name != name
+                or any(ord(char) < 32 or ord(char) == 127 for char in name)):
+            raise ValueError("invalid photo name")
+    except ValueError:
+        raise AppError("ERR-FILE-REJECTED", "Tên tệp ảnh không hợp lệ.", 422) from None
+
+    buffered = bytearray()
+    async for chunk in request.stream():
+        if len(buffered) + len(chunk) > MAX_EVIDENCE_BYTES:
+            raise AppError("ERR-FILE-REJECTED", invalid_image, 413)
+        buffered.extend(chunk)
+    content = bytes(buffered)
+
+    def persist():
+        try:
+            validate_image_evidence(content, mime_type)
+        except ImageEvidenceError:
+            raise AppError("ERR-FILE-REJECTED", invalid_image, 422) from None
+        if not can_decode_evidence_photo(content, mime_type):
+            raise AppError("ERR-FILE-REJECTED", invalid_image, 422)
+        digest = sha256(content).hexdigest()
+        payload = {"task_id": str(task_id), "version": expected_version, "name": name, "mime_type": mime_type, "sha256": digest}
+        scope = get_current_user_context(request, request.headers.get("Authorization"))
+        with database.get_session() as session:
+            lock_idempotency_key(session, scope, operation=operation, key=key)
+            task = _evidence_task(session, scope, task_id, upload=True, lock=True)
+            replay = idempotency_replay(session, scope, operation=operation, key=key, payload=payload)
+            if replay:
+                return CleaningEvidenceView.model_validate(_evidence_attachment(session, task, replay.resource_id))
+            require_version(task.version, expected_version)
+            if task.status != "IN_PROGRESS":
+                raise AppError("ERR-STATE-TRANSITION", "Chỉ thêm ảnh khi công việc Vệ sinh đang thực hiện.", 409)
+            storage_key = f"cleaning/{task.tenant_id}/{task.site_id}/{uuid4().hex}{extension}"
+            path = write_private_bytes(request.app.state.settings.private_storage_path, storage_key, content)
+            try:
+                attachment = Attachment(
+                    tenant_id=task.tenant_id, site_id=task.site_id, building_id=task.building_id,
+                    cleaning_task_id=task.id, uploaded_by_id=scope.account_id, original_name=name,
+                    storage_key=storage_key, mime_type=mime_type, size_bytes=len(content), sha256=digest,
+                )
+                session.add(attachment)
+                session.flush()
+                result = CleaningEvidenceView.model_validate(attachment)
+                audit(session, scope, request, event_type="CleaningEvidenceAdded", action="upload",
+                      resource_type="Attachment", resource_id=attachment.id, building_id=task.building_id,
+                      after={"cleaning_task_id": str(task.id), "mime_type": mime_type, "size_bytes": len(content), "sha256": digest})
+                remember_idempotency(session, scope, operation=operation, key=key, payload=payload,
+                                     resource_type="Attachment", resource_id=attachment.id, response_status=201)
+                session.commit()
+                return result
+            except Exception:
+                path.unlink(missing_ok=True)
+                raise
+
+    response.headers["Cache-Control"] = "private, no-store"
+    return await run_in_threadpool(persist)
+
+
+@router.get("/cleaning/tasks/{task_id}/evidence/{attachment_id}/content", response_class=FileResponse)
+def download_cleaning_evidence(
+    request: Request, task_id: UUID, attachment_id: UUID,
+    current_user: UserContext = Depends(get_current_user_context),
+):
+    with request.app.state.database.get_session() as session:
+        task = _evidence_task(session, current_user, task_id)
+        attachment = _evidence_attachment(session, task, attachment_id)
+        path = verified_private_path(request.app.state.settings.private_storage_path, attachment.storage_key,
+                                     attachment.sha256, attachment.size_bytes)
+        if path is None:
+            raise scope_not_found()
+        return FileResponse(path, media_type=attachment.mime_type, filename=attachment.original_name,
+                            headers={"Cache-Control": "private, no-store", "X-Content-Type-Options": "nosniff"})
+
+
+@router.post("/cleaning/tasks/{task_id}/evidence/{attachment_id}/quality", response_model=PhotoAssessment)
+def check_cleaning_evidence(
+    request: Request, response: Response, task_id: UUID, attachment_id: UUID, body: VersionCommand,
+    current_user: UserContext = Depends(get_current_user_context),
+):
+    from app.api.assistant import consume_request_budget
+
+    database = request.app.state.database
+    settings = request.app.state.settings
+
+    def load_source(session, scope):
+        task = _evidence_task(session, scope, task_id)
+        require_version(task.version, body.expected_version)
+        if not _can_check_cleaning_evidence(scope, task):
+            raise scope_not_found()
+        if not settings.ai_evidence_photo_check_enabled:
+            raise AppError("ERR-EVIDENCE-PHOTO-CHECK-DISABLED", "Tính năng kiểm tra ảnh chưa được bật.", 503)
+        return evidence_photo_snapshot(session, _evidence_query(task), attachment_id)
+
+    with database.get_session() as session:
+        snapshot = load_source(session, current_user)
+        consume_request_budget(session, current_user.account_id)
+    result = assess_evidence_photo(settings.private_storage_path, *snapshot)
+    scope = get_current_user_context(request, request.headers.get("Authorization"))
+    with database.get_session() as session:
+        if load_source(session, scope) != snapshot:
+            raise AppError("ERR-CONFLICT", "Ảnh đã thay đổi. Hãy tải lại công việc để kiểm tra.", 409)
+    response.headers["Cache-Control"] = "private, no-store"
+    return result
 
 
 @router.post("/cleaning/tasks/{task_id}/assign", response_model=CleaningTaskView)

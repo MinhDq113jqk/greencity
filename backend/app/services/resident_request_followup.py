@@ -11,6 +11,7 @@ from app.models.resident_portal import PortalRequestMessage
 from app.models.service import CaseRecord, ServiceRequest, WorkOrder
 from app.schemas.r2 import ResidentRecheckView
 from app.schemas.resident_service_requests import PreviousRequestResult
+from app.services.cleaning_request_evidence import cleaning_result_photo
 from app.services.outbox import enqueue_notification
 
 
@@ -53,12 +54,13 @@ def notify_request_followup(session, context, request, row, template, *, request
                 'service_request_id': str(row.id), 'unit_id': str(row.unit_id)})
 
 
-def result_photo(session, context, row, attachment_id):
-    return session.scalar(select(Attachment).join(WorkOrder, WorkOrder.id == Attachment.work_order_id).where(
+def result_photo(session, context, row, attachment_id, *, published=False):
+    photo = session.scalar(select(Attachment).join(WorkOrder, WorkOrder.id == Attachment.work_order_id).where(
         Attachment.id == attachment_id, *context.scope_conditions(Attachment), Attachment.building_id == row.building_id,
         Attachment.mime_type.in_(('image/png', 'image/jpeg')), Attachment.is_quarantined.is_(False),
         *context.scope_conditions(WorkOrder), WorkOrder.building_id == row.building_id,
         WorkOrder.service_request_id == row.id, WorkOrder.status.in_(('COMPLETED', 'CLOSED'))))
+    return photo if photo is not None else cleaning_result_photo(session, row, attachment_id, current_only=not published)
 
 
 def result_publications(context, row):
@@ -77,7 +79,7 @@ def published_request_result(session, context, row):
         return None
     saved = event.after_data
     photo_id = saved.get('resident_photo_id')
-    photo = result_photo(session, context, row, UUID(photo_id)) if photo_id else None
+    photo = result_photo(session, context, row, UUID(photo_id), published=True) if photo_id else None
     summary = saved.get('resident_result')
     if not (summary or photo):
         return None
@@ -92,7 +94,7 @@ def previous_request_results(session, context, row):
         photo_id = event.after_data.get('resident_photo_id')
         if event.after_data.get('closed_at') == current or not (summary or photo_id):
             continue
-        photo = result_photo(session, context, row, UUID(photo_id)) if photo_id else None
+        photo = result_photo(session, context, row, UUID(photo_id), published=True) if photo_id else None
         if summary or photo:
             results.append(PreviousRequestResult(id=event.id, published_at=event.created_at,
                                                  summary=summary, photo_id=photo.id if photo else None))
@@ -103,7 +105,7 @@ def published_result_photo(session, context, row, attachment_id):
     published = session.scalar(result_publications(context, row).where(
         AuditEvent.after_data['resident_photo_id'].as_string() == str(attachment_id),
     ).limit(1))
-    return result_photo(session, context, row, attachment_id) if published else None
+    return result_photo(session, context, row, attachment_id, published=True) if published else None
 
 
 RECHECK_EVENT = 'ResidentRequestRecheck'

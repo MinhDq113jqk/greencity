@@ -28,6 +28,7 @@ export function LocationLookup({ client, label, selected, onSelect, buildings, f
   const [category, setCategory] = useState(nodeKind ? 'node' : 'unit');
   const [buildingId, setBuildingId] = useState('');
   const [value, setValue] = useState('');
+  const [prefixSearch, setPrefixSearch] = useState(false);
   const [result, setResult] = useState(null);
   const [state, setState] = useState({});
   const pending = useRef(null);
@@ -48,7 +49,11 @@ export function LocationLookup({ client, label, selected, onSelect, buildings, f
     try {
       const building_id = fixedBuildingId || buildingId || undefined;
       const data = category === 'unit'
-        ? await client.lookupUnits({ code: query, building_id }, { signal: controller.signal })
+        ? await client.lookupUnits({
+          code: query,
+          building_id,
+          ...(prefixSearch ? { prefix: true, page_size: 15 } : {}),
+        }, { signal: controller.signal })
         : await client.portalGet('/property/nodes/search', {
           value: query, building_id, kind: nodeKind, active_only: nodeKind ? true : undefined,
         }, { signal: controller.signal });
@@ -93,6 +98,7 @@ export function LocationLookup({ client, label, selected, onSelect, buildings, f
         </Field>
         <button type="button" className="button-secondary" disabled={!value.trim() || state.loading} onClick={search}>{copyText('Tra cứu')}</button>
       </div>
+      {category === 'unit' && <label className="portal-help"><input type="checkbox" checked={prefixSearch} onChange={event => { setPrefixSearch(event.target.checked); reset(); }} /> {copyText('Tìm theo tiền tố mã căn (ví dụ: A-12)')}</label>}
       <State state={state} />
       {result && <LocationResults result={result} onSelect={row => { reset(); onSelect(row); }} />}
     </>}

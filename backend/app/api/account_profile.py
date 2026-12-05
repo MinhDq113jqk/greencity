@@ -10,8 +10,10 @@ from app.core.policy import UserContext, get_current_user_context, scope_not_fou
 from app.core.security import verify_password
 from app.models.account import Account
 from app.models.account_parking import AccountEmailChange, AccessReview
-from app.schemas.account_parking import AccountProfileInput, EmailChangeInput, EmailConfirm, AccessReviewInput, ReviewDecision
+from app.models.person import Person
+from app.schemas.account_parking import AccountLanguageInput, AccountProfileInput, EmailChangeInput, EmailConfirm, AccessReviewInput, ReviewDecision
 from app.services.account_control import token_digest, revoke_sessions, is_tenant_admin
+from app.services.person_contacts import mask_email
 from app.services.portal_mail import require_smtp, send_email_verification
 from app.services.r2 import audit, utc_now, require_version
 from app.services.resident_portal import command, scope_values, view
@@ -35,7 +37,10 @@ def reauthenticate(account, password):
 
 
 def profile_view(account):
-    return {k: getattr(account, k) for k in ('id', 'username', 'full_name', 'email', 'email_verified_at', 'profile_version')}
+    return {
+        **{k: getattr(account, k) for k in ('id', 'username', 'full_name', 'email', 'email_verified_at', 'profile_version')},
+        'preferred_language': getattr(account, 'preferred_language', None) or 'vi',
+    }
 
 
 @router.get('/account-profile')
@@ -56,6 +61,21 @@ def update_profile(body: AccountProfileInput, request: Request, context: UserCon
         audit(session, context, request, event_type='AccountProfileChanged', action='update', resource_type='Account',
             resource_id=account.id, building_id=None, after={'profile_version': account.profile_version})
         session.commit(); return profile_view(account)
+
+
+@router.post('/account-profile/language')
+def update_preferred_language(body: AccountLanguageInput, request: Request,
+                              context: UserContext = Depends(get_current_user_context)):
+    with request.app.state.database.get_session() as session:
+        account = own_account(session, context)
+        previous = getattr(account, 'preferred_language', None) or 'vi'
+        account.preferred_language = body.preferred_language
+        if previous != body.preferred_language:
+            audit(session, context, request, event_type='AccountLanguageChanged', action='update',
+                resource_type='Account', resource_id=account.id, building_id=None,
+                before={'preferred_language': previous}, after={'preferred_language': body.preferred_language})
+        session.commit()
+        return profile_view(account)
 
 
 @router.post('/account-profile/email/request')
@@ -102,6 +122,13 @@ def confirm_email(body: EmailConfirm, request: Request, context: UserContext = D
             or not secrets.compare_digest(row.token_hash or '', token_digest('email-change', body.request_id, body.token))):
             raise AppError('ERR-EMAIL-TOKEN', 'Mã xác minh không hợp lệ, thông tin đã thay đổi hoặc mã hết hạn.', 400)
         account.email = row.email; account.email_verified_at = utc_now(); account.profile_version += 1
+        if account.person_id is not None:
+            person = session.scalar(select(Person).where(
+                Person.id == account.person_id, Person.tenant_id == account.tenant_id
+            ).with_for_update())
+            if person is not None:
+                person.email = row.email
+                person.email_masked = mask_email(row.email)
         row.status = 'USED'; row.token_hash = None
         revoke_sessions(session, account)
         audit(session, context, request, event_type='AccountEmailChanged', action='confirm', resource_type='Account',

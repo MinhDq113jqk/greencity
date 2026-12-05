@@ -16,27 +16,40 @@ export function ContentExecution({ client, row, unitId, manager, onDone }) {
   const [open, setOpen] = useState(false); const [title, setTitle] = useState(row.title); const [body, setBody] = useState(row.body); const [reason, setReason] = useState('');
   const [participants, setParticipants] = useState(''); const [basis, setBasis] = useState('');
   const [decisions, setDecisions] = useState([{ key: 'D1', title: '', owner_id: '', due_at: '' }]);
+  const editsDraft = ['DRAFT', 'REJECTED', 'APPROVED'].includes(row.status);
+  const [publishAt, setPublishAt] = useState(() => localDateTime(editsDraft ? row.publish_at : new Date()));
   const [useForAssistant, setUseForAssistant] = useState(row.policy?.assistant_knowledge === true);
   const [startsAt, setStartsAt] = useState(() => localDateTime(row.starts_at));
   const [endsAt, setEndsAt] = useState(() => localDateTime(row.ends_at));
   const guide = row.kind === 'GUIDE' && !row.unit_id;
   const history = usePortalData(client, `/content/${row.id}/chain`, { unit_id: unitId }, open);
+  const hasReplacement = history.data?.items.some(item => item.previous_id === row.id);
+  const canRevise = ['DRAFT', 'REJECTED', 'PUBLISHED', 'CLOSED'].includes(row.status)
+    || (row.kind === 'GUIDE' && ['APPROVED', 'WITHDRAWN'].includes(row.status));
+  const revisionTitle = {
+    DRAFT: 'Sửa bản nháp',
+    REJECTED: 'Sửa bản nháp',
+    APPROVED: 'Sửa và trình duyệt lại',
+  }[row.status] || 'Tạo bản thay thế để trình duyệt';
   const options = usePortalData(client, '/completion-options', { building_id: row.building_id }, open && manager);
   const command = usePortalCommand(client, () => { history.refresh(); onDone?.(); });
   return <section className="portal-detail"><button type="button" className="button-secondary" aria-expanded={open} onClick={() => setOpen(v => !v)}>{copyText("Phiên bản & quyết định")}</button>{open && <>
     <State state={history} /><State state={command} /><Records items={history.data?.items}>{r => <><h3>{r.title}</h3><Badge status={r.status} /><p>{r.change_reason || copyText("Công bố đầu tiên")} · {when(r.publish_at)}</p></>}</Records>
-    {manager && ['DRAFT', 'REJECTED', 'PUBLISHED', 'CLOSED'].includes(row.status) && <form className="portal-form" onSubmit={e => {
+    {manager && canRevise && !hasReplacement && <form className="portal-form" onSubmit={e => {
       e.preventDefault();
       const content = { ...contentFields(row), title, body, publish_at: new Date().toISOString() };
       if (guide) {
+        content.publish_at = editsDraft && publishAt === localDateTime(row.publish_at)
+          ? row.publish_at : new Date(publishAt).toISOString();
         content.policy = { ...row.policy, assistant_knowledge: useForAssistant };
         content.starts_at = startsAt ? new Date(startsAt).toISOString() : null;
         content.ends_at = endsAt ? new Date(endsAt).toISOString() : null;
       }
       command.run(`/content/${row.id}/revision`, { expected_version: row.version, reason, content });
     }}>
-      <h3>{['DRAFT', 'REJECTED'].includes(row.status) ? copyText("Sửa bản nháp") : copyText("Tạo bản thay thế để trình duyệt")}</h3><Field label={copyText("Tiêu đề")} required minLength={3} maxLength={200} value={title} onChange={e => setTitle(e.target.value)} /><Field label={copyText("Nội dung")}><textarea required minLength={3} maxLength={20000} value={body} onChange={e => setBody(e.target.value)} /></Field>
+      <h3>{copyText(revisionTitle)}</h3><Field label={copyText("Tiêu đề")} required minLength={3} maxLength={200} value={title} onChange={e => setTitle(e.target.value)} /><Field label={copyText("Nội dung")}><textarea required minLength={3} maxLength={20000} value={body} onChange={e => setBody(e.target.value)} /></Field>
       {guide && <>
+        <Field label={copyText("Thời điểm công bố")} type="datetime-local" required value={publishAt} onChange={e => setPublishAt(e.target.value)} />
         <Field label={copyText("Hiệu lực từ")} type="datetime-local" value={startsAt} onChange={e => setStartsAt(e.target.value)} />
         <Field label={copyText("Hết hiệu lực lúc")} type="datetime-local" value={endsAt} onChange={e => setEndsAt(e.target.value)} />
         <label><input type="checkbox" checked={useForAssistant} onChange={e => setUseForAssistant(e.target.checked)} /> {copyText("Dùng làm nguồn cho GreenAssistant")}</label>

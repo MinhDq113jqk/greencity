@@ -7,7 +7,8 @@ from uuid import UUID, uuid4
 from fastapi import APIRouter, Depends, Header, Request
 from fastapi.encoders import jsonable_encoder
 from fastapi.responses import Response
-from sqlalchemy import func, select
+from sqlalchemy import func, select, text
+from starlette.concurrency import run_in_threadpool
 from app.core.exceptions import AppError
 from app.core.policy import UserContext, get_current_user_context, scope_not_found
 from app.models.operational_control import (ParkingSlot, VisitorParking, CardBlank, IntegrationEndpoint,
@@ -19,8 +20,10 @@ from app.schemas.portal_control import AccessCardInput
 from app.services.r2 import require_version, utc_now
 from app.services.resident_portal import command, scoped, scope_values, staff_conditions, unit_for, view, resident
 from app.services.operational_control import building_scope, load, event, state, data_model, as_uuid, MANAGEMENT, SECURITY, TECHNICAL
+from app.services.community_summary import MIN_COMMENTS, summarize_comments
 
 router = APIRouter(prefix='/portal/control', tags=['Operational control'])
+community_ai_router = APIRouter(tags=['Community survey analysis'])
 
 
 @router.get('/catalog')
@@ -68,7 +71,7 @@ def access_cards(request: Request, context: UserContext = Depends(get_current_us
 def create_access_card(body: AccessCardInput, request: Request, context: UserContext = Depends(get_current_user_context), key: str = Header(..., alias='Idempotency-Key')):
     def execute(session):
         building_scope(session, context, body.building_id, SECURITY)
-        unit = unit_for(session, context, body.unit_id, roles=SECURITY)
+        unit = unit_for(session, context, body.unit_id, roles=SECURITY, lock=True)
         if unit.building_id != body.building_id or any(not 1 <= len(a) <= 80 for a in body.areas):
             raise AppError('ERR-CONTROL-INPUT', 'Căn hoặc khu vực cấp thẻ không phù hợp.', 422)
         row = ResidentCredential(**scope_values(context, unit), vehicle_id=None, code='GC-'+uuid4().hex.upper(),
@@ -384,8 +387,9 @@ def delivery_action(identifier: UUID, body: PortalAction, request: Request, cont
 
 @router.post('/content/{identifier}/responses', status_code=201)
 def community_response(identifier: UUID, body: CommunityAnswer, request: Request, context: UserContext = Depends(get_current_user_context), key: str = Header(..., alias='Idempotency-Key')):
+    comment = (body.survey_comment or '').strip() or None
     def execute(session):
-        context.assert_role('resident'); unit = unit_for(session, context, body.unit_id, 'documents', owner=False)
+        context.assert_role('resident'); unit = unit_for(session, context, body.unit_id, 'documents', owner=False, lock=True)
         row = session.scalar(select(PortalContent).where(PortalContent.id == identifier, *context.scope_conditions(PortalContent)).with_for_update())
         now = utc_now()
         if row is None or row.status != 'PUBLISHED' or row.publish_at > now or row.kind not in ('EVENT', 'SURVEY', 'VOTE') or row.building_id not in (None, unit.building_id) or row.unit_id not in (None, unit.id):
@@ -395,21 +399,26 @@ def community_response(identifier: UUID, body: CommunityAnswer, request: Request
         if row.kind == 'VOTE':
             if not row.policy.get('confirmed_rule_reference'):
                 raise AppError('ERR-POLICY-INCOMPLETE', 'Chưa xác nhận quy trình biểu quyết.', 409)
-            unit_for(session, context, body.unit_id, 'documents', owner=True)
+            unit_for(session, context, body.unit_id, 'documents', owner=True, lock=True)
         if row.kind in ('SURVEY', 'VOTE') and body.answer not in row.policy.get('options', []):
             raise AppError('ERR-CONTROL-INPUT', 'Lựa chọn ngoài danh sách công bố.', 422)
+        if comment and row.kind != 'SURVEY':
+            raise AppError('ERR-CONTROL-INPUT', 'Chỉ khảo sát mới nhận ý kiến bổ sung.', 422)
         if session.scalar(select(CommunityResponse.id).where(CommunityResponse.content_id == row.id, CommunityResponse.unit_id == unit.id)):
             raise AppError('ERR-CONFLICT', 'Căn hộ đã có phản hồi.', 409)
         count = session.scalar(select(func.coalesce(func.sum(CommunityResponse.quantity), 0)).where(CommunityResponse.content_id == row.id)) or 0
         if row.kind == 'EVENT' and row.policy.get('capacity') and count + body.quantity > row.policy['capacity']:
             raise AppError('ERR-CAPACITY', 'Sự kiện đã đủ số người đăng ký.', 409)
-        response = CommunityResponse(**scope_values(context, unit), content_id=row.id, answer=body.answer, quantity=body.quantity if row.kind == 'EVENT' else 1)
+        response = CommunityResponse(**scope_values(context, unit), content_id=row.id, answer=body.answer,
+                                     quantity=body.quantity if row.kind == 'EVENT' else 1, survey_comment=comment)
         session.add(response); return response, 'documents'
-    return command(request, context, key, 'community.respond', {'id': str(identifier), **body.model_dump(mode='json')}, execute, roles=MANAGEMENT)
+    return command(request, context, key, 'community.respond', {'id': str(identifier), **body.model_dump(mode='json', exclude={'survey_comment'}),
+                   **({'survey_comment': comment} if comment else {})}, execute, roles=MANAGEMENT)
 
 
 @router.get('/content/{identifier}/responses')
-def community_results(identifier: UUID, request: Request, unit_id: UUID | None = None, context: UserContext = Depends(get_current_user_context)):
+def community_results(identifier: UUID, request: Request, unit_id: UUID | None = None, building_id: UUID | None = None,
+                      context: UserContext = Depends(get_current_user_context)):
     with request.app.state.database.get_session() as session:
         if resident(context):
             unit = unit_for(session, context, unit_id, 'documents')
@@ -419,9 +428,72 @@ def community_results(identifier: UUID, request: Request, unit_id: UUID | None =
             conditions = (CommunityResponse.unit_id == unit.id,)
         else:
             row = load(session, context, PortalContent, identifier, MANAGEMENT)
-            conditions = ()
-        rows = session.scalars(select(CommunityResponse).where(CommunityResponse.content_id == row.id, *conditions)).all()
-        return {'items': [view(r) for r in rows], 'totals': {a: sum(r.quantity for r in rows if r.answer == a) for a in sorted({r.answer for r in rows})}}
+            conditions = survey_building_conditions(session, context, row, building_id)
+        rows = session.scalars(select(CommunityResponse).where(CommunityResponse.content_id == row.id,
+                                                              *context.scope_conditions(CommunityResponse), *conditions)).all()
+        return {'items': [view(r) for r in rows], 'totals': {a: sum(r.quantity for r in rows if r.answer == a) for a in sorted({r.answer for r in rows})},
+                'can_summarize': not resident(context) and row.kind == 'SURVEY' and row.status in ('PUBLISHED', 'CLOSED')
+                and request.app.state.settings.ai_community_summary_enabled}
+
+
+def survey_building_conditions(session, context, row, building_id):
+    conditions = staff_conditions(context, CommunityResponse, MANAGEMENT)
+    if building_id is None:
+        return conditions
+    building_scope(session, context, building_id, MANAGEMENT)
+    if row.building_id not in (None, building_id):
+        raise scope_not_found()
+    return (*conditions, CommunityResponse.building_id == building_id)
+
+
+@community_ai_router.post('/ai/community/{content_id}/summarize-responses')
+async def community_summary(content_id: UUID, request: Request, response: Response, building_id: UUID | None = None,
+                            context: UserContext = Depends(get_current_user_context)):
+    from app.api.assistant import consume_request_budget
+
+    database = request.app.state.database
+
+    def collect(actor):
+        with database.get_session() as session:
+            session.execute(text('SET TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY'))
+            row = load(session, actor, PortalContent, content_id, MANAGEMENT)
+            if row.kind != 'SURVEY' or row.status not in ('PUBLISHED', 'CLOSED'):
+                raise scope_not_found()
+            if not request.app.state.settings.ai_community_summary_enabled:
+                raise AppError('ERR-FEATURE-DISABLED', 'Tính năng tổng hợp khảo sát chưa được bật.', 503)
+            conditions = survey_building_conditions(session, actor, row, building_id)
+            answers = session.execute(select(CommunityResponse.answer, CommunityResponse.survey_comment).where(
+                *actor.scope_conditions(CommunityResponse), CommunityResponse.content_id == row.id, *conditions,
+            ).order_by(CommunityResponse.id)).all()
+            return list(row.policy.get('options', [])), answers
+
+    options, answers = await run_in_threadpool(collect, context)
+    comments = [item.survey_comment for item in answers if item.survey_comment]
+    client = getattr(request.app.state, 'local_assistant_client', None)
+    if client is not None and len(comments) >= MIN_COMMENTS:
+        def reserve():
+            with database.get_session() as session:
+                consume_request_budget(session, context.account_id)
+        try:
+            await run_in_threadpool(reserve)
+        except AppError as error:
+            if error.code != 'ERR-ASSISTANT-THROTTLED':
+                raise
+            client = None
+    result = await summarize_comments(client, comments, getattr(request.state, 'correlation_id', None))
+
+    def latest():
+        actor = get_current_user_context(request, request.headers.get('Authorization'))
+        return collect(actor)
+
+    if await run_in_threadpool(latest) != (options, answers):
+        raise AppError('ERR-CONFLICT', 'Kết quả khảo sát vừa thay đổi. Hãy tổng hợp lại.', 409)
+    totals = {option: 0 for option in options}
+    for answer, _ in answers:
+        totals[answer] = totals.get(answer, 0) + 1
+    response.headers['Cache-Control'] = 'private, no-store'
+    return {'responses': len(answers), 'comments': len(comments),
+            'options': [{'label': key, 'count': count} for key, count in totals.items()], **result}
 
 
 @router.get('/templates')

@@ -1,5 +1,6 @@
 """Test exact meter digit parsing and the scoped photo preview with a model double."""
 
+from base64 import b64decode
 from datetime import UTC, date, datetime
 from decimal import Decimal
 from io import BytesIO
@@ -17,6 +18,7 @@ from app.models.operational_control import Meter, MeterReading
 from app.models.unit import Unit
 from app.services.local_assistant_client import LocalAssistantError
 from app.services.meter_photo import MeterPhotoObservation, compare_meter_photo
+from app.services.request_triage_vision import prepare_image_for_local_model
 from auth_test_support import mint_session_token
 from test_step1_fee_proration import concurrent_case
 from test_steps4_5 import act, approve, controlled_case, create, record
@@ -52,6 +54,34 @@ def test_model_digits_require_an_exact_display(display, red, expected):
 def test_unit_comes_from_the_label_in_the_photo(label, expected):
     observation = MeterPhotoObservation(register=None, red_digits=None, unit=label, serial=None)
     assert observation.observed_unit() == expected
+
+
+@pytest.mark.parametrize(("register", "unit", "expected"), [
+    ("000123.4 kWh", "kWh", "123.4"),
+    ("000123.47 kW·h", "KWH", "123.47"),
+    ("000123.4 m³", "m3", "123.4"),
+    ("000123.4 kWh", "m³", None),
+    ("000123.4 kWh", None, None),
+    ("000123,4 kWh", "kWh", None),
+    ("000123.4 kWh note", "kWh", None),
+])
+def test_register_suffix_must_agree_with_the_recognized_unit(register, unit, expected):
+    observation = MeterPhotoObservation(register=register, red_digits="45", unit=unit, serial=None)
+    value = observation.value()
+    assert value is None if expected is None else str(value) == expected
+
+
+def test_ocr_uses_visible_pixels_of_transparent_image():
+    source = Image.new("RGBA", (160, 120), (0, 0, 0, 0))
+    ImageDraw.Draw(source).rectangle((50, 35, 110, 85), fill=(0, 0, 0, 255))
+    with BytesIO() as stream:
+        source.save(stream, "PNG")
+        prepared = prepare_image_for_local_model(stream.getvalue(), "image/png", max_edge=80)
+    assert prepared is not None
+    with Image.open(BytesIO(b64decode(prepared.split(",", 1)[1]))) as sent:
+        assert sent.size == (80, 60)
+        assert min(sent.getpixel((10, 10))) >= 245
+        assert max(sent.getpixel((40, 30))) <= 10
 
 
 @pytest.mark.skipif(os.getenv('GREENCITY_ISOLATED_SECURITY_TESTS') != '1', reason='Disposable PostgreSQL required')
@@ -216,11 +246,9 @@ def test_meter_photo_is_scoped_and_only_suggests_values(controlled_case, monkeyp
         'value': '112.0400', 'evidence_reference': 'SYN-PHOTO-OUTSIDE-UNIT',
     }, 'cskh')
     assert outside_reading.status_code == 409 and outside_reading.json()['error']['code'] == 'ERR-METER-UNIT'
-    options = client.get('/api/v1/portal/operations/meters/reading-options', headers=headers['checker'],
-                         params={'building_id': building_id, 'unit_id': str(case['unit'].id)})
-    assert options.status_code == 200, options.text
-    option = next(option for option in options.json()['items'] if option['id'] == meter['id'])
-    assert (option['unit_id'], option['version'], option['serial']) == (str(case['unit'].id), 1, meter['serial'])
+    options = client.get('/api/v1/portal/operations/options', headers=headers['checker']).json()
+    option = next(option for option in options['operational_meters'] if option['id'] == meter['id'])
+    assert (option['unit_id'], option['status'], option['serial']) == (str(case['unit'].id), 'ACTIVE', meter['serial'])
     assert read(mime='application/pdf').status_code == 415
     assert read(content=b'invalid PNG').status_code == 422
     assert read(content=b'x' * (5 * 1024 * 1024 + 1)).status_code == 413
@@ -234,6 +262,7 @@ def test_meter_photo_is_scoped_and_only_suggests_values(controlled_case, monkeyp
     }))
     with case['database'].get_session() as session:
         corrected_version = session.get(MeterReading, UUID(reading['id'])).version
+    fake.display = '000112.0370 m³'
     fake.unit, fake.serial = 'm³', f" {meter['serial'].upper()} "
     response = read(unit_id=case['unit'].id)
     assert response.status_code == 200, response.text
@@ -244,6 +273,7 @@ def test_meter_photo_is_scoped_and_only_suggests_values(controlled_case, monkeyp
     )
     assert result['reference_value'] == '112.0310' and result['previous_read_on'] == '2025-01-05'
     assert result['observed_unit'] == 'M3' and result['observed_serial'] == meter['serial'].upper()
+    fake.display = '0001120370'
     fake.unit, fake.serial = 'kWh', 'SYN-WRONG-SERIAL'
     wrong_photo = read().json()
     assert wrong_photo['status'] == 'NEEDS_RECHECK'

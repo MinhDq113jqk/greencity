@@ -27,6 +27,25 @@ fs.mkdirSync(output, { recursive: true });
   const cutoff = '2026-09-15T02:00:00Z';
   const incidentId = randomUUID();
   const bldgId = randomUUID();
+  const briefMode = process.argv.includes('--executive-brief');
+  let failBriefOptions = briefMode;
+  const briefBuilding = randomUUID();
+  const briefCalls = [];
+  const briefSourceCalls = [];
+  const briefCutoff = '2026-09-17T09:00:00Z';
+  const previousBriefCutoff = '2026-09-10T09:00:00Z';
+  const taskReworkMetric = 'weekly_cleaning_task_rework';
+  const requestReworkMetric = 'weekly_cleaning_request_rework';
+  const growingCategoryId = randomUUID();
+  const cleaningTask = {
+    id: randomUUID(), shift_id: randomUUID(), route_id: randomUUID(), route_code: 'VE-SINH-01', route_name: 'Tuyến sảnh',
+    area_id: randomUUID(), area_code: 'SANH', area_name: 'Sảnh chung cần làm lại', tenant_id: randomUUID(), site_id: siteId,
+    building_id: bldgId, status: 'REWORK_REQUIRED', scheduled_start_at: cutoff, scheduled_end_at: briefCutoff,
+    submitted_at: briefCutoff, version: 2, checklist: [],
+  };
+  const priorCleaningRequestId = randomUUID();
+  const cleaningLookups = [];
+  let failCleaningLists = false;
   const recheckRequestId = randomUUID();
   const recheckPhotoId = randomUUID();
   const recheckPhoto = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+aPwoAAAAASUVORK5CYII=', 'base64');
@@ -38,6 +57,10 @@ fs.mkdirSync(output, { recursive: true });
     priority: 'MEDIUM', status: 'CLOSED', sla_started_at: cutoff, sla_deadline: cutoff, version: 5,
     resident_recheck: { id: randomUUID(), state: 'PENDING', requested_at: cutoff, photo_id: recheckPhotoId,
       message: 'Đèn vẫn chớp tắt sau khi thay bóng.' },
+  };
+  const recheckSignal = {
+    code: 'RECHECK_PENDING', since: recheckRequest.resident_recheck.requested_at,
+    source_id: recheckRequest.resident_recheck.id, reason: recheckRequest.resident_recheck.message,
   };
   let recheckDecisions = 0;
   let inspectionOrder;
@@ -103,7 +126,7 @@ fs.mkdirSync(output, { recursive: true });
       const queues = role === 'director' ? { billing_review: 1, outstanding_debt: 15400000, debtor_accounts: 3 }
         : role === 'technical_lead' ? { unassigned_orders: 6, assignments_pending: 1, pending_acceptance: 2, team_orders: 3 }
           : role === 'security' ? { patrol_waiting: 1, security_active: 1 }
-            : role === 'cskh' ? { request_recheck: Number(!inspectionOrder) } : {};
+            : role === 'cskh' ? { request_attention: Number(!inspectionOrder), request_recheck: Number(!inspectionOrder) } : {};
       return respond({
         role, queues, as_of: cutoff,
         previous_productivity: role === 'director' ? { billing_outcomes: 1 } : {},
@@ -136,16 +159,18 @@ fs.mkdirSync(output, { recursive: true });
         total = 1;
         items = [{ ...base, id: patrolId, target_id: guardShiftId, reference: patrol.patrol_point_code, title: patrol.patrol_point_name,
           status: patrol.status, starts_at: patrol.window_start_at, due_at: patrol.window_end_at }];
-      } else if (key === 'request_recheck' && !inspectionOrder) {
+      } else if (['request_attention', 'request_recheck'].includes(key) && !inspectionOrder) {
         total = 1;
         items = [{ ...base, id: recheckRequest.id, target_id: recheckRequest.id, reference: recheckRequest.code,
           title: recheckRequest.title, status: recheckDecisions ? 'RECHECK_TO_DISPATCH' : 'RECHECK_PENDING',
-          priority: recheckRequest.priority }];
+          priority: recheckRequest.priority, attention_signals: [recheckSignal] }];
       }
       return respond({ key, page: pageNumber, page_size: 5, total, items });
     }
     const staffRequestPath = `/api/v1/service-requests/${recheckRequest.id}`;
-    if (url.pathname === staffRequestPath) return respond(recheckRequest);
+    if (url.pathname === staffRequestPath) return respond({
+      ...recheckRequest, attention_signals: inspectionOrder ? [] : [recheckSignal],
+    });
     if (url.pathname === `${staffRequestPath}/assignees`) return respond([]);
     if (url.pathname === `${staffRequestPath}/work-orders`) {
       if (request.method() === 'GET') return respond(inspectionOrder ? [inspectionOrder] : []);
@@ -270,6 +295,42 @@ fs.mkdirSync(output, { recursive: true });
       return respond({ items: [], as_of: url.searchParams.get('as_of') });
     }
 
+    if (url.pathname.endsWith('/ai/reports/executive-briefing')) {
+      const buildings = [{ id: bldgId, code: 'A', name: 'Tòa A' }, { id: briefBuilding, code: 'B', name: 'Tòa B' }];
+      if (request.method() === 'GET') {
+        if (failBriefOptions) return respond({ error: { code: 'ERR-SYSTEM', message: 'Temporary failure' } }, 503);
+        return respond({ enabled: briefMode, current_week_start: '2026-09-14', buildings: briefMode ? buildings : [] });
+      }
+      const body = request.postDataJSON();
+      briefCalls.push(body);
+      const alternate = body.building_id === briefBuilding;
+      return respond({
+        building: buildings.find(building => building.id === body.building_id),
+        week_start: body.week_start, week_end: '2026-09-20', as_of: briefCutoff, previous_as_of: previousBriefCutoff,
+        facts: [{ metric: 'sla_overdue', current: '2', previous: '1' },
+          { metric: 'maintenance_due', current: '0', previous: '1' },
+          { metric: 'open_incidents', current: '2', previous: '0' },
+          { metric: 'ar_debt', current: '300000', previous: '100000' },
+          { metric: taskReworkMetric, current: '1', previous: '0' },
+          { metric: requestReworkMetric, current: '0', previous: '1' },
+          { metric: 'sla_overdue_rate', current: '5000', previous: '2500' },
+          { metric: 'weekly_request_increase', current: '2', previous: '1',
+            category_id: growingCategoryId, category_name: 'Thang máy' },
+          { metric: 'weekly_debt_recovery', current: '4000', previous: '—' },
+          { metric: 'weekly_high_incidents', current: '1', previous: '0' }],
+        mode: alternate ? 'RULES' : 'MODEL', priorities: ['open_incidents', 'sla_overdue'],
+      });
+    }
+
+    if (briefMode && url.pathname.includes('/cleaning/')) {
+      cleaningLookups.push(url.pathname);
+      if (url.pathname.endsWith(`/cleaning/tasks/${cleaningTask.id}`)) return respond(cleaningTask);
+      if (failCleaningLists) return respond({ error: { code: 'ERR-SYSTEM', message: 'Temporary failure' } }, 503);
+      if (url.pathname.endsWith('/cleaning/tasks')) return respond({ items: [cleaningTask,
+        { ...cleaningTask, id: randomUUID(), area_name: 'Khu vực ngoài bản ghi được chọn' }] });
+      if (url.pathname.endsWith('/cleaning/routes')) return respond([]);
+    }
+
     // Dashboard endpoint
     if (url.pathname.endsWith('/dashboard')) {
       dashboardRequests.push(url);
@@ -300,8 +361,28 @@ fs.mkdirSync(output, { recursive: true });
     const drillMatch = url.pathname.match(/\/dashboard\/drill-down\/([^/]+)$/);
     if (drillMatch) {
       const metric = drillMatch[1];
+      if (url.searchParams.has('building_id')) briefSourceCalls.push(url.searchParams);
       if (!['admin', 'director'].includes(currentRole)) {
         return respond({ error: { code: 'ERR-FORBIDDEN', message: 'Forbidden' } }, 403);
+      }
+      const ratios = {
+        sla_overdue_rate: { numerator: '2', denominator: '4' },
+        weekly_debt_recovery: { numerator: '200000', denominator: '500000' },
+      };
+      if (briefMode && (ratios[metric] || ['weekly_request_increase', 'weekly_high_incidents'].includes(metric))) {
+        return respond({ metric, as_of: url.searchParams.get('as_of'), items: [], ...ratios[metric] });
+      }
+      if (metric === taskReworkMetric || metric === requestReworkMetric) {
+        const asOf = url.searchParams.get('as_of');
+        const buildingId = url.searchParams.get('building_id');
+        const current = asOf === briefCutoff;
+        const items = metric === taskReworkMetric && current ? [{ metric, resource_type: 'CleaningTask',
+          resource_id: cleaningTask.id, reference: cleaningTask.id, title: cleaningTask.area_name,
+          building_id: buildingId, status: 'REWORK_REQUIRED', occurred_at: briefCutoff }]
+          : metric === requestReworkMetric && !current ? [{ metric, resource_type: 'ServiceRequest',
+            resource_id: priorCleaningRequestId, reference: 'PA-VE-SINH-TRUOC', title: 'Vệ sinh tại khu vực chờ',
+            building_id: buildingId, status: 'REWORK', occurred_at: previousBriefCutoff }] : [];
+        return respond({ metric, as_of: asOf, items });
       }
       return respond({
         as_of: cutoff,
@@ -314,7 +395,7 @@ fs.mkdirSync(output, { recursive: true });
             building_id: bldgId,
             reference: 'INC-2026-09-001',
             title: 'Khói tại phòng máy tầng hầm B1',
-            status: 'NEW',
+            status: url.searchParams.has('building_id') ? 'CLOSED' : 'NEW',
             occurred_at: '2026-09-15T01:15:00Z',
             amount_vnd: null,
           },
@@ -370,6 +451,107 @@ fs.mkdirSync(output, { recursive: true });
     await page.locator('#staff-password').fill('password');
     await page.getByRole('button', { name: 'Đăng nhập', exact: true }).click();
     await page.locator('.desktop-shell').waitFor();
+
+    if (briefMode) {
+      await page.getByRole('button', { name: 'Xem báo cáo điều hành' }).click();
+      const brief = page.getByRole('region', { name: 'Bản tin điều hành tuần' });
+      const retryOptions = brief.getByRole('button', { name: 'Thử lại', exact: true });
+      const createBrief = brief.getByRole('button', { name: 'Tạo bản tin tuần' });
+      await retryOptions.waitFor();
+      await page.locator('.kpi-grid').waitFor();
+      failBriefOptions = false;
+      await page.getByRole('button', { name: 'Làm mới', exact: false }).first().click();
+      await createBrief.waitFor();
+      check('Dashboard refresh recovers the weekly brief options', await createBrief.isEnabled());
+      failBriefOptions = true;
+      await page.getByRole('button', { name: 'Làm mới', exact: false }).first().click();
+      await retryOptions.waitFor();
+      failBriefOptions = false;
+      await retryOptions.click();
+      await createBrief.waitFor();
+      check('The weekly brief can also retry configuration independently', await createBrief.isEnabled());
+      check('Brief is generated only on request', !briefCalls.length);
+      await createBrief.click();
+      await brief.getByRole('heading', { name: /Tòa A · 2026-09-14/ }).waitFor();
+      assert.deepEqual(briefCalls[0], { building_id: bldgId, week_start: '2026-09-14' });
+      check('Brief shows the current and previous values with sourced priorities',
+        await brief.getByRole('row', { name: /Dư nợ theo sổ công nợ.*300.000.*100.000/ }).isVisible()
+        && await brief.getByText('Kiểm tra tình trạng xử lý các sự cố an ninh đang mở.').isVisible());
+      await brief.getByRole('button', { name: 'Xem nguồn: Sự cố an ninh đang mở' }).click();
+      const source = page.locator('.drilldown-dialog');
+      await source.getByText('INC-2026-09-001', { exact: true }).waitFor();
+      check('Source dialog requests the building and cutoff of the weekly brief',
+        briefSourceCalls[0].get('building_id') === bldgId && briefSourceCalls[0].get('as_of') === briefCutoff);
+      check('The source shows the condition at the cutoff even if the incident has since closed',
+        await source.getByRole('columnheader', { name: 'Tình trạng tại mốc báo cáo' }).isVisible()
+        && await source.getByRole('row', { name: /INC-2026-09-001/ })
+          .getByRole('cell', { name: 'Chưa xử lý xong', exact: true }).isVisible());
+      await source.getByRole('button', { name: 'Đóng bảng chi tiết' }).click();
+      const overdueRate = brief.getByRole('row', { name: /Tỷ lệ phản ánh quá hạn/ });
+      const requestIncrease = brief.getByRole('row', { name: /Nhóm phản ánh tăng nhiều nhất.*Thang máy/ });
+      const debtRecovery = brief.getByRole('row', { name: /Tỷ lệ thu hồi công nợ/ });
+      const severeIncidents = brief.getByRole('row', { name: /Sự cố an ninh mức cao hoặc khẩn cấp/ });
+      check('The brief displays ten metrics with localized percentages and a dash for zero denominator',
+        await brief.locator('tbody tr').count() === 10
+        && await overdueRate.getByRole('cell', { name: '50%', exact: true }).isVisible()
+        && await overdueRate.getByRole('cell', { name: '25%', exact: true }).isVisible()
+        && await debtRecovery.getByRole('cell', { name: '40%', exact: true }).isVisible()
+        && await debtRecovery.getByRole('cell', { name: '—', exact: true }).isVisible()
+        && await severeIncidents.getByRole('cell', { name: '1', exact: true }).isVisible());
+      await overdueRate.getByRole('button', { name: /Xem nguồn tuần đã chọn/ }).click();
+      await source.getByText('2 trên 4 phản ánh đang mở quá hạn', { exact: true }).waitFor();
+      check('The overdue rate source exposes its numerator and denominator at the selected cutoff',
+        briefSourceCalls.at(-1).get('building_id') === bldgId && briefSourceCalls.at(-1).get('as_of') === briefCutoff);
+      await source.getByRole('button', { name: 'Đóng bảng chi tiết' }).click();
+      await debtRecovery.getByRole('button', { name: /Xem nguồn tuần đã chọn/ }).click();
+      await source.getByText('Đã thu 200.000 trên 500.000 đồng cần thu', { exact: true }).waitFor();
+      check('The debt recovery source exposes both operands');
+      await source.getByRole('button', { name: 'Đóng bảng chi tiết' }).click();
+      for (const [name, asOf] of [['tuần đã chọn', briefCutoff], ['tuần trước', previousBriefCutoff]]) {
+        await requestIncrease.getByRole('button', { name: new RegExp(`Xem nguồn ${name}`) }).click();
+        await source.getByText('Tổng số bản ghi đối soát:', { exact: false }).waitFor();
+        check(`The growing-category source keeps the same category and the correct cutoff for ${name}`,
+          briefSourceCalls.at(-1).get('building_id') === bldgId && briefSourceCalls.at(-1).get('as_of') === asOf
+          && briefSourceCalls.at(-1).get('category_id') === growingCategoryId);
+        await source.getByRole('button', { name: 'Đóng bảng chi tiết' }).click();
+      }
+      const shiftRow = brief.getByRole('row', { name: /Công việc Vệ sinh theo ca cần làm lại/ });
+      const requestRow = brief.getByRole('row', { name: /Phản ánh chuyển Vệ sinh bị yêu cầu xử lý lại/ });
+      check('The weekly brief displays cleaning work and resident appeals as distinct figures',
+        await shiftRow.getByRole('cell', { name: '1', exact: true }).isVisible()
+        && await requestRow.getByRole('cell', { name: '0', exact: true }).isVisible());
+      await requestRow.getByRole('button', { name: /Xem nguồn tuần trước/ }).click();
+      await source.getByText('PA-VE-SINH-TRUOC', { exact: true }).waitFor();
+      check('The previous-week cleaning source uses the prior cutoff and same building',
+        briefSourceCalls.at(-1).get('building_id') === bldgId
+        && briefSourceCalls.at(-1).get('as_of') === previousBriefCutoff
+        && await source.getByRole('button', { name: 'Xem biểu đồ luồng của yêu cầu này' }).isVisible());
+      await source.getByRole('button', { name: 'Đóng bảng chi tiết' }).click();
+      await brief.getByLabel('Tòa nhà của bản tin', { exact: true }).selectOption(briefBuilding);
+      check('Changing the building clears the previous brief', !await brief.getByRole('table').count());
+      await brief.getByRole('button', { name: 'Tạo bản tin tuần' }).click();
+      await brief.getByText('Thứ tự ưu tiên được tạo theo quy tắc vận hành.').waitFor();
+      check('Rules fallback keeps figures and sources visible',
+        await brief.getByRole('heading', { name: /Tòa B · 2026-09-14/ }).isVisible()
+        && await brief.getByRole('button', { name: 'Xem nguồn: Phản ánh quá hạn' }).isVisible());
+      await brief.getByLabel('Tòa nhà của bản tin', { exact: true }).selectOption(bldgId);
+      await createBrief.click();
+      await shiftRow.getByRole('button', { name: /Xem nguồn tuần đã chọn/ }).click();
+      await source.getByText(cleaningTask.area_name, { exact: true }).waitFor();
+      failCleaningLists = true;
+      await source.getByRole('button', { name: 'Mở công việc Vệ sinh' }).click();
+      await page.locator('.cleaning-task-card').getByRole('heading', { name: cleaningTask.area_name }).waitFor();
+      check('The current-week cleaning source opens the exact scheduled task without using the lists',
+        page.url().endsWith(`#/cleaning/${cleaningTask.id}`) && await page.locator('.cleaning-task-card').count() === 1);
+      assert.deepEqual(cleaningLookups, [`/api/v1/cleaning/tasks/${cleaningTask.id}`]);
+      failCleaningLists = false;
+      await page.getByRole('button', { name: 'Xem tất cả việc vệ sinh' }).click();
+      await page.locator('.cleaning-task-card').getByRole('heading', { name: 'Khu vực ngoài bản ghi được chọn' }).waitFor();
+      check('The full workspace remains available after opening an individual task');
+      check('Executive brief has no browser errors', !errors.length);
+      console.log(`AI-12 UX: ${checks.length} checks passed.`);
+      return;
+    }
 
     await page.getByRole('heading', { name: 'Điều hành tài chính' }).waitFor();
     await page.locator('.overview-productivity-total').getByText('2', { exact: true }).waitFor();
@@ -514,10 +696,23 @@ fs.mkdirSync(output, { recursive: true });
     await page.getByRole('heading', { name: 'Tiếp nhận và hỗ trợ cư dân' }).waitFor();
     check('CSKH sees requests and resident registration', await page.getByRole('button', { name: 'Duyệt đăng ký cư dân' }).isVisible());
     check('CSKH does NOT see Executive KPI Dashboard', await page.locator('.executive-dashboard').count() === 0);
+    await page.getByRole('button', { name: 'Xem phản ánh cần theo dõi' }).click();
+    const attentionItem = page.getByRole('button', { name: new RegExp(recheckRequest.code) });
+    await attentionItem.getByText(recheckSignal.reason, { exact: true }).waitFor();
+    check('Follow-up queue shows the source reason and timestamp',
+      await attentionItem.locator('time').getAttribute('datetime') === recheckSignal.since);
+    check('Follow-up shortcut moves keyboard focus to the queue',
+      await page.getByRole('heading', { name: 'Hồ sơ cần theo dõi' }).evaluate(node => document.activeElement === node));
+    await page.screenshot({ path: path.join(output, 'cskh-request-attention.png') });
+    await attentionItem.click();
+    const recheckDialog = page.getByRole('dialog');
+    await recheckDialog.getByRole('heading', { name: 'Cần theo dõi', exact: true }).waitFor();
+    check('Follow-up queue opens the affected request and shows the same reason',
+      await recheckDialog.locator('.request-attention').getByText(recheckSignal.reason, { exact: true }).isVisible());
+    await recheckDialog.getByRole('button', { name: 'Đóng chi tiết' }).click();
     await page.getByRole('button', { name: 'Xem phản ánh cần xem lại' }).click();
     await page.getByRole('button', { name: new RegExp(recheckRequest.code) }).click();
-    const recheckDialog = page.getByRole('dialog');
-    await recheckDialog.getByText(recheckRequest.resident_recheck.message, { exact: true }).waitFor();
+    await recheckDialog.getByText(recheckRequest.resident_recheck.message, { exact: true }).first().waitFor();
     await recheckDialog.getByRole('button', { name: 'Xem ảnh cư dân gửi' }).click();
     await recheckDialog.getByRole('img', { name: 'Ảnh sự cố do cư dân gửi' }).waitFor();
     await recheckDialog.getByText('Trao đổi với cư dân', { exact: true }).click();

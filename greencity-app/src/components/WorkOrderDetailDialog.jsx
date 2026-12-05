@@ -85,6 +85,8 @@ export function WorkOrderDetailDialog({ id, assignmentId, client, account, onClo
         <span className="workflow-status workflow-status-waiting_acceptance">{copyText('Chờ nhận việc')}</span>
         <h3>{record.offer.code} · {record.offer.title}</h3>
         <p>{record.offer.description}</p>
+        {record.offer.assignment_skill_requirement?.code && <p>{phrase('Chuyên môn bắt buộc: {0} ({1})',
+          record.offer.assignment_skill_requirement.name, record.offer.assignment_skill_requirement.code)}</p>}
         <p>{phrase('Ca được giao kết thúc lúc {0}', new Intl.DateTimeFormat(messageLocale(), {
           dateStyle: 'short', timeStyle: 'short', timeZone: 'Asia/Ho_Chi_Minh',
         }).format(new Date(record.offer.shift_ends_at)))}</p>

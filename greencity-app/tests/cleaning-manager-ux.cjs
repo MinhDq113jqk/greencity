@@ -25,6 +25,9 @@ const makeTask = (areaCode, areaName, status, assignedTo = null) => ({
   checklist: [{ id: randomUUID(), position: 1, label: 'Sàn sạch', is_required: true, result: status === 'SUBMITTED' ? 'PASS' : 'PENDING', note: null, performed_by_id: status === 'SUBMITTED' ? cleanerId : null, performed_at: status === 'SUBMITTED' ? '2026-09-27T01:20:00Z' : null, version: 2 }],
 });
 const submittedTask = makeTask('LOBBY', 'Sảnh đã nộp', 'SUBMITTED', cleanerId);
+const png = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+aL1kAAAAASUVORK5CYII=', 'base64');
+const photo = { id: randomUUID(), original_name: 'Sảnh sau vệ sinh.png', mime_type: 'image/png', size_bytes: png.length };
+const evidencePath = `/api/v1/cleaning/tasks/${submittedTask.id}/evidence`;
 let tasks = [submittedTask];
 let createdShift = null;
 const calls = [];
@@ -43,6 +46,12 @@ const errors = [];
     const respond = (payload, status = 200) => routeRequest.fulfill({ status, headers, body: JSON.stringify(payload) });
     if (url.pathname.endsWith('/auth/login')) return respond({ access_token: token });
     if (url.pathname.endsWith('/auth/me')) return respond(user);
+    if (url.pathname === evidencePath) return respond({ items: [photo], can_upload: false, can_check: submittedTask.status === 'SUBMITTED' });
+    if (url.pathname === `${evidencePath}/${photo.id}/content`) return routeRequest.fulfill({ status: 200, contentType: 'image/png', body: png });
+    if (url.pathname === `${evidencePath}/${photo.id}/quality`) {
+      assert.equal(body.expected_version, submittedTask.version);
+      return respond({ issues: ['LOW_DETAIL'], compared_photo_id: null });
+    }
     if (url.pathname.endsWith('/service-requests')) return respond({ items: [], page: 1, page_size: 20, total: 0 });
     if (url.pathname.endsWith('/notifications')) return respond({ items: [] });
     if (url.pathname.endsWith('/cleaning/routes')) return respond([route]);
@@ -84,6 +93,12 @@ const errors = [];
     assert.equal(tasks.find(item => item.area_name === 'Sảnh phụ').assigned_to_id, cleanerId);
 
     const missedCard = page.locator('.cleaning-task-card').filter({ hasText: 'Sảnh đã nộp' });
+    await missedCard.locator('summary').filter({ hasText: 'Ảnh bằng chứng' }).click();
+    await missedCard.getByRole('button', { name: 'Xem ảnh', exact: true }).click();
+    await missedCard.getByRole('img', { name: 'Ảnh bằng chứng công việc Vệ sinh' }).waitFor();
+    assert.equal(await missedCard.getByLabel('Chọn ảnh bằng chứng (tùy chọn)').count(), 0);
+    await missedCard.getByRole('button', { name: 'Kiểm tra chất lượng ảnh' }).click();
+    await missedCard.getByText(/Ảnh có thể bị mờ/).waitFor();
     await missedCard.getByRole('button', { name: 'Nghiệm thu', exact: true }).click();
     await missedCard.getByText('Đã nghiệm thu', { exact: true }).waitFor();
     assert.equal(submittedTask.status, 'ACCEPTED');
@@ -100,6 +115,6 @@ const errors = [];
     assert.ok(calls.filter(item => item.path.includes('/cleaning/') && item.method !== 'GET').every(item => item.authorization === `Bearer ${token}`));
     assert.ok(!JSON.stringify(calls).match(/tenant_id|site_id|role/));
     assert.equal(errors.length, 0);
-    console.log('CLEANING MANAGER UX: 8 checks passed.');
+    console.log('CLEANING MANAGER UX: 10 checks passed.');
   } finally { await browser.close(); }
 })().catch(error => { console.error(error); process.exitCode = 1; });

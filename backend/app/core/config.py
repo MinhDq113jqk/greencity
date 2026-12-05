@@ -32,16 +32,35 @@ class Settings(BaseSettings):
     # Provider use is held off until quota, budget, and retention policy is approved.
     assistant_enabled: bool = False
     assistant_triage_enabled: bool = False
+    ai_translation_enabled: bool = False
+    ai_multimodal_triage_enabled: bool = False
+    ai_parcel_ocr_enabled: bool = False
     ai_meter_ocr_enabled: bool = False
     ai_evidence_photo_check_enabled: bool = False
-    assistant_vision_port: int = Field(default=9932, ge=1, le=65535)
-    assistant_vision_model: str = Field(default="greencity-vision", min_length=1, max_length=100)
-    assistant_vision_timeout_seconds: int = Field(default=35, ge=5, le=60)
+    ai_dossier_ocr_enabled: bool = False
+    ai_executive_brief_enabled: bool = False
+    ai_community_summary_enabled: bool = False
+    ai_security_handoff_enabled: bool = False
     ai_payment_match_enabled: bool = False
     ai_anomaly_enabled: bool = False
     ai_anomaly_min_water_m3_per_30_days: Decimal = Field(default=Decimal('1'), gt=0, max_digits=18, decimal_places=4)
     ai_anomaly_min_electricity_kwh_per_30_days: Decimal = Field(default=Decimal('10'), gt=0, max_digits=18, decimal_places=4)
+    assistant_vision_port: int = Field(default=9932, ge=1, le=65535)
+    assistant_vision_model: str = Field(default="greencity-vision", min_length=1, max_length=100)
+    assistant_vision_timeout_seconds: int = Field(default=35, ge=5, le=60)
     assistant_knowledge_enabled: bool = False
+    assistant_copilot_enabled: bool = False
+    ai_workflow_agent_enabled: bool = True
+    ai_stateful_graph_enabled: bool = True
+    ai_chat_streaming_enabled: bool = True
+    ai_hybrid_rag_enabled: bool = True
+    ai_qdrant_url: str | None = None
+    ai_qdrant_collection: str = "greencity_guides"
+    ai_embedding_url: str | None = None
+    ai_embedding_model: str = "bge-m3"
+    ai_dispatch_enabled: bool = True
+    ai_predictive_maint_enabled: bool = False
+    ai_maintenance_repeat_min_incidents: int = Field(default=3, ge=2, le=50)
     # Read only by the demo-data seed command. It stays optional so ordinary
     # application startup, migrations and runtime checks never need demo secrets.
     demo_seed_enabled: bool = False

@@ -34,6 +34,10 @@ const failedTask = {
   checklist: task.checklist.map(item => ({ ...item, id: randomUUID(), version: 1, result: 'PENDING' })),
 };
 const tasks = [task, failedTask];
+const evidence = [];
+const png = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+aL1kAAAAASUVORK5CYII=', 'base64');
+const evidencePath = `/api/v1/cleaning/tasks/${task.id}/evidence`;
+let firstUpload;
 
 (async () => {
   const browser = await chromium.launch({ headless: true, channel: 'msedge' });
@@ -45,11 +49,39 @@ const tasks = [task, failedTask];
   await context.route('**/api/v1/**', async route => {
     const request = route.request();
     const url = new URL(request.url());
-    requests.push({ path: url.pathname, method: request.method(), body: request.postDataJSON?.(), authorization: request.headers().authorization });
+    const body = request.headers()['content-type']?.includes('application/json') ? request.postDataJSON() : null;
+    requests.push({ path: url.pathname, method: request.method(), body, authorization: request.headers().authorization });
     const headers = { 'Content-Type': 'application/json', 'X-Correlation-ID': correlationId };
     if (url.pathname.endsWith('/auth/login')) return route.fulfill({ status: 200, headers, body: JSON.stringify({ access_token: token }) });
     if (url.pathname.endsWith('/auth/me')) return route.fulfill({ status: 200, headers, body: JSON.stringify(user) });
     if (url.pathname.endsWith('/cleaning/tasks') && request.method() === 'GET') return route.fulfill({ status: 200, headers, body: JSON.stringify({ items: tasks }) });
+    if (url.pathname === evidencePath && request.method() === 'GET') {
+      return route.fulfill({ status: 200, headers, json: { items: evidence, can_upload: task.status === 'IN_PROGRESS', can_check: task.status === 'IN_PROGRESS' } });
+    }
+    if (url.pathname === evidencePath && request.method() === 'POST') {
+      const version = url.searchParams.get('expected_version');
+      const key = request.headers()['idempotency-key'];
+      assert.deepEqual(request.postDataBuffer(), png);
+      if (firstUpload) {
+        assert.deepEqual({ key, version }, firstUpload);
+        assert.notEqual(version, String(task.version));
+        return route.fulfill({ status: 201, headers, json: evidence[0] });
+      }
+      assert.equal(version, String(task.version));
+      assert.ok(key);
+      firstUpload = { key, version };
+      const photo = { id: randomUUID(), original_name: decodeURIComponent(request.headers()['x-file-name']),
+        mime_type: 'image/png', size_bytes: png.length };
+      evidence.push(photo);
+      return route.abort('failed');
+    }
+    if (evidence[0] && url.pathname === `${evidencePath}/${evidence[0].id}/content`) {
+      return route.fulfill({ status: 200, contentType: 'image/png', body: png });
+    }
+    if (evidence[0] && url.pathname === `${evidencePath}/${evidence[0].id}/quality`) {
+      assert.equal(body.expected_version, task.version);
+      return route.fulfill({ status: 200, headers, json: { issues: ['TOO_DARK'], compared_photo_id: null } });
+    }
     if (url.pathname.endsWith('/start')) {
       const current = tasks.find(item => url.pathname.includes(item.id));
       current.status = 'IN_PROGRESS'; current.started_at = '2026-09-13T01:10:00Z'; current.version += 1;
@@ -83,8 +115,28 @@ const tasks = [task, failedTask];
     await passCard.waitFor(); await failCard.waitFor();
     await passCard.getByRole('button', { name: 'Bắt đầu', exact: true }).click();
     await passCard.getByRole('button', { name: 'Nộp kết quả', exact: true }).waitFor();
-    await passCard.getByLabel('Kết quả Sàn sạch').selectOption('PASS');
+    await passCard.locator('summary').filter({ hasText: 'Ảnh bằng chứng' }).click();
+    await passCard.getByLabel('Chọn ảnh bằng chứng (tùy chọn)').setInputFiles({
+      name: 'Ảnh sảnh.png', mimeType: 'image/png', buffer: png,
+    });
+    const [checklistSaved] = await Promise.all([
+      page.waitForResponse(response => response.request().method() === 'PATCH'
+        && response.url().includes(`/cleaning/tasks/${task.id}/checklist/`)),
+      passCard.getByLabel('Kết quả Sàn sạch').selectOption('PASS'),
+    ]);
+    assert.ok(checklistSaved.ok());
+    const uploadButton = passCard.getByRole('button', { name: 'Tải ảnh lên', exact: true });
+    await uploadButton.click({ timeout: 5000 });
+    await passCard.locator('.cleaning-evidence').getByRole('alert').waitFor();
     await passCard.getByLabel('Kết quả Thùng rác đã kiểm tra').selectOption('PASS');
+    await uploadButton.click({ timeout: 5000 });
+    await passCard.getByText('Đã lưu ảnh bằng chứng.', { exact: true }).waitFor();
+    assert.equal(evidence[0].original_name, 'Ảnh sảnh.png');
+    assert.equal(evidence.length, 1);
+    await passCard.getByRole('img', { name: 'Ảnh bằng chứng công việc Vệ sinh' }).waitFor();
+    await passCard.getByRole('button', { name: 'Kiểm tra chất lượng ảnh' }).click();
+    await passCard.getByText(/Ảnh có thể quá tối/).waitFor();
+    assert.ok(await passCard.getByRole('button', { name: 'Nộp kết quả', exact: true }).isEnabled());
     await passCard.getByRole('button', { name: 'Nộp kết quả', exact: true }).click();
     await passCard.getByText('Chờ nghiệm thu', { exact: true }).waitFor();
     assert.equal(task.status, 'SUBMITTED');
@@ -100,12 +152,13 @@ const tasks = [task, failedTask];
     await page.screenshot({ path: path.join(output, 'cleaning-worker-submitted.png'), fullPage: true });
     const operationRequests = requests.filter(item => item.path.includes('/cleaning/'));
     assert.ok(operationRequests.filter(item => item.method === 'GET').length >= 1);
-    assert.deepEqual(operationRequests.filter(item => item.method !== 'GET').map(item => item.method), ['POST', 'PATCH', 'PATCH', 'POST', 'POST', 'PATCH', 'PATCH', 'POST']);
+    assert.deepEqual(operationRequests.filter(item => item.method !== 'GET' && !item.path.includes('/evidence')).map(item => item.method),
+      ['POST', 'PATCH', 'PATCH', 'POST', 'POST', 'PATCH', 'PATCH', 'POST']);
     assert.ok(operationRequests.every(item => item.authorization === `Bearer ${token}`));
     assert.ok(!JSON.stringify(operationRequests).match(/tenant_id|site_id|role/));
     assert.equal(errors.length, 0);
-    fs.writeFileSync(path.join(output, 'test-results.json'), JSON.stringify({ passed: 8, errors }, null, 2));
-    console.log('CLEANING UX: 8 checks passed.');
+    fs.writeFileSync(path.join(output, 'test-results.json'), JSON.stringify({ passed: 12, errors }, null, 2));
+    console.log('CLEANING UX: 12 checks passed.');
   } finally {
     await browser.close();
   }

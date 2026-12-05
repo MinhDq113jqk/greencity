@@ -35,10 +35,11 @@ def portal_scope(name):
 class PortalDossier(IdentityTimestampMixin, PortalScope, Base):
     __tablename__ = "portal_dossiers"
     __table_args__ = portal_scope(__tablename__) + (
-        CheckConstraint("kind IN ('PROFILE_CHANGE','MOVE_IN','MOVE_OUT','ABSENCE','RETURN','LEASE','DELEGATION','TRANSFER','RENOVATION','LEASE_RENEW','LEASE_AMEND','LEASE_TERMINATE','LIABILITY_CHANGE','UNIT_PROFILE','HANDOVER','UNIT_STATUS','PERSON_MERGE')", name="portal_dossiers_kind"),
+        CheckConstraint("kind IN ('PROFILE_CHANGE','MOVE_IN','MOVE_OUT','ABSENCE','RETURN','LEASE','DELEGATION','TRANSFER','RENOVATION','LEASE_RENEW','LEASE_AMEND','LEASE_TERMINATE','LIABILITY_CHANGE','UNIT_PROFILE','HANDOVER','UNIT_STATUS','PERSON_MERGE','INITIAL_OWNER')", name="portal_dossiers_kind"),
         CheckConstraint("status IN ('SUBMITTED','WAITING_INFO','APPROVED','REJECTED','CANCELLED','COMPLETED','REVOKED','IN_PROGRESS')", name="portal_dossiers_status"),
         CheckConstraint("valid_to IS NULL OR valid_to > valid_from", name="portal_dossiers_interval"),
         Index("ix_portal_dossiers_queue", "tenant_id", "site_id", "status", "created_at"),
+        Index("ix_portal_dossiers_scope_kind_created", "tenant_id", "site_id", "kind", "created_at"),
     )
     person_id: Mapped[UUID] = mapped_column(ForeignKey("greencity.persons.id", ondelete="RESTRICT"), nullable=False)
     kind: Mapped[str] = mapped_column(String(30), nullable=False)

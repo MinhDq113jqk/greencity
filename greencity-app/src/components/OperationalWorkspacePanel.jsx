@@ -1,7 +1,7 @@
 import { codeLabel, message as copyText, messageLocale, phrase } from "../preferences/messages.js";
 import { SourceLinks } from './SadCompletionPanels';
 import { FeeImpact, BudgetComparison, StructuredDetails, AssignmentCandidates, StockReplenishment, ContractProgress } from './SadWorkDetails';
-import React, { useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import { Action, Badge, Field, Page, Records, State, usePortalCommand, usePortalData } from './PortalPanels';
 import { fieldLabels, fieldShape, operationKinds, referenceSources, serializeFields } from '../data/operationalForms';
 
@@ -286,10 +286,81 @@ export function InvitationActivationForm({ client }) {
   return <form className="portal-form" onSubmit={async e => { e.preventDefault(); if (form.password !== form.confirm) { setState({ error: new Error('Mật khẩu nhập lại chưa khớp.') }); return; } setState({ loading: true }); try { await client.acceptInvitation(form.identifier, form.token, form.password); setForm({ identifier: '', token: '', password: '', confirm: '' }); setState({ notice: 'Đã kích hoạt. Bạn có thể đăng nhập.' }); } catch (error) { setState({ error }); } }}><h3>{copyText("Kích hoạt tài khoản được mời")}</h3><State state={state} /><Field label={copyText("Mã lời mời trong email")} value={form.identifier} onChange={set('identifier')} required /><Field label={copyText("Mã kích hoạt một lần")} type="password" autoComplete="off" value={form.token} onChange={set('token')} required /><Field label={copyText("Mật khẩu mới")} type="password" autoComplete="new-password" minLength={12} maxLength={128} value={form.password} onChange={set('password')} required /><Field label={copyText("Nhập lại mật khẩu")} type="password" autoComplete="new-password" value={form.confirm} onChange={set('confirm')} required /><button className="resident-primary" disabled={state.loading}>{copyText("Kích hoạt")}</button></form>;
 }
 
-export function CommunityParticipation({ client, row, unitId, manager }) {
-  const state = usePortalData(client, `/control/content/${row.id}/responses`, { unit_id: unitId }, manager || !!unitId);
-  const command = usePortalCommand(client, state.refresh); const [answer, setAnswer] = useState(''); const [quantity, setQuantity] = useState(1);
-  return <section className="portal-detail"><h3>{manager ? copyText("Đăng ký / phản hồi đã nhận") : copyText("Đăng ký / gửi ý kiến")}</h3><State state={state} /><State state={command} />{!manager && unitId && row.status === 'PUBLISHED' && !state.data?.items?.length && <form className="portal-action-form" onSubmit={e => { e.preventDefault(); command.run(`/control/content/${row.id}/responses`, { unit_id: unitId, answer: row.kind === 'EVENT' ? 'PARTICIPATE' : answer, quantity }); }}>{row.kind === 'EVENT' ? <Field label={copyText("Số người tham gia")} type="number" min="1" max="1000" value={quantity} onChange={e => setQuantity(Number(e.target.value))} required /> : <Field label={copyText("Ý kiến của căn hộ")}><select value={answer} onChange={e => setAnswer(e.target.value)} required><option value="">{copyText("Chọn ý kiến")}</option>{row.policy?.options?.map(value => <option key={value} value={value}>{value}</option>)}</select></Field>}<button className="resident-primary" disabled={command.busy}>{copyText("Gửi phản hồi")}</button></form>}<p>{Object.entries(state.data?.totals || {}).map(([key, count]) => `${key === 'PARTICIPATE' ? 'Người tham gia' : key}: ${count}`).join(' · ') || copyText("Chưa có phản hồi.")}</p></section>;
+const surveyTopics = { CLEANING: 'Vệ sinh', PARKING: 'Bãi xe', ELEVATOR: 'Thang máy', SERVICE: 'Chất lượng phục vụ',
+  SECURITY: 'An ninh', UTILITIES: 'Điện và nước', OTHER: 'Khác hoặc chưa rõ' };
+const surveyTones = { POSITIVE: 'Tích cực', NEUTRAL: 'Trung lập hoặc chưa rõ', NEGATIVE: 'Tiêu cực' };
+
+function CommunitySummary({ client, contentId, buildingId }) {
+  const [state, setState] = useState({});
+  const pending = useRef(null);
+  useEffect(() => () => pending.current?.abort(), [client]);
+  const generate = async () => {
+    if (pending.current) return;
+    const controller = new AbortController();
+    pending.current = controller;
+    setState({ loading: true });
+    try {
+      const data = await client.summarizeCommunitySurvey(contentId, buildingId, { signal: controller.signal });
+      if (!controller.signal.aborted) setState({ data });
+    } catch (error) {
+      if (!controller.signal.aborted) setState({ error });
+    } finally { pending.current = null; }
+  };
+  const report = state.data;
+  const percent = (count, total) => total ? new Intl.NumberFormat(messageLocale(), {
+    style: 'percent', maximumFractionDigits: 1,
+  }).format(count / total) : '—';
+  return <div className="portal-detail">
+    <button type="button" className="button-secondary" onClick={generate} disabled={state.loading}>{copyText('Tổng hợp ý kiến')}</button>
+    <State state={state} />
+    {report && <div aria-live="polite">
+      <p>{phrase('{0} phản hồi, trong đó {1} có ý kiến bổ sung.', report.responses, report.comments)}</p>
+      <h4>{copyText('Kết quả lựa chọn')}</h4>
+      <ul>{report.options.map(item => <li key={item.label}>{item.label} · {item.count} · {percent(item.count, report.responses)}</li>)}</ul>
+      {report.mode === 'INSUFFICIENT' ? <p>{copyText('Chưa đủ ý kiến bổ sung để phân tích chủ đề và sắc thái.')}</p> : <>
+        {report.mode === 'RULES' && <p>{copyText('Chủ đề và sắc thái được tổng hợp theo quy tắc.')}</p>}
+        <h4>{copyText('Chủ đề')}</h4>
+        <ul>{report.topics.map(item => <li key={item.topic}>{copyText(surveyTopics[item.topic])} · {item.count}</li>)}</ul>
+        <h4>{copyText('Sắc thái trong ý kiến bổ sung')}</h4>
+        <ul>{Object.entries(report.tones).map(([key, count]) => <li key={key}>{copyText(surveyTones[key])} · {percent(count, report.comments)}</li>)}</ul>
+        {report.representatives.length > 0 && <><h4>{copyText('Các ý kiến thường gặp đã diễn giải')}</h4>
+          <ul>{report.representatives.map(value => <li key={value}>{value}</li>)}</ul></>}
+      </>}
+    </div>}
+  </div>;
+}
+
+export function CommunityParticipation({ client, row, unitId, buildingId, manager }) {
+  const path = `/control/content/${row.id}/responses`;
+  const state = usePortalData(client, path, manager ? { building_id: buildingId } : { unit_id: unitId }, manager || !!unitId);
+  const command = usePortalCommand(client, state.refresh);
+  const [answer, setAnswer] = useState('');
+  const [quantity, setQuantity] = useState(1);
+  const [comment, setComment] = useState('');
+  return <section className="portal-detail">
+    <h3>{copyText(manager ? 'Đăng ký / phản hồi đã nhận' : 'Đăng ký / gửi ý kiến')}</h3>
+    <State state={state} /><State state={command} />
+    {!manager && unitId && row.status === 'PUBLISHED' && state.data && !state.data.items?.length &&
+      <form className="portal-action-form" onSubmit={event => {
+        event.preventDefault();
+        command.run(path, { unit_id: unitId, answer: row.kind === 'EVENT' ? 'PARTICIPATE' : answer, quantity,
+          ...(row.kind === 'SURVEY' && comment.trim() ? { survey_comment: comment.trim() } : {}) });
+      }}>
+        {row.kind === 'EVENT' ? <Field label={copyText('Số người tham gia')} type="number" min="1" max="1000"
+          value={quantity} onChange={event => setQuantity(Number(event.target.value))} required /> :
+          <Field label={copyText('Ý kiến của căn hộ')}><select value={answer} onChange={event => setAnswer(event.target.value)} required>
+            <option value="">{copyText('Chọn ý kiến')}</option>
+            {row.policy?.options?.map(value => <option key={value} value={value}>{value}</option>)}
+          </select></Field>}
+        {row.kind === 'SURVEY' && <Field label={copyText('Ý kiến bổ sung (tùy chọn)')}>
+          <textarea rows={3} maxLength={1000} value={comment} onChange={event => setComment(event.target.value)} />
+        </Field>}
+        <button className="resident-primary" disabled={command.busy}>{copyText('Gửi phản hồi')}</button>
+      </form>}
+    <p>{Object.entries(state.data?.totals || {}).map(([key, count]) => `${key === 'PARTICIPATE' ? copyText('Người tham gia') : key} · ${count}`).join(' · ') || copyText('Chưa có phản hồi.')}</p>
+    {manager && state.data?.can_summarize && <CommunitySummary key={`${row.id}:${buildingId || ''}`}
+      client={client} contentId={row.id} buildingId={buildingId} />}
+  </section>;
 }
 
 function TemplateMessageForm({ client, row, options, onDone }) {

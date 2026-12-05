@@ -15,6 +15,7 @@ from app.schemas.import_run import (
     ImportRunRowsResponse,
     ImportRunRowView,
     ImportRunView,
+    ImportTargetKind,
     SignedImportErrorLink,
 )
 from app.services.import_runs import (
@@ -41,6 +42,15 @@ CSV_TEMPLATE = (
     "W1-0101,1,78.50,occupied\r\n"
 ).encode("utf-8")
 
+RESIDENT_CSV_TEMPLATE = (
+    "unit_number,full_name,relationship_type,phone,email,ownership_ratio,entity_type,"
+    "birth_date,identity_type,identity_number,nationality,residency_type,emergency_contact,"
+    "valid_from,open_billing_account\r\n"
+    "W1-0101,Nguyen Van An,owner,0912345678,an@example.com,1.0000,INDIVIDUAL,"
+    "1990-05-15,CCCD,001090012345,Viet Nam,PERMANENT,Nguyen Thi Binh - 0912345679,"
+    "2026-09-01,true\r\n"
+).encode("utf-8")
+
 
 async def _read_csv_body(request: Request) -> bytes:
     buffered = bytearray()
@@ -61,10 +71,17 @@ def _execution_view(execution) -> ImportRunView:
 @router.get("/template")
 def get_unit_csv_template(
     request: Request,
+    target_kind: ImportTargetKind = Query(default="UNITS"),
     current_user: UserContext = Depends(get_current_user_context),
 ):
     current_user.assert_role(*IMPORT_RUN_ROLES)
     current_user.assert_active_site()
+    if target_kind == "RESIDENTS":
+        return Response(
+            RESIDENT_CSV_TEMPLATE,
+            media_type="text/csv; charset=utf-8",
+            headers={"Content-Disposition": 'attachment; filename="resident-import-template.csv"'},
+        )
     return Response(
         CSV_TEMPLATE,
         media_type="text/csv; charset=utf-8",
@@ -77,6 +94,7 @@ async def upload_import_csv(
     request: Request,
     building_code: str = Query(..., min_length=1, max_length=50),
     mode: Literal["PARTIAL", "ALL_OR_NOTHING"] = Query(...),
+    target_kind: ImportTargetKind = Query(default="UNITS"),
     current_user: UserContext = Depends(get_current_user_context),
     idempotency_key: str = Header(..., alias="Idempotency-Key"),
     file_name: str | None = Header(None, alias="X-File-Name"),
@@ -93,6 +111,7 @@ async def upload_import_csv(
             request,
             building_code=building_code,
             mode=mode,
+            target_kind=target_kind,
             file_name=file_name,
             claimed_mime_type=request.headers.get("content-type"),
             content=content,

@@ -1,8 +1,9 @@
 from datetime import UTC
 from uuid import UUID, uuid4
 
-from fastapi import APIRouter, Depends, Header, Query, Request
-from sqlalchemy import and_, or_, select
+from fastapi import APIRouter, Depends, Header, Query, Request, Response
+from sqlalchemy import and_, or_, select, text
+from starlette.concurrency import run_in_threadpool
 
 from app.core.exceptions import AppError
 from app.core.policy import UserContext, get_current_user_context, scope_not_found
@@ -54,6 +55,7 @@ from app.services.r2 import (
     require_version,
     utc_now,
 )
+from app.services.security_handoff_draft import SecurityHandoffDraft, handoff_order, read_handoff_snapshot, render_handoff
 
 
 router = APIRouter(tags=["R3 security operations"])
@@ -342,15 +344,25 @@ def list_security_assignees(
     request: Request,
     building_id: UUID = Query(...),
     current_user: UserContext = Depends(get_current_user_context),
+    shift_id: UUID | None = None,
 ):
-    current_user.assert_role(*MANAGER_ROLES)
+    if shift_id is None:
+        current_user.assert_role(*MANAGER_ROLES)
+    else:
+        current_user.assert_role("security", *MANAGER_ROLES)
     with request.app.state.database.get_session() as session:
         if session.scalar(select(Building.id).where(
             Building.id == building_id,
             Building.site_id == current_user.assert_active_site(),
         )) is None:
             raise scope_not_found()
-        _assert_manager(current_user, building_id)
+        if shift_id is None:
+            _assert_manager(current_user, building_id)
+        else:
+            shift = _scoped_shift(session, current_user, shift_id)
+            if shift.building_id != building_id:
+                raise scope_not_found()
+            _assert_shift_operator(current_user, shift)
         accounts = session.scalars(select(Account).join(AccountRole).where(
             Account.tenant_id == current_user.tenant_id,
             Account.is_active.is_(True),
@@ -531,6 +543,62 @@ def create_security_handoff(
                              response_status=201)
         session.commit()
         return _shift_view(session, shift)
+
+
+class SecurityHandoffDraftCommand(VersionCommand):
+    shift_id: UUID
+
+
+@router.post("/ai/security/shift-handoff-summary", response_model=SecurityHandoffDraft)
+async def create_security_handoff_draft(
+    request: Request, response: Response, body: SecurityHandoffDraftCommand,
+    current_user: UserContext = Depends(get_current_user_context),
+):
+    from app.api.assistant import consume_request_budget
+
+    current_user.assert_role("security", *MANAGER_ROLES)
+    database = request.app.state.database
+    settings = request.app.state.settings
+    as_of = utc_now()
+
+    def collect(actor):
+        with database.get_session() as session:
+            session.execute(text("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY"))
+            shift = _scoped_shift(session, actor, body.shift_id)
+            _assert_shift_operator(actor, shift)
+            require_version(shift.version, body.expected_version)
+            if not settings.ai_security_handoff_enabled:
+                raise AppError("ERR-SECURITY-HANDOFF-DRAFT-DISABLED", "Tính năng tạo bản nháp bàn giao chưa được bật.", 503)
+            if shift.status == "CANCELLED":
+                raise AppError("ERR-STATE-TRANSITION", "Ca đã hủy không thể tạo bản nháp bàn giao.", 409)
+            return read_handoff_snapshot(session, shift, actor.account_id,
+                                         manager=_is_manager_for(actor, shift.building_id), as_of=as_of)
+
+    def reserve_model_request():
+        with database.get_session() as session:
+            consume_request_budget(session, current_user.account_id)
+
+    snapshot = await run_in_threadpool(collect, current_user)
+    client = getattr(request.app.state, "local_assistant_client", None)
+    if client is not None and any(group.count for group in snapshot.sources):
+        try:
+            await run_in_threadpool(reserve_model_request)
+        except AppError as failure:
+            if failure.code != "ERR-ASSISTANT-THROTTLED":
+                raise
+            client = None
+    sections, mode = await handoff_order(client, snapshot, getattr(request.state, "correlation_id", None))
+
+    def recheck():
+        actor = get_current_user_context(request, request.headers.get("Authorization"))
+        return collect(actor)
+
+    if await run_in_threadpool(recheck) != snapshot:
+        raise AppError("ERR-CONFLICT", "Dữ liệu ca trực đã thay đổi. Hãy tạo lại bản nháp.", 409)
+    response.headers["Cache-Control"] = "private, no-store"
+    return SecurityHandoffDraft(shift_id=body.shift_id, shift_version=body.expected_version,
+                                as_of=as_of, mode=mode, summary=render_handoff(snapshot, sections),
+                                sources=snapshot.sources)
 
 
 @router.post("/security/shifts/{shift_id}/visitors", response_model=SecurityShiftView, status_code=201)
@@ -906,4 +974,5 @@ def get_security_dashboard(request: Request, current_user: UserContext = Depends
             shifts=[_shift_view(session, shift) for shift in shifts],
             exceptions=[_window_view(session, window) for window in windows],
             incidents=[_incident_view(session, incident) for incident in incidents],
+            handoff_draft_enabled=request.app.state.settings.ai_security_handoff_enabled,
         )

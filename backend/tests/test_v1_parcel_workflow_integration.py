@@ -1,12 +1,17 @@
 """Task 2 parcel workflow acceptance tests for the disposable PostgreSQL cluster."""
 from datetime import UTC, datetime, timedelta
 from decimal import Decimal
+from io import BytesIO
+import json
 import os
 import secrets
+from types import SimpleNamespace
 from uuid import uuid4
 
 import pytest
 from fastapi.testclient import TestClient
+from PIL import Image
+from sad_assignment_support import accept_work, prepare_worker
 from sqlalchemy import func, select
 from sqlalchemy.orm import sessionmaker
 
@@ -18,12 +23,14 @@ from app.models.account import Account, AccountRole
 from app.models.building import Building
 from app.models.operations import PatrolPoint, SecurityIncident
 from app.models.parcel import Parcel
-from app.models.person import Person
+from app.models.person import Person, UnitPersonRelationship
 from app.models.platform import Attachment, AuditEvent, DomainEvent, IdempotencyRecord
 from app.models.service import CaseRecord
 from app.models.site import Site
 from app.models.tenant import Tenant
 from app.models.unit import Unit
+from app.services.local_assistant_client import LocalAssistantError
+from app.services.portal_finance import business_date
 
 
 pytestmark = [pytest.mark.integration, pytest.mark.skipif(
@@ -115,6 +122,12 @@ def parcel_case():
         ))
         session.commit()
 
+    workforce_case = {
+        "database": database, "tenant": tenant, "sites": [site],
+        "accounts": {"director": director},
+    }
+    prepare_worker(workforce_case, security, building.id, "SECURITY")
+
     with TestClient(create_app(settings, database)) as client:
         auth = {}
         for label, account in (("cskh", cskh), ("security", security),
@@ -157,6 +170,102 @@ def _create(case, *, key="parcel-create-001", correlation_id=None, **overrides):
     return case["client"].post(
         "/api/v1/parcels", headers=_headers(case, "cskh", key, correlation_id), json=body,
     ), body
+
+
+def test_parcel_label_matches_only_current_residents_in_authorized_building(parcel_case, monkeypatch):
+    case = parcel_case
+    client = case["client"]
+    endpoint = "/api/v1/ai/parcels/extract-label"
+    building_id = str(case["building"].id)
+    staff = _headers(case, "cskh")
+    settings = client.app.state.settings
+    assert client.get(endpoint, headers=staff).json() == {"enabled": False, "buildings": []}
+    monkeypatch.setattr(settings, "ai_parcel_ocr_enabled", True)
+    with case["database"].get_session() as session:
+        original_count = session.scalar(select(func.count()).select_from(Parcel))
+        original_attachments = session.scalar(select(func.count()).select_from(Attachment))
+        people = [Person(tenant_id=case["tenant"].id, full_name="Nguyễn Kiểm Thử",
+                         phone="0900000001", phone_masked="***", email_masked="***") for _ in range(3)]
+        session.add_all(people)
+        session.flush()
+        today = business_date()
+        for index, person in enumerate(people):
+            unit = case["other_unit"] if index == 1 else case["unit"]
+            session.add(UnitPersonRelationship(tenant_id=case["tenant"].id, site_id=case["site"].id,
+                building_id=unit.building_id, unit_id=unit.id, person_id=person.id, relationship_type="tenant",
+                valid_from=today-timedelta(days=3), valid_to=today if index == 2 else None))
+        session.commit()
+
+    calls = []
+    provider_result = {"carrier_name": "Vận chuyển thử", "carrier_reference": "TEST00012",
+        "recipient_name": "Nguyen Kiem Thu", "phone_digits": "0001", "unit_hint": "0101"}
+
+    async def generate(prompt, **options):
+        calls.append((prompt, options))
+        assert "Nguyễn Kiểm Thử" not in prompt
+        assert len(options["images"]) == 1 and options["images"][0].startswith("data:image/jpeg;base64,")
+        return json.dumps(provider_result)
+
+    monkeypatch.setattr(client.app.state, "local_assistant_client", SimpleNamespace(generate_content=generate), raising=False)
+    options = client.get(endpoint, headers=staff)
+    assert options.status_code == 200
+    assert [item["id"] for item in options.json()["buildings"]] == [building_id]
+    assert client.get(endpoint, headers=_headers(case, "accountant")).status_code == 403
+    image = BytesIO()
+    Image.new("RGB", (120, 80), "white").save(image, "PNG")
+    raw = image.getvalue()
+    headers = staff | {"Content-Type": "image/png"}
+    _scope_error(client.post(endpoint, params={"building_id": str(case["other_unit"].building_id)}, headers=headers, content=raw))
+    invalid = client.post(endpoint, params={"building_id": building_id}, headers=headers, content=b"bad")
+    assert invalid.status_code == 422 and not calls
+    too_large = client.post(endpoint, params={"building_id": building_id}, headers=headers, content=b"x" * (5 * 1024 * 1024 + 1))
+    assert too_large.status_code == 413 and not calls
+    result = client.post(endpoint, params={"building_id": building_id}, headers=headers, content=raw)
+    assert result.status_code == 200, result.text
+    assert result.headers["cache-control"] == "private, no-store"
+    assert result.json()["label"] == provider_result
+    assert result.json()["candidates"] == [{
+        "unit_id": str(case["unit"].id), "unit_number": case["unit"].unit_number,
+        "recipient_person_id": str(people[0].id), "recipient_name": "Nguyễn Kiểm Thử",
+        "reasons": ["UNIT_CODE", "PHONE_SUFFIX", "NAME"],
+    }]
+    provider_result["phone_digits"] = "0002"
+    conflicting_phone = client.post(endpoint, params={"building_id": building_id}, headers=headers, content=raw)
+    assert conflicting_phone.status_code == 200, conflicting_phone.text
+    assert conflicting_phone.json()["candidates"] == [{
+        "unit_id": str(case["unit"].id), "unit_number": case["unit"].unit_number,
+        "recipient_person_id": None, "recipient_name": None, "reasons": ["UNIT_CODE"],
+    }]
+    provider_result["unit_hint"] = "P-0201"
+    unmatched = client.post(endpoint, params={"building_id": building_id}, headers=headers, content=raw)
+    assert unmatched.status_code == 200 and unmatched.json()["candidates"] == []
+
+    async def disable_during_read(*args, **options):
+        result = await generate(*args, **options)
+        monkeypatch.setattr(settings, "ai_parcel_ocr_enabled", False)
+        return result
+
+    monkeypatch.setattr(client.app.state.local_assistant_client, "generate_content", disable_during_read)
+    disabled = client.post(endpoint, params={"building_id": building_id}, headers=headers, content=raw)
+    assert disabled.status_code == 503
+    assert disabled.json()["error"]["code"] == "ERR-PARCEL-LABEL-DISABLED"
+    assert "label" not in disabled.json()
+    monkeypatch.setattr(settings, "ai_parcel_ocr_enabled", True)
+
+    monkeypatch.setattr(client.app.state, "local_assistant_client", None)
+    missing_provider = client.post(endpoint, params={"building_id": building_id}, headers=headers, content=raw)
+    assert missing_provider.status_code == 503
+    assert missing_provider.json()["error"]["code"] == "ERR-PARCEL-LABEL-UNAVAILABLE"
+
+    async def unavailable(*_, **__):
+        raise LocalAssistantError("private provider detail")
+
+    monkeypatch.setattr(client.app.state, "local_assistant_client", SimpleNamespace(generate_content=unavailable))
+    failed = client.post(endpoint, params={"building_id": building_id}, headers=headers, content=raw)
+    assert failed.status_code == 503 and "private provider detail" not in failed.text
+    with case["database"].get_session() as session:
+        assert session.scalar(select(func.count()).select_from(Parcel)) == original_count
+        assert session.scalar(select(func.count()).select_from(Attachment)) == original_attachments
 
 
 def test_parcel_receive_scope_and_idempotent_replay(parcel_case):
@@ -556,8 +665,17 @@ def test_parcel_task5_golden_flows_run_through_api_and_preserve_exit_evidence(pa
         },
     )
     assert shift.status_code == 201, shift.text
-    shift_view = shift.json()
-    window_id = shift_view["patrol_windows"][0]["id"]
+    shift_id = shift.json()["id"]
+    accept_work(case, shift_id, "security")
+    shift_endpoint = f"/api/v1/security/shifts/{shift_id}"
+    accepted_shift = client.get(shift_endpoint, headers=_headers(case, "security"))
+    assert accepted_shift.status_code == 200, accepted_shift.text
+    started_shift = client.post(
+        f"{shift_endpoint}/start", headers=_headers(case, "security", correlation_id=correlation_id),
+        json={"expected_version": accepted_shift.json()["version"]},
+    )
+    assert started_shift.status_code == 200, started_shift.text
+    window_id = started_shift.json()["patrol_windows"][0]["id"]
     incident = client.post(
         "/api/v1/security/incidents",
         headers=_headers(case, "security", "parcel-task5-incident", correlation_id),

@@ -8,11 +8,14 @@ from fastapi.middleware.cors import CORSMiddleware
 from app.api.health import legacy_router as legacy_health_router
 from app.api.health import router as health_router
 from app.api.assistant import router as assistant_router
+from app.api.ai_translation import router as ai_translation_router
 from app.api.cleaning import router as cleaning_router
 from app.api.billing import router as billing_router
 from app.api.security import router as security_router
 from app.api.maintenance import router as maintenance_router
 from app.api.service_requests import router as service_requests_router
+from app.api.cleaning_request_evidence import router as cleaning_request_evidence_router
+from app.api.work_order_skills import router as work_order_skills_router
 from app.api.resident_service_requests import router as resident_service_requests_router
 from app.api.resident_billing import router as resident_billing_router
 from app.api.resident_notifications import router as resident_notifications_router
@@ -26,11 +29,12 @@ from app.api.utility_bill_alerts import router as utility_bill_alerts_router
 from app.api.portal_documents import router as portal_documents_router
 from app.api.portal_accounts import router as portal_accounts_router
 from app.api.portal_adjustments import router as portal_adjustments_router
-from app.api.portal_control import router as portal_control_router
+from app.api.portal_control import community_ai_router, router as portal_control_router
 from app.api.account_administration import router as account_administration_router
 from app.api.resident_registration import router as resident_registration_router
 from app.api.operational_ledgers import router as operational_ledgers_router
 from app.api.meter_photo import router as meter_photo_router
+from app.api.dossier_preflight import router as dossier_preflight_router
 from app.api.operations_records import router as operations_records_router
 from app.api.sad_work import router as sad_work_router
 from app.api.operational_reports import router as operational_reports_router
@@ -56,7 +60,13 @@ def create_app(settings: Settings | None = None, database: Database | None = Non
                 if settings.assistant_enabled:
                     gemini_http = await resources.enter_async_context(httpx.AsyncClient())
                     app.state.gemini_client = GeminiClient(gemini_http)
-                if settings.assistant_triage_enabled or settings.assistant_knowledge_enabled or settings.ai_meter_ocr_enabled:
+                if (settings.assistant_triage_enabled or settings.assistant_knowledge_enabled
+                        or settings.ai_translation_enabled
+                        or settings.assistant_copilot_enabled or settings.ai_workflow_agent_enabled
+                        or settings.ai_parcel_ocr_enabled
+                        or settings.ai_meter_ocr_enabled or settings.ai_dossier_ocr_enabled
+                        or settings.ai_executive_brief_enabled or settings.ai_security_handoff_enabled
+                        or settings.ai_community_summary_enabled):
                     local_http = await resources.enter_async_context(httpx.AsyncClient(trust_env=False))
                     app.state.local_assistant_client = LocalAssistantClient(
                         local_http, vision_port=settings.assistant_vision_port, vision_model=settings.assistant_vision_model,
@@ -93,11 +103,14 @@ def create_app(settings: Settings | None = None, database: Database | None = Non
     from app.api.sad_completion import router as sad_completion_router
     app.include_router(sad_completion_router, prefix="/api/v1")
     app.include_router(assistant_router, prefix="/api/v1")
+    app.include_router(ai_translation_router, prefix="/api/v1")
     app.include_router(import_runs_router, prefix="/api/v1")
     app.include_router(persons_router, prefix="/api/v1")
     app.include_router(units_router, prefix="/api/v1")
     app.include_router(parcels_router, prefix="/api/v1")
     app.include_router(service_requests_router, prefix="/api/v1")
+    app.include_router(cleaning_request_evidence_router, prefix="/api/v1")
+    app.include_router(work_order_skills_router, prefix="/api/v1")
     app.include_router(resident_service_requests_router, prefix="/api/v1")
     app.include_router(resident_billing_router, prefix="/api/v1")
     app.include_router(resident_notifications_router, prefix="/api/v1")
@@ -106,6 +119,7 @@ def create_app(settings: Settings | None = None, database: Database | None = Non
     app.include_router(staff_provisioning_router, prefix="/api/v1")
     app.include_router(maintenance_router, prefix="/api/v1")
     app.include_router(meter_photo_router, prefix="/api/v1")
+    app.include_router(dossier_preflight_router, prefix="/api/v1")
     app.include_router(cleaning_router, prefix="/api/v1")
     app.include_router(security_router, prefix="/api/v1")
     app.include_router(billing_router, prefix="/api/v1")
@@ -115,7 +129,7 @@ def create_app(settings: Settings | None = None, database: Database | None = Non
     app.include_router(observability_router, prefix="/api/v1")
     for router in (portal_router, portal_registrations_router, portal_finance_router,
                    portal_documents_router, portal_accounts_router, portal_adjustments_router,
-                   portal_control_router, account_administration_router, operational_ledgers_router, operations_records_router, operational_reports_router, notification_channels_router, sad_work_router):
+                   portal_control_router, community_ai_router, account_administration_router, operational_ledgers_router, operations_records_router, operational_reports_router, notification_channels_router, sad_work_router):
         app.include_router(router, prefix="/api/v1")
     from app.api.integration_exchange import router as integration_exchange_router
     app.include_router(integration_exchange_router, prefix='/api/v1')
@@ -138,6 +152,7 @@ def create_app(settings: Settings | None = None, database: Database | None = Non
         path = request.url.path
         if (path == "/api/v1/auth" or path.startswith("/api/v1/auth/")
                 or path == "/api/v1/assistant" or path.startswith("/api/v1/assistant/")
+                or path == "/api/v1/ai/translate" or path.startswith("/api/v1/ai/translate/")
                 or path == "/api/v1/portal" or path.startswith("/api/v1/portal/")):
             response.headers["Cache-Control"] = "private, no-store"
             response.headers["Pragma"] = "no-cache"

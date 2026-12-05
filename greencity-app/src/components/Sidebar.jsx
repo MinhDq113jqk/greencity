@@ -1,7 +1,8 @@
 import { errorMessage, roleLabels, message as copyText, phrase } from "../preferences/messages.js";
-import React from 'react';
+import React, { useState } from 'react';
 import { LayoutDashboard, CalendarDays, CheckSquare, Wrench, Sparkles, ShieldCheck, Package, Users, BadgePercent, Upload, Bell, PanelLeftClose, PanelLeftOpen, Building, LogOut, ChevronRight } from 'lucide-react';
 import { GreenCityLogo } from './GreenCityLogo';
+import { GreenPet } from './assistant/GreenPet';
 
 const icons = { LayoutDashboard, CalendarDays, CheckSquare, Wrench, Sparkles, ShieldCheck, Package, Users, BadgePercent, Upload, Bell };
 const groups = [
@@ -32,8 +33,9 @@ function SidebarAccount({ account, settings, currentTab, setCurrentTab }) {
 }
 
 export const Sidebar = ({ currentTab, setCurrentTab, navItems, collapsed, setCollapsed, activeSite, activeSiteId,
-  allowedSites = [], onSwitchSite, isSwitchingSite = false, siteSwitchError, taskCount, unreadCount, account, onLogout }) => (
-  <aside className={`desktop-sidebar ${collapsed ? 'is-collapsed' : ''}`} aria-label={copyText("Thanh bên GreenCity")}>
+  allowedSites = [], onSwitchSite, isSwitchingSite = false, siteSwitchError, taskCount, unreadCount, account, onLogout }) => {
+  const [assistantNavHover, setAssistantNavHover] = useState(0);
+  return <aside className={`desktop-sidebar ${collapsed ? 'is-collapsed' : ''}`} aria-label={copyText("Thanh bên GreenCity")}>
     <div className="sidebar-brand"><GreenCityLogo collapsed={collapsed} /></div>
     <div className="sidebar-site" title={copyText(activeSite)}><Building size={18} aria-hidden="true" />
       <div className="sidebar-copy sidebar-site-control">
@@ -56,9 +58,9 @@ export const Sidebar = ({ currentTab, setCurrentTab, navItems, collapsed, setCol
           if (!item) return null;
           const Icon = icons[item.icon];
           const count = id === 'tasks' ? taskCount : id === 'notifications' ? unreadCount : null;
-          return <button key={id} type="button" data-nav={id} onClick={() => setCurrentTab(id)} aria-current={currentTab === id ? 'page' : undefined}
+          return <button key={id} type="button" data-nav={id} onClick={() => setCurrentTab(id)} onPointerEnter={id === 'assistant' ? () => setAssistantNavHover(value => value + 1) : undefined} aria-current={currentTab === id ? 'page' : undefined}
             aria-label={copyText(item.label)} title={copyText(item.label)} className={`nav-item ${currentTab === id ? 'is-active' : ''}`}>
-            <Icon size={19} aria-hidden="true" /><span className="sidebar-copy nav-label">{copyText(item.label)}</span>
+            {id === 'assistant' ? <GreenPet className="nav-assistant-logo" hoverSignal={assistantNavHover} /> : <Icon size={19} aria-hidden="true" />}<span className="sidebar-copy nav-label">{copyText(item.label)}</span>
             {count > 0 && <span className="nav-count sidebar-copy">{count}</span>}
           </button>;
         })}
@@ -71,5 +73,5 @@ export const Sidebar = ({ currentTab, setCurrentTab, navItems, collapsed, setCol
         {collapsed ? <PanelLeftOpen size={18} aria-hidden="true" /> : <PanelLeftClose size={18} aria-hidden="true" />}<span className="sidebar-copy">{copyText("Thu gọn thanh bên")}</span>
       </button>
     </div>
-  </aside>
-);
+  </aside>;
+};

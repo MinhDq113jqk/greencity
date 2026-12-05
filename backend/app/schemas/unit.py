@@ -17,6 +17,32 @@ class ResidentInfo(BaseModel):
     ownership_ratio: Decimal | None
     valid_from: date
     valid_to: date | None
+    entity_type: str | None = None
+    identity_type: str | None = None
+    identity_suffix: str | None = None
+    residency_type: str | None = None
+
+
+class UnitLeaseSummary(BaseModel):
+    id: UUID
+    reference: str
+    status: str
+    valid_from: date
+    valid_to: date
+
+
+class UnitBillingSummary(BaseModel):
+    account_number: str
+    status: str
+    open_invoice_count: int
+    outstanding_vnd: int
+
+
+class UnitOperationsSummary(BaseModel):
+    active_vehicles_count: int = 0
+    active_credentials_count: int = 0
+    active_meters_count: int = 0
+    open_service_requests_count: int = 0
 
 
 class Unit360Response(BaseModel):
@@ -35,6 +61,9 @@ class Unit360Response(BaseModel):
     site_name: str
     residents: list[ResidentInfo]
     residents_visible: bool = True
+    active_lease: UnitLeaseSummary | None = None
+    billing_summary: UnitBillingSummary | None = None
+    operations_summary: UnitOperationsSummary | None = None
 
 
 class UnitImportItem(BaseModel):

@@ -57,7 +57,7 @@ def meter_reading_options(
 
 def new_meter(session, context, body, replaces_id=None):
     building_scope(session, context, body.building_id, TECHNICAL)
-    unit = unit_for(session, context, body.unit_id, roles=TECHNICAL) if body.unit_id else None
+    unit = unit_for(session, context, body.unit_id, roles=TECHNICAL, lock=True) if body.unit_id else None
     if unit and unit.building_id != body.building_id:
         raise scope_not_found()
     if body.upstream_id:
@@ -167,8 +167,6 @@ def reading_create(body: ReadingInput, request: Request, context: UserContext = 
         row.unit_id = meter.unit_id; session.add(row); event(session, context, row, 'READ', body.evidence_reference)
         return row, 'profile'
     payload = body.model_dump(mode='json')
-    if body.unit_id is None:
-        payload.pop('unit_id')
     if body.expected_meter_version is None:
         payload.pop('expected_meter_version')
     return command(request, context, key, 'meter.read', payload, execute, roles=TECHNICAL)

@@ -1,6 +1,8 @@
 import { messageLocale, message as copyText, phrase } from "../preferences/messages.js";
 import React, { useEffect, useRef, useState } from 'react';
 import { AlertCircle, CalendarPlus, CheckCircle2, ClipboardCheck, LoaderCircle, Play, RefreshCw, Send, UserRoundPlus } from 'lucide-react';
+import { DepartmentRoutedRequestsPanel } from './DepartmentRoutedRequestsPanel.jsx';
+import { CleaningEvidencePanel } from './CleaningEvidencePanel.jsx';
 
 const STATUS_META = {
   PLANNED: ['Đã lên kế hoạch', 'blue'],
@@ -29,6 +31,7 @@ function TaskStatus({ status }) {
 
 export function CleaningDesktopView({ account, client, onToast, initialRecordId = '' }) {
   const [focusId, setFocusId] = useState(initialRecordId);
+  const [loadRevision, setLoadRevision] = useState(0);
   const [state, setState] = useState({ items: [], loading: true, error: null });
   const [routes, setRoutes] = useState([]);
   const [assignees, setAssignees] = useState({});
@@ -44,34 +47,28 @@ export function CleaningDesktopView({ account, client, onToast, initialRecordId 
     ...previous,
     items: previous.items.map(item => item.id === updated.id ? updated : item),
   }));
-  const refresh = async () => {
-    setState(previous => ({ ...previous, loading: true, error: null }));
-    try {
-      const [tasks, routeOptions] = await Promise.all([
-        client.listCleaningTasks(),
-        account.canManageCleaning ? client.listCleaningRoutes() : Promise.resolve([]),
-      ]);
-      setState({ items: tasks.items, loading: false, error: null });
-      setRoutes(routeOptions);
-    } catch (error) {
-      if (error?.name !== 'AbortError') setState(previous => ({ ...previous, loading: false, error }));
-    }
-  };
+  const refresh = () => setLoadRevision(value => value + 1);
 
   useEffect(() => {
     const controller = new AbortController();
+    const options = { signal: controller.signal };
     setState(previous => ({ ...previous, loading: true, error: null }));
+    const tasks = focusId ? client.getCleaningTask(focusId, options).then(task => [task])
+      : client.listCleaningTasks(options).then(result => result.items);
     Promise.all([
-      client.listCleaningTasks({ signal: controller.signal }),
-      account.canManageCleaning ? client.listCleaningRoutes({ signal: controller.signal }) : Promise.resolve([]),
-    ]).then(([tasks, routeOptions]) => {
-      setState({ items: tasks.items, loading: false, error: null });
+      tasks,
+      !focusId && account.canManageCleaning ? client.listCleaningRoutes(options) : Promise.resolve([]),
+    ]).then(([items, routeOptions]) => {
+      if (controller.signal.aborted) return;
+      setState({ items, loading: false, error: null });
       setRoutes(routeOptions);
     }).catch(error => {
-      if (error?.name !== 'AbortError') setState(previous => ({ ...previous, loading: false, error }));
+      if (controller.signal.aborted) return;
+      const unavailable = focusId && error?.status === 404;
+      setState({ items: [], loading: false, error: unavailable ? null : error });
     });
     return () => controller.abort();
-  }, [account.canManageCleaning, client]);
+  }, [account.canManageCleaning, client, focusId, loadRevision]);
 
   useEffect(() => {
     if (createError) formErrorRef.current?.focus();
@@ -119,7 +116,7 @@ export function CleaningDesktopView({ account, client, onToast, initialRecordId 
         scheduled_end_at: end.toISOString(),
       }, { idempotencyKey: commandKey('cleaning-shift') });
       setShiftForm({ route_id: '', scheduled_start_at: '', scheduled_end_at: '' });
-      await refresh();
+      refresh();
       onToast?.(`Đã tạo ca vệ sinh với ${shift.tasks.length} khu vực.`);
     } catch (error) {
       setCreateError(errorCopy(error));
@@ -134,7 +131,9 @@ export function CleaningDesktopView({ account, client, onToast, initialRecordId 
   return <div className="desktop-page cleaning-page">
     <div className="page-heading"><div><p className="eyebrow">{copyText("Vận hành môi trường")}</p><h1>{title}</h1></div><span className="subtle-badge">{state.items.length}{copyText(" task")}</span></div>
 
-    {account.canManageCleaning && <section className="surface cleaning-create" aria-label={copyText("Tạo ca vệ sinh")}>
+    {!focusId && <DepartmentRoutedRequestsPanel department="CLEANING" account={account} client={client} onToast={onToast} />}
+
+    {!focusId && account.canManageCleaning && <section className="surface cleaning-create" aria-label={copyText("Tạo ca vệ sinh")}>
       <div><h2><CalendarPlus size={19} aria-hidden="true" />{copyText("Tạo ca theo tuyến")}</h2><p>{copyText("Checklist được snapshot theo từng khu vực khi tạo ca.")}</p></div>
       <form onSubmit={createShift} noValidate>
         {createError && <div id="cleaning-shift-error" ref={formErrorRef} className="cleaning-error-summary" role="alert" tabIndex={-1}><AlertCircle size={18} aria-hidden="true" /><span>{createError}</span></div>}
@@ -148,8 +147,8 @@ export function CleaningDesktopView({ account, client, onToast, initialRecordId 
     <section className="surface cleaning-workspace" aria-label={copyText("Danh sách task vệ sinh")} aria-busy={state.loading}>
       {state.loading && <div className="request-state request-loading" role="status"><LoaderCircle className="request-spinner" size={20} aria-hidden="true" />{copyText("Đang tải task vệ sinh đúng phạm vi…")}</div>}
       {state.error && <div className="request-state request-error" role="alert"><AlertCircle size={22} aria-hidden="true" /><div><strong>{copyText("Không tải được ca vệ sinh")}</strong><p>{errorCopy(state.error)}</p>{state.error.correlationId && <small>{phrase("Mã đối chiếu: {0}", state.error.correlationId)}</small>}</div><button type="button" className="button-secondary" onClick={refresh}><RefreshCw size={16} aria-hidden="true" />{copyText("Thử lại")}</button></div>}
-      {!state.loading && !state.error && state.items.length === 0 && <div className="empty-state"><ClipboardCheck size={32} aria-hidden="true" /><h2>{copyText("Chưa có task vệ sinh trong phạm vi")}</h2><p>{account.canManageCleaning ? copyText("Tạo ca theo tuyến để sinh các khu vực cần thực hiện.") : copyText("Khi được phân công, task của bạn sẽ xuất hiện tại đây.")}</p></div>}
-      {focusId && !state.loading && !state.error && <button className="button-secondary" type="button" onClick={() => setFocusId('')}>{copyText('Xem tất cả việc vệ sinh')}</button>}
+      {!focusId && !state.loading && !state.error && state.items.length === 0 && <div className="empty-state"><ClipboardCheck size={32} aria-hidden="true" /><h2>{copyText("Chưa có task vệ sinh trong phạm vi")}</h2><p>{account.canManageCleaning ? copyText("Tạo ca theo tuyến để sinh các khu vực cần thực hiện.") : copyText("Khi được phân công, task của bạn sẽ xuất hiện tại đây.")}</p></div>}
+      {focusId && <button className="button-secondary" type="button" onClick={() => setFocusId('')}>{copyText('Xem tất cả việc vệ sinh')}</button>}
       {focusId && !state.loading && !state.error && !state.items.some(task => task.id === focusId) && <p role="status">{copyText('Công việc này hiện không còn trong danh sách của bạn.')}</p>}
       {!state.loading && !state.error && state.items.length > 0 && <div className="cleaning-task-list">{state.items.filter(task => !focusId || task.id === focusId).map(task => {
         const taskBusy = Object.entries(busy).some(([key, value]) => value && key.startsWith(`${task.id}:`));
@@ -166,6 +165,9 @@ export function CleaningDesktopView({ account, client, onToast, initialRecordId 
             <button className="button-text" type="button" disabled={taskBusy || (terminalReasons[task.id] || '').trim().length < 3} onClick={() => runTaskCommand(task, () => client.cancelCleaningTask(task.id, { expected_version: task.version, reason: terminalReasons[task.id] }), 'Đã hủy task vệ sinh.')}>{copyText("Hủy task")}</button>
           </div>}
           {task.checklist.length > 0 && <div className="cleaning-checklist"><h3>{copyText("Checklist bắt buộc")}</h3><p id={`checklist-help-${task.id}`}>{task.status === 'IN_PROGRESS' ? copyText("Chọn Đạt hoặc Không đạt cho từng mục. Kết quả Không đạt sẽ tạo Work Order và Case làm lại khi nộp.") : copyText("Kết quả checklist là lịch sử của ca này và chỉ đọc sau khi task đã được nộp hoặc đóng.")}</p>{task.checklist.map(item => <label className="cleaning-checklist-item" key={item.id}><span><strong>{item.position}. {copyText(item.label)}</strong>{item.is_required && <small>{copyText("Bắt buộc")}</small>}</span><select aria-label={phrase("Kết quả {0}", item.label)} aria-describedby={`checklist-help-${task.id}`} value={item.result} disabled={task.status !== 'IN_PROGRESS' || !canExecute || taskBusy} onChange={event => runTaskCommand(task, () => client.updateCleaningChecklist(task.id, item.id, { expected_version: item.version, result: event.target.value }), 'Đã lưu kết quả checklist.')}><option value="PENDING">{copyText("Chưa đánh giá")}</option><option value="PASS">{copyText("Đạt")}</option><option value="FAIL">{copyText("Không đạt")}</option><option value="NOT_APPLICABLE">{copyText("Không áp dụng")}</option></select></label>)}</div>}
+          {['IN_PROGRESS', 'SUBMITTED', 'ACCEPTED', 'REWORK_REQUIRED', 'CANCELLED'].includes(task.status) && <CleaningEvidencePanel
+            task={task} client={client} disabled={taskBusy}
+            setUploadBusy={value => setBusy(previous => ({ ...previous, [`${task.id}:evidence`]: value }))} />}
           <footer className="cleaning-actions">
             {task.status === 'ASSIGNED' && canExecute && <button className="button-primary" type="button" disabled={taskBusy} onClick={() => runTaskCommand(task, () => client.startCleaningTask(task.id, task.version), 'Đã bắt đầu task vệ sinh.')}><Play size={16} aria-hidden="true" />{copyText("Bắt đầu")}</button>}
             {task.status === 'IN_PROGRESS' && canExecute && <button className="button-primary" type="button" disabled={taskBusy} onClick={() => runTaskCommand(task, () => client.submitCleaningTask(task.id, task.version, { idempotencyKey: commandKey('cleaning-submit') }), 'Đã nộp kết quả checklist.')}><Send size={16} aria-hidden="true" />{copyText("Nộp kết quả")}</button>}

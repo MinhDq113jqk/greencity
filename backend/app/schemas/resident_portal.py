@@ -12,7 +12,7 @@ class PortalInput(BaseModel):
 class DossierCreate(PortalInput):
     unit_id: UUID
     person_id: UUID | None = None
-    kind: Literal["PROFILE_CHANGE", "MOVE_IN", "MOVE_OUT", "ABSENCE", "RETURN", "LEASE", "DELEGATION", "TRANSFER", "RENOVATION", "LEASE_RENEW", "LEASE_AMEND", "LEASE_TERMINATE", "LIABILITY_CHANGE", "UNIT_PROFILE", "HANDOVER", "UNIT_STATUS", "PERSON_MERGE"]
+    kind: Literal["PROFILE_CHANGE", "MOVE_IN", "MOVE_OUT", "ABSENCE", "RETURN", "LEASE", "DELEGATION", "TRANSFER", "RENOVATION", "LEASE_RENEW", "LEASE_AMEND", "LEASE_TERMINATE", "LIABILITY_CHANGE", "UNIT_PROFILE", "HANDOVER", "UNIT_STATUS", "PERSON_MERGE", "INITIAL_OWNER"]
     title: str = Field(min_length=3, max_length=200)
     data: dict = Field(default_factory=dict)
     valid_from: date

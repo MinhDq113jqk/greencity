@@ -78,7 +78,7 @@ def post_fee(identifier: UUID, body: FeePostInput, request: Request, context: Us
             *context.scope_conditions(AccountingPeriod), AccountingPeriod.building_id == initial.building_id).with_for_update())
         if period is None:
             raise scope_not_found()
-        unit_for(session, context, initial.unit_id, "finance", roles=FINANCE)
+        unit_for(session, context, initial.unit_id, "finance", roles=FINANCE, lock=True)
         source = scoped(session, context, PortalFeeSource, identifier, "finance", lock=True, roles=FINANCE)
         require_version(source.version, body.expected_version)
         if period.status not in {'OPEN','CLOSING'}:
@@ -327,7 +327,7 @@ def create_intent(body: IntentInput, request: Request, response: Response, conte
     service_account_id = settings.vietqr_service_account_id if use_vietqr else settings.vnpay_service_account_id
     ttl = settings.vietqr_intent_ttl_seconds if use_vietqr else settings.vnpay_intent_ttl_seconds
     def execute(session):
-        unit = unit_for(session, context, body.unit_id, "payment")
+        unit = unit_for(session, context, body.unit_id, "payment", lock=True)
         if unit.id not in context.resident_units_for("finance"):
             # Recheck a delegated grant after locking the unit, also locked during revocation.
             actor = session.get(Account, context.account_id)

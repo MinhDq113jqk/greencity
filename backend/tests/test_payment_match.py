@@ -90,6 +90,8 @@ def test_payment_match_evaluation_and_no_financial_writes(payment_match_case, mo
             (f"Căn hộ {unit}", 50_000, "UNIT_NUMBER"),
             (f"Phi quan ly {unit.lower().replace('-', ' - ')}", 50_000, "UNIT_NUMBER"),
             (f"Hóa đơn: {invoice}", 30_000, "INVOICE_NUMBER"),
+            (f"Hóa đơn số {invoice}", 30_000, "INVOICE_NUMBER"),
+            (f"Số hóa đơn: {invoice}", 30_000, "INVOICE_NUMBER"),
             (invoice.lower(), 70_000, "INVOICE_NUMBER"),
             (f"Chuyen phi {invoice.replace('-', '_')}", 50_000, "INVOICE_NUMBER"),
             (f"{account_code} / {unit}", 50_000, "ACCOUNT_NUMBER"),
@@ -126,6 +128,8 @@ def test_payment_match_evaluation_and_no_financial_writes(payment_match_case, mo
         if candidates and candidates[0]["billing_account_id"] == expected:
             correct_first += 1
             assert reason in candidates[0]["reasons"], source
+        if source.startswith(("Hóa đơn số ", "Số hóa đơn: ")):
+            assert candidates and candidates[0]["billing_account_id"] == expected, source
         correct_three += any(item["billing_account_id"] == expected for item in candidates)
         assert not any(item["invoice"] and item["invoice"]["invoice_number"] in {"INV-W1-1003", "INV-W1-1004"}
                        for item in candidates)

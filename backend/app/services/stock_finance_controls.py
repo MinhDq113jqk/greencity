@@ -25,7 +25,7 @@ def validate_allocation(session, context, expense):
             if as_uuid(identifier) != expense.building_id: raise scope_not_found()
         elif kind in models:
             from app.services.resident_portal import unit_for
-            obj = unit_for(session, context, as_uuid(identifier), roles=FINANCIAL) if kind == 'UNIT' else load(session, context, models[kind], as_uuid(identifier), FINANCIAL)
+            obj = unit_for(session, context, as_uuid(identifier), roles=FINANCIAL, lock=True) if kind == 'UNIT' else load(session, context, models[kind], as_uuid(identifier), FINANCIAL)
             if obj.building_id != expense.building_id: raise scope_not_found()
         else:
             raise AppError('ERR-EXPENSE-ALLOCATION', 'Loại đối tượng phân bổ chưa được hỗ trợ.', 422)

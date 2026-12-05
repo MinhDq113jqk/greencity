@@ -4,7 +4,7 @@ import json
 from datetime import date, datetime
 from decimal import Decimal, ROUND_HALF_UP
 from uuid import UUID
-from sqlalchemy import String, cast, select, func, or_
+from sqlalchemy import select, func
 from app.core.exceptions import AppError
 from app.core.policy import scope_not_found, context_for_account
 from app.models.operational_control import OperationsRecord, Meter, MeterReading, MeterAssignment, Expense, StockItem, StockMovement
@@ -14,6 +14,8 @@ from app.models.unit import Unit
 from app.services.operational_control import load, state, as_uuid, MANAGEMENT, FINANCIAL, TECHNICAL, SECURITY, event, building_scope, data_model
 from app.services.resident_portal import scope_values, unit_for, view
 from app.services.r2 import utc_now
+from app.services.work_order_inbox import work_order_assignment_pending
+from app.services.work_order_skills import active_maintenance_deferral, validate_work_order_skill
 from app.schemas import sad_work as schemas
 
 EXTRA_RECORDS = {
@@ -115,7 +117,7 @@ def validate(session, context, row):
     if row.kind == 'FEE_BENEFIT':
         scoped_target(session, context, row, FeePolicy, d['fee_policy_id'], FINANCIAL)
         for uid in d['unit_ids']:
-            if unit_for(session, context, as_uuid(uid), roles=FINANCIAL).building_id != row.building_id:
+            if unit_for(session, context, as_uuid(uid), roles=FINANCIAL, lock=True).building_id != row.building_id:
                 raise scope_not_found()
     if row.kind == 'CONTRACT':
         milestones = [data_model(schemas.Milestone, m).model_dump(mode='json') for m in d.get('milestone_items', [])]
@@ -283,12 +285,12 @@ def approve(session, context, row):
         from fastapi.encoders import jsonable_encoder
         row.data = {**d, 'comparison_snapshot': jsonable_encoder(reconciliation(session, meter, date.fromisoformat(d['starts_on']), date.fromisoformat(d['ends_on'])))}
     if row.kind == 'WORK_ASSIGNMENT':
-        target, staff = assignment_candidate(session, context, row)
+        target, staff = assignment_candidate(session, context, row, issuing=True)
         pending = session.scalars(select(OperationsRecord).where(OperationsRecord.kind == row.kind, OperationsRecord.status == 'APPROVED', OperationsRecord.building_id == row.building_id).with_for_update()).all()
         for previous in pending:
             if previous.data['target_type'] == d['target_type'] and previous.data['target_id'] == d['target_id']:
                 previous.status = 'CANCELLED'; previous.version += 1; event(session, context, previous, 'SUPERSEDED', 'Đã có phân công thay thế được duyệt.')
-        row.data = {**d, 'target_version': target.version}
+        row.data = {**row.data, 'target_version': target.version}
     if row.kind == 'FEE_PUBLICATION':
         preview = d.get('preview')
         if not preview or preview['hash'] != preview_fee(session, context, row)['hash']:
@@ -355,12 +357,14 @@ def complete(session, context, row, action_data):
         raise AppError('ERR-ASSIGNMENT-ACK', 'Nhân sự cần tiếp nhận phân công.', 409)
 
 
-def assignment_candidate(session, context, row, *, lock=True, as_of=None):
+def assignment_candidate(session, context, row, *, lock=True, as_of=None, issuing=False, assignee_id=None):
     from app.models.service import WorkOrder
     from app.models.operations import CleaningTask, CleaningShift, SecurityShift
     d = row.data
     roster = record_ref(session, context, row, d['roster_id'], 'ROSTER', ('APPROVED', 'IN_PROGRESS'), lock=lock)
     staff = record_ref(session, context, row, roster.data['staff_id'], 'STAFF', ('APPROVED',), lock=lock)
+    if assignee_id is not None and staff.data['account_id'] != str(assignee_id):
+        raise scope_not_found()
     account = account_in_building(session, context, row, staff.data['account_id'])
     start, end = datetime.fromisoformat(roster.data['starts_at']), datetime.fromisoformat(roster.data['ends_at'])
     if d['target_type'] == 'WORK_ORDER' and not start <= (as_of or utc_now()) < end:
@@ -374,6 +378,14 @@ def assignment_candidate(session, context, row, *, lock=True, as_of=None):
         raise AppError('ERR-ASSIGNMENT-STALE', 'Công việc đã thay đổi sau khi duyệt phân công.', 409)
     if target.status in ('CLOSED', 'CANCELLED', 'COMPLETED', 'ACCEPTED'):
         raise AppError('ERR-WORK-CLOSED', 'Công việc đã kết thúc.', 409)
+    if d['target_type'] == 'WORK_ORDER' and (target.service_request_id or target.maintenance_occurrence_id):
+        if target.maintenance_occurrence_id and session.scalar(select(
+            active_maintenance_deferral(WorkOrder, as_of or utc_now())
+        ).select_from(WorkOrder).where(WorkOrder.id == target.id)):
+            raise AppError('ERR-MNT-DEFERRED', 'Phiếu bảo trì đang hoãn đến thời điểm đã duyệt.', 409)
+        if roster.data['required_skill'] not in staff.data['skills']:
+            raise AppError('ERR-STAFF-SKILL', 'Nhân sự thiếu năng lực theo ca được duyệt.', 409)
+        validate_work_order_skill(session, target, row, staff, issuing=issuing)
     planned = session.get(CleaningShift, target.shift_id) if d['target_type'] == 'CLEANING' else target
     if hasattr(planned, 'scheduled_start_at') and not (start <= planned.scheduled_start_at and planned.scheduled_end_at <= end):
         raise AppError('ERR-ROSTER-TIME', 'Ca không phủ thời gian công việc.', 409)
@@ -430,20 +442,6 @@ def next_code(session, site_id, prefix):
     return f'{prefix}-{sequence:06d}'
 
 
-def work_order_assignment_pending():
-    assignment_version = OperationsRecord.data["target_version"].as_integer()
-    return select(OperationsRecord.id).where(
-        OperationsRecord.tenant_id == WorkOrder.tenant_id,
-        OperationsRecord.site_id == WorkOrder.site_id,
-        OperationsRecord.building_id == WorkOrder.building_id,
-        OperationsRecord.kind == "WORK_ASSIGNMENT",
-        OperationsRecord.status == "APPROVED",
-        OperationsRecord.data["target_type"].as_string() == "WORK_ORDER",
-        OperationsRecord.data["target_id"].as_string() == cast(WorkOrder.id, String),
-        or_(assignment_version.is_(None), assignment_version == WorkOrder.version),
-    ).correlate(WorkOrder).exists()
-
-
 def prepare_direct_assignment(session, context, target, account_id, target_type, starts_at=None, ends_at=None,
                               *, lock=False, as_of=None):
     """Check the same staff and roster rules for a preview and for a saved assignment."""
@@ -475,7 +473,7 @@ def prepare_direct_assignment(session, context, target, account_id, target_type,
     roster = rosters[0]
     row = OperationsRecord(**scope_values(context, building_id=target.building_id), kind='WORK_ASSIGNMENT', title='Tiếp nhận ' + target_type,
         data={'target_type': target_type, 'target_id': str(target.id), 'roster_id': str(roster.id), 'required_skill': roster.data['required_skill'], 'sop_id': None, 'evidence_reference': 'DIRECT_ASSIGNMENT:' + str(target.id)}, status='APPROVED')
-    assignment_candidate(session, context, row, lock=lock, as_of=now)
+    assignment_candidate(session, context, row, lock=lock, as_of=now, issuing=True)
     return row, roster
 
 
@@ -492,15 +490,21 @@ def queue_direct_assignment(session, context, target, account_id, target_type, s
     return row
 
 
-def require_work_ack(session, target, context, target_type):
-    rows = session.scalars(select(OperationsRecord).where(OperationsRecord.kind == 'WORK_ASSIGNMENT', OperationsRecord.status.in_(('APPROVED', 'COMPLETED')), OperationsRecord.tenant_id == target.tenant_id, OperationsRecord.site_id == target.site_id, OperationsRecord.building_id == target.building_id).order_by(OperationsRecord.created_at)).all()
-    matches = [r for r in rows if r.data['target_type'] == target_type and r.data['target_id'] == str(target.id)]
-    if not matches or matches[-1].status != 'COMPLETED':
+def require_work_ack(session, target, context, target_type, *, lock=True, as_of=None):
+    now = as_of or utc_now()
+    statement = select(OperationsRecord).where(
+        OperationsRecord.kind == 'WORK_ASSIGNMENT', OperationsRecord.status.in_(('APPROVED', 'COMPLETED')),
+        OperationsRecord.tenant_id == target.tenant_id, OperationsRecord.site_id == target.site_id,
+        OperationsRecord.building_id == target.building_id,
+        OperationsRecord.data['target_type'].as_string() == target_type,
+        OperationsRecord.data['target_id'].as_string() == str(target.id),
+    ).order_by(OperationsRecord.created_at.desc(),
+               OperationsRecord.data['target_version'].as_integer().desc().nulls_last(),
+               OperationsRecord.id.desc()).limit(1)
+    assignment = session.scalar(statement)
+    if assignment is None or assignment.status != 'COMPLETED':
         raise AppError('ERR-WORK-ACK-REQUIRED', 'Cần tiếp nhận phân công tại Đào tạo & Nhận việc trước khi bắt đầu.', 409)
-    # Recheck account role, absence, competence, certificate and SOP at execution.
-    target_row, staff = assignment_candidate(session, context, matches[-1])
-    if staff.data['account_id'] != str(context.account_id):
-        raise scope_not_found()
-    roster = session.get(OperationsRecord, as_uuid(matches[-1].data['roster_id']))
-    if not datetime.fromisoformat(roster.data['starts_at']) <= utc_now() < datetime.fromisoformat(roster.data['ends_at']):
+    assignment_candidate(session, context, assignment, lock=lock, as_of=now, assignee_id=context.account_id)
+    roster = session.get(OperationsRecord, as_uuid(assignment.data['roster_id']))
+    if not datetime.fromisoformat(roster.data['starts_at']) <= now < datetime.fromisoformat(roster.data['ends_at']):
         raise AppError('ERR-ROSTER-TIME', 'Ngoài thời gian ca được phân công.', 409)

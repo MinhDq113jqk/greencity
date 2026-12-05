@@ -11,7 +11,7 @@ from app.api import service_requests
 from app.models.account import AccountRole
 from app.models.building import Building
 from app.services.evidence_photo_quality import assess_evidence_photo, photo_issues
-from app.services.photo_images import ImageSource
+from app.services.request_triage_vision import ImageSource
 from test_r2_integration import (
     assign_and_start, complete_checklist, create_request, create_work_order, r2_case, submit_work_order, with_key,
 )

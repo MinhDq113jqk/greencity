@@ -8,6 +8,7 @@ from pydantic import BaseModel, ConfigDict, Field, field_validator, model_valida
 ServiceRequestStatus = Literal[
     "NEW", "TRIAGED", "IN_PROGRESS", "WAITING_INFO", "RESOLVED", "CLOSED", "CANCELLED",
 ]
+RoutingDepartment = Literal["TECHNICAL", "CSKH_DIRECT", "CLEANING", "SECURITY"]
 
 
 class ApiModel(BaseModel):
@@ -50,6 +51,24 @@ class ResidentRecheckView(ApiModel):
     work_order_id: UUID | None = None
 
 
+class RequestAttentionSignal(ApiModel):
+    code: Literal["SLA_OVERDUE", "COMPLAINT_OPEN", "RECHECK_PENDING"]
+    since: datetime
+    source_id: UUID
+    reason: str | None = None
+
+
+class WorkflowEventView(ApiModel):
+    id: UUID
+    event_type: str
+    action: str
+    resource_type: str
+    actor_name: str | None = None
+    summary: str
+    reason: str | None = None
+    created_at: datetime
+
+
 class ServiceRequestView(ApiModel):
     id: UUID
     code: str
@@ -61,17 +80,27 @@ class ServiceRequestView(ApiModel):
     category_code: str | None = None
     category_name: str | None = None
     linked_request_id: UUID | None
+    linked_request_code: str | None = None
+    linked_request_status: ServiceRequestStatus | None = None
+    linked_request_version: int | None = None
+    linked_request_result: str | None = None
     link_type: str | None
     link_reason: str | None
     title: str
     description: str
     priority: str
     status: str
+    created_at: datetime | None = None
     sla_started_at: datetime
     sla_duration_minutes: int
     sla_deadline: datetime
     sla_breached_at: datetime | None
+    sla_paused: bool = False
     owner_account_id: UUID
+    owner_name: str | None = None
+    created_by_name: str | None = None
+    building_name: str | None = None
+    unit_number: str | None = None
     resolved_at: datetime | None
     closed_at: datetime | None
     csat_score: int | None
@@ -79,6 +108,20 @@ class ServiceRequestView(ApiModel):
     resident_recheck: ResidentRecheckView | None = None
     request_location: str | None = None
     complaint_open: bool = False
+    copilot_enabled: bool = False
+    has_cleaning_evidence: bool = False
+    attention_signals: list[RequestAttentionSignal] = Field(default_factory=list)
+    workflow_events: list[WorkflowEventView] = Field(default_factory=list)
+    routing_department: RoutingDepartment | None = None
+    routing_status: str | None = None
+    routing_assignee_id: UUID | None = None
+    routing_assignee_name: str | None = None
+    routing_note: str | None = None
+    routing_result_summary: str | None = None
+    routing_rework_reason: str | None = None
+    routing_started_at: datetime | None = None
+    routing_resolved_at: datetime | None = None
+    routing_resolved_by_name: str | None = None
 
 
 class ServiceRequestListItem(ApiModel):
@@ -93,7 +136,52 @@ class ServiceRequestListItem(ApiModel):
     status: ServiceRequestStatus
     priority: Literal["LOW", "MEDIUM", "HIGH", "URGENT"]
     sla_deadline: datetime
+    sla_paused: bool = False
     created_at: datetime
+    category_code: str | None = None
+    category_name: str | None = None
+    owner_name: str | None = None
+    work_order_count: int = 0
+    active_work_order_status: str | None = None
+    active_work_order_assignment_pending: bool = False
+    active_work_order_needs_redispatch: bool = False
+    active_work_order_has_rework: bool = False
+    routing_department: RoutingDepartment | None = None
+    routing_status: str | None = None
+    routing_assignee_name: str | None = None
+    is_routing_assignee: bool = False
+    routing_note: str | None = None
+    routing_result_summary: str | None = None
+    routing_rework_reason: str | None = None
+    version: int | None = None
+
+
+class DuplicateSuggestion(BaseModel):
+    id: UUID
+    version: int
+    code: str
+    title: str
+    created_at: datetime
+    status: ServiceRequestStatus
+    reason_codes: list[Literal["SIMILAR_DESCRIPTION", "SAME_UNIT", "SAME_REPORTED_AREA"]]
+
+
+class DuplicateSuggestions(BaseModel):
+    request_version: int
+    items: list[DuplicateSuggestion]
+
+
+class DuplicateLinkCommand(InputModel):
+    expected_version: int = Field(ge=1)
+    linked_request_id: UUID | None
+    expected_linked_version: int | None = Field(default=None, ge=1)
+    reason: str = Field(min_length=3, max_length=500)
+
+    @model_validator(mode="after")
+    def validate_target_version(self):
+        if (self.linked_request_id is None) != (self.expected_linked_version is None):
+            raise ValueError("Cần phiên bản của phản ánh được chọn.")
+        return self
 
 
 class ServiceRequestListResponse(BaseModel):
@@ -101,6 +189,7 @@ class ServiceRequestListResponse(BaseModel):
     page: int
     page_size: int
     total: int
+    status_counts: dict[str, int] | None = None
 
 
 class ServiceRequestFormBuilding(ApiModel):
@@ -132,6 +221,25 @@ class TriageRequest(InputModel):
     expected_version: int = Field(ge=1)
     owner_account_id: UUID
     priority: Literal["LOW", "MEDIUM", "HIGH", "URGENT"]
+    category_id: UUID | None = None
+    routing_department: RoutingDepartment | None = None
+    routing_assignee_id: UUID | None = None
+    routing_note: str | None = Field(default=None, max_length=1000)
+
+
+class DepartmentActionRequest(InputModel):
+    expected_version: int = Field(ge=1)
+    action: Literal["START", "RESOLVE", "REQUEST_REWORK"]
+    result_summary: str | None = Field(default=None, min_length=3, max_length=2000)
+    reason: str | None = Field(default=None, min_length=3, max_length=500)
+
+    @model_validator(mode="after")
+    def validate_action_fields(self):
+        if self.action == "RESOLVE" and not (self.result_summary or "").strip():
+            raise ValueError("Cần nhập kết quả xử lý trước khi hoàn tất.")
+        if self.action == "REQUEST_REWORK" and not (self.reason or "").strip():
+            raise ValueError("Cần nhập lý do khi yêu cầu bộ phận xử lý lại.")
+        return self
 
 
 class ChecklistTemplateItem(InputModel):
@@ -156,6 +264,15 @@ class WorkOrderCreate(InputModel):
 class WorkOrderAssign(InputModel):
     assignee_id: UUID
     expected_version: int = Field(ge=1)
+    expected_skill_rule_version: int | None = Field(default=None, ge=0)
+    expected_skill_source: str | None = Field(default=None, max_length=200)
+    dispatch_preview: str | None = Field(default=None, max_length=2048)
+
+
+class WorkOrderSkillRequirement(ApiModel):
+    version: int = 0
+    code: str | None = None
+    name: str | None = None
 
 
 class VersionCommand(InputModel):
@@ -200,6 +317,7 @@ class WorkOrderClose(VersionCommand):
 class ServiceRequestClose(WorkOrderClose):
     resident_result: str | None = Field(default=None, max_length=2000)
     resident_photo_id: UUID | None = None
+    expected_linked_version: int | None = Field(default=None, ge=1)
 
 
 class ChecklistItemView(ApiModel):
@@ -229,12 +347,20 @@ class WorkOrderView(ApiModel):
     description: str
     status: str
     assigned_to_id: UUID | None
+    assigned_to_name: str | None = None
+    accepted_by_name: str | None = None
     assignment_pending: bool = False
+    assignment_needs_redispatch: bool = False
+    maintenance_deferred_until: datetime | None = None
+    assignment_skill_requirement: WorkOrderSkillRequirement | None = None
+    assignment_skill_source: str | None = None
     acceptance_mode: str | None
     acceptance_reason: str | None
     acceptance_evidence_id: UUID | None
     result_summary: str | None
     rework_reason: str | None = None
+    created_at: datetime | None = None
+    updated_at: datetime | None = None
     completed_at: datetime | None
     closed_at: datetime | None
     version: int
@@ -242,13 +368,27 @@ class WorkOrderView(ApiModel):
     evidence_count: int
 
 
+class WorkOrderDispatchRecommendation(BaseModel):
+    rank: int = Field(ge=1, le=3)
+    active_orders: int = Field(ge=0)
+    pending_offers: int = Field(ge=0)
+    score: float | None = None
+    breakdown: dict[str, float] | None = None
+    history_samples: int = 0
+    same_area: bool = False
+    urgent_orders: int = 0
+    rationale: str | None = None
+
+
 class WorkOrderAssigneeView(ApiModel):
     id: UUID
     full_name: str
-    role: Literal["cskh", "technical_lead", "technician"]
+    role: Literal["cskh", "technical_lead", "technician", "cleaning", "security"]
     eligible: bool | None = None
     reason: str | None = None
     shift_ends_at: datetime | None = None
+    recommendation: WorkOrderDispatchRecommendation | None = None
+    dispatch_preview: str | None = None
 
 
 class MaintenanceOccurrenceListItem(ApiModel):

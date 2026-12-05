@@ -1,8 +1,11 @@
 """R3 AC-40/AC-41 acceptance tests against the disposable PostgreSQL cluster."""
 from datetime import UTC, datetime, timedelta
+from io import BytesIO
 import os
+from urllib.parse import quote
 from uuid import UUID, uuid4
 
+from PIL import Image
 import pytest
 from sqlalchemy import func, select
 
@@ -167,6 +170,87 @@ def test_ac40_cleaning_golden_flow_assigned_only_and_accepted(cleaning_case):
     assert accepted.status_code == 200 and accepted.json()["status"] == "ACCEPTED"
     with case["database"].get_session() as session:
         assert session.scalar(select(func.count(AuditEvent.id)).where(AuditEvent.resource_id == UUID(task_a["id"]))) >= 4
+
+
+@pytest.mark.parametrize("r2_case", ["independent_sessions"], indirect=True)
+def test_cleaning_evidence_is_private_optional_and_advisory(cleaning_case, monkeypatch, tmp_path):
+    case = cleaning_case
+    client = case["client"]
+    monkeypatch.setattr(case["settings"], "private_storage_path", tmp_path)
+    shift, _ = _shift(case, "cleaning-evidence-shift")
+    task = _start(case, _assign(case, shift["tasks"][0], "cleaner_a"), "cleaner_a")
+    other = _start(case, _assign(case, shift["tasks"][1], "cleaner_b"), "cleaner_b")
+    base = f"/api/v1/cleaning/tasks/{task['id']}"
+    path = f"{base}/evidence"
+    with BytesIO() as stream:
+        Image.new("L", (400, 320), 20).save(stream, format="PNG")
+        photo = stream.getvalue()
+
+    def upload(*, actor="cleaner_a", target=path, data=photo, name="Ảnh sảnh.png", key=None, version=None, mime="image/png"):
+        headers = with_key(case, actor, key or str(uuid4())) | {"Content-Type": mime, "X-File-Name": quote(name, safe="")}
+        return client.post(target, headers=headers, content=data,
+                           params={"expected_version": task["version"] if version is None else version})
+
+    def quality(photo_id, actor, version):
+        return client.post(f"{path}/{photo_id}/quality", headers=case["auth"][actor], json={"expected_version": version})
+
+    assert client.get(path, headers=case["auth"]["cleaner_b"]).status_code == 404
+    assert upload(actor="director").status_code == 404
+    assert upload(actor="cleaner_b").status_code == 404
+    assert upload(mime="application/pdf").status_code == 415
+    assert upload(name="../bad.png").status_code == 422
+    assert upload(data=b"\x89PNG\r\n\x1a\n" + b"synthetic-corrupt\x00\x00\x00\x00IEND\xaeB\x60\x82").status_code == 422
+    assert upload(version=task["version"] + 1).status_code == 409
+    assert client.get(path, headers=case["auth"]["cleaner_a"]).json() == {
+        "items": [], "can_upload": True, "can_check": False,
+    }
+    first_key = str(uuid4())
+    first = upload(key=first_key)
+    assert first.status_code == 201, first.text
+    first_photo = first.json()
+    assert first_photo["original_name"] == "Ảnh sảnh.png"
+    assert upload(key=first_key).json() == first_photo
+    assert upload(key=first_key, name="other.png").status_code == 409
+    second = upload(name="ảnh trùng.png")
+    assert second.status_code == 201, second.text
+    second_photo = second.json()
+    foreign = upload(actor="cleaner_b", target=f"/api/v1/cleaning/tasks/{other['id']}/evidence", version=other["version"])
+    assert foreign.status_code == 201, foreign.text
+    assert quality(first_photo["id"], "cleaner_a", task["version"]).status_code == 503
+    monkeypatch.setattr(case["settings"], "ai_evidence_photo_check_enabled", True)
+    assert quality(foreign.json()["id"], "cleaner_a", task["version"]).status_code == 404
+    checked = quality(second_photo["id"], "cleaner_a", task["version"])
+    assert checked.status_code == 200, checked.text
+    assert checked.json() == {"issues": ["TOO_DARK", "LOW_DETAIL", "EXACT_DUPLICATE"],
+                              "compared_photo_id": first_photo["id"]}
+    assert quality(first_photo["id"], "cleaner_a", task["version"]).json()["compared_photo_id"] is None
+    assert quality(first_photo["id"], "director", task["version"]).status_code == 404
+    download = f"{path}/{first_photo['id']}/content"
+    assert client.get(download, headers=case["auth"]["cleaner_b"]).status_code == 404
+    assert client.get(download, headers=case["auth"]["cskh_other"]).status_code == 404
+    preview = client.get(download, headers=case["auth"]["cleaner_a"])
+    assert preview.content == photo and preview.headers["Cache-Control"] == "private, no-store"
+    assert client.get(f"/api/v1/attachments/{first_photo['id']}/signed-link",
+                      headers=case["auth"]["director"]).status_code == 404
+    assert client.get(base, headers=case["auth"]["cleaner_a"]).json()["version"] == task["version"]
+
+    upload_version = task["version"]
+    for index in range(len(task["checklist"])):
+        task = _check(case, task, "cleaner_a", index, "PASS")
+    submitted = client.post(f"{base}/submit", headers=with_key(case, "cleaner_a", str(uuid4())),
+                            json={"expected_version": task["version"]})
+    assert submitted.status_code == 200, submitted.text
+    version = submitted.json()["version"]
+    assert upload(key=first_key, version=upload_version).json() == first_photo
+    assert upload(version=version).status_code == 409
+    review = client.get(path, headers=case["auth"]["director"]).json()
+    assert review == {"items": [first_photo, second_photo], "can_upload": False, "can_check": True}
+    assert quality(second_photo["id"], "director", version).status_code == 200
+    assert quality(second_photo["id"], "cleaner_a", version).status_code == 404
+    accepted = client.post(f"{base}/accept", headers=case["auth"]["director"], json={"expected_version": version})
+    assert accepted.status_code == 200 and accepted.json()["status"] == "ACCEPTED"
+    assert client.get(download, headers=case["auth"]["director"]).content == photo
+    assert len(list(tmp_path.rglob("*.png"))) == 3
 
 
 def test_ac41_fail_creates_one_work_order_and_case_without_rewriting_history(cleaning_case):

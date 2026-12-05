@@ -1,0 +1,871 @@
+"""Rank exact guide passages using Vietnamese terms, equivalent phrases, and multilingual mappings."""
+
+import re
+import unicodedata
+from collections import Counter
+from dataclasses import dataclass
+from math import fsum, log
+from typing import TYPE_CHECKING
+
+if TYPE_CHECKING:
+    from app.models.resident_portal import PortalContent
+
+
+HEADING = re.compile(r"^(?:#{1,6}\s+|(?=(?:Điều|Mục|Chương|Khoản)\s+\d+\b))", re.IGNORECASE)
+SECTION_NUMBER = re.compile(r"^(?:dieu|muc|chuong|khoan)\s+\d+(?:\.\d+)*\W*")
+ARTICLE = re.compile(r"^Điều\s+\d+\b", re.IGNORECASE)
+SUBSECTION = re.compile(r"^Khoản\s+\d+\b", re.IGNORECASE)
+TOKEN = re.compile(r"[a-z0-9\u0400-\u04ff\u3040-\u30ff\u4e00-\u9fff\uac00-\ud7af]+")
+NON_LATIN_SCRIPT_RE = re.compile(r"[\u0400-\u04ff\u3040-\u30ff\u4e00-\u9fff\uac00-\ud7af]")
+STOP_TERMS = set(
+    "ban bang bi cac can cho co con cua da dang day do duoc dau den di "
+    "de gi hay hoi khi khong lai lam la mot nao nay neu nhieu nhung nhu "
+    "o phai qua ra roi sao se the thi theo toi trong tren tu va vao ve voi".split()
+)
+
+VI_ASCII_INDICATORS = frozenset(
+    "khong duoc nhung trong ngoai cua thi lai bao nhieu thang ngay gio tien "
+    "nuoc dien sua chua kiem tra phi hoa phieu yeu cau phan buu pham xe khoa "
+    "nha nguoi xin hoi dang ky thue chuyen khoan xem giup muon nhan quay truoc".split()
+)
+
+FOREIGN_STOP_TERMS = frozenset(
+    "a about also an and are as at be by can could daily day did do does every for from get got had has have "
+    "he her here how i if in into is it its me my need needs of on or our please "
+    "should so some tell than that the their them then there these they this to up "
+    "us want wants was we were what where which who why will with would you your "
+    "au aux avec ce ces comment dans de des du elle elles en est et il ils je la "
+    "le les leur ma mes mon ne nos notre nous ou par pas pour que quel quelle "
+    "quelles quels qui quoi sans se ses son sur tu un une vos votre vous "
+    "в во где для до его ее если за из или их как когда кто мне мои мой мы на "
+    "не него нее нет ни но о об от по при про с со так там те то того только у "
+    "что чтобы эта эти это этот я".split()
+)
+
+# Match whole phrases so shared words do not make two services equivalent.
+EQUIVALENT_PHRASES = (
+    ("o to", "xe hoi", "xe oto", "oto"),
+    ("xe may", "xe gan may", "mo to"),
+    ("gui xe", "trong giu xe", "giu xe", "de xe"),
+    ("bai xe", "bai do xe", "nha xe", "ham gui xe"),
+    ("the gui xe", "the giu xe", "the xe"),
+    ("ho boi", "be boi"),
+    ("phong doc sach", "phong doc", "khu doc sach"),
+    ("phong sinh hoat chung", "phong cong dong", "phong sinh hoat cong dong", "phong shcd", "shcd"),
+    ("phong tap the hinh", "phong gym", "phong tap gym", "phong the hinh", "gym"),
+    ("san cau long",),
+    ("san bong da", "san da bong"),
+    ("buu pham", "buu kien", "kien hang", "goi hang"),
+    ("lien ket can ho", "gan can ho", "them can ho"),
+    ("chuyen khoan", "chuyen tien qua ngan hang"),
+    ("doi soat", "tra soat"),
+    ("de nghi xem lai", "yeu cau xem lai", "phuc tra"),
+    ("sua chua can ho", "cai tao can ho", "sua nha", "cai tao noi that", "thi cong hoan thien", "fit out"),
+    ("tam vang", "bao vang mat", "khai bao vang mat"),
+    ("tien coc", "dat coc", "khoan bao dam", "ky quy", "tien ky quy", "coc thi cong"),
+    ("hoa don dien tu", "hoa don online"),
+    ("muc phi", "don gia", "bieu gia", "bieu phi"),
+    ("quan ly van hanh", "qlvh", "phi dich vu", "phi quan ly", "phi qlvh"),
+    ("m2", "1m2", "met vuong"),
+    ("the cu dan", "the thang may", "the ra vao", "faceid"),
+    ("rac cong kenh", "noi that cu", "phe thai xay dung"),
+    ("tieng on", "gay on", "hat karaoke", "gio tinh lang", "gio nghi ngoi"),
+    ("khoang thue", "thoi gian thue", "ky thue"),
+    ("chong lan", "chong nhau", "trung nhau"),
+    ("doi lich", "doi ngay", "doi gio", "doi thoi gian"),
+    ("thu cung", "vat nuoi", "cho meo", "nuoi cho", "nuoi meo"),
+    ("xe dien", "tram sac", "sac xe dien", "sac o to dien", "sac xe may dien", "tru sac", "ev"),
+    ("quy bao tri", "kinh phi bao tri"),
+    ("ban quan tri", "bqt"),
+    ("hoi nghi nha chung cu", "hoi nghi chung cu"),
+    ("phong chay chua chay", "pccc", "chua chay", "bao chay"),
+    ("phan loai rac", "rac thai sinh hoat", "thu gom rac"),
+    ("diet con trung", "phun thuoc muoi", "kiem soat dich hai"),
+    ("bao hanh cong trinh", "bao hanh can ho"),
+    ("du lieu ca nhan", "bao mat du lieu"),
+    ("khu nuong bbq", "choi nuong bbq", "bbq"),
+)
+
+# Cross-lingual phrase map (longest phrases first) translating EN/FR/RU phrases to folded Vietnamese text.
+LATIN_CYRILLIC_QUERY_PHRASES: tuple[tuple[str, str], ...] = (
+    # Facilities & qualifiers
+    ("children s swimming pool", "ho boi tre em"),
+    ("childrens swimming pool", "ho boi tre em"),
+    ("kids swimming pool", "ho boi tre em"),
+    ("kids pool", "ho boi tre em"),
+    ("children pool", "ho boi tre em"),
+    ("adult swimming pool", "ho boi nguoi lon"),
+    ("adults pool", "ho boi nguoi lon"),
+    ("swimming pool", "ho boi"),
+    ("piscine pour enfants", "ho boi tre em"),
+    ("piscine", "ho boi"),
+    ("бассейн", "ho boi"),
+    ("reading room", "phong doc sach"),
+    ("study room", "phong doc sach"),
+    ("salle de lecture", "phong doc sach"),
+    ("читальный зал", "phong doc sach"),
+    ("community room", "phong sinh hoat chung"),
+    ("community hall", "phong sinh hoat chung"),
+    ("common room", "phong sinh hoat chung"),
+    ("salle communautaire", "phong sinh hoat chung"),
+    ("fitness room", "phong tap the hinh"),
+    ("fitness center", "phong tap the hinh"),
+    ("fitness gym", "phong tap the hinh"),
+    ("salle de sport", "phong tap the hinh"),
+    ("тренажерный зал", "phong tap the hinh"),
+    ("спортзал", "phong tap the hinh"),
+    ("gym", "phong tap the hinh"),
+    ("badminton court", "san cau long"),
+    ("badminton", "san cau long"),
+    ("football pitch", "san bong da"),
+    ("soccer field", "san bong da"),
+    ("football field", "san bong da"),
+    # Vehicles & parking
+    ("parking card", "the gui xe"),
+    ("vehicle card", "the gui xe"),
+    ("carte de parking", "the gui xe"),
+    ("парковочная карта", "the gui xe"),
+    ("access card", "the ra vao"),
+    ("key card", "the ra vao"),
+    ("parking lot", "bai xe"),
+    ("parking garage", "bai xe"),
+    ("basement parking", "ham gui xe"),
+    ("car parking", "gui xe o to"),
+    ("motorbike parking", "gui xe may"),
+    ("motorcycle parking", "gui xe may"),
+    ("parking spot", "gui xe"),
+    ("parking slot", "gui xe"),
+    ("parking space", "gui xe"),
+    ("stationnement", "gui xe"),
+    ("parking", "gui xe"),
+    ("парковка", "gui xe"),
+    ("парковки", "gui xe"),
+    ("motorbike", "xe may"),
+    ("motorcycle", "xe may"),
+    ("scooter", "xe may"),
+    ("moto", "xe may"),
+    ("мотоцикл", "xe may"),
+    ("automobile", "o to"),
+    ("voiture", "o to"),
+    ("автомобиль", "o to"),
+    ("машина", "o to"),
+    ("car", "o to"),
+    # Account, registration, lease, handover, delegation
+    ("unit link code", "ma lien ket can ho"),
+    ("apartment link code", "ma lien ket can ho"),
+    ("link code", "ma lien ket can ho"),
+    ("link unit", "lien ket can ho"),
+    ("add unit", "them can ho"),
+    ("add apartment", "them can ho"),
+    ("activate account", "kich hoat tai khoan"),
+    ("account activation", "kich hoat tai khoan"),
+    ("activation code", "ma kich hoat"),
+    ("register account", "dang ky tai khoan"),
+    ("account registration", "dang ky tai khoan"),
+    ("lease contract", "hop dong thue"),
+    ("rental contract", "hop dong thue"),
+    ("lease agreement", "hop dong thue"),
+    ("tenancy agreement", "hop dong thue"),
+    ("contrat de bail", "hop dong thue"),
+    ("договор аренды", "hop dong thue"),
+    ("lease period", "khoang thue"),
+    ("rental period", "khoang thue"),
+    ("handover minutes", "bien ban ban giao"),
+    ("handover checklist", "bien ban ban giao"),
+    ("apartment handover", "ban giao can ho"),
+    ("move in", "chuyen vao"),
+    ("move out", "chuyen ra"),
+    ("temporary absence", "tam vang"),
+    ("authorize someone", "uy quyen"),
+    ("on my behalf", "nhan ho uy quyen"),
+    ("power of attorney", "uy quyen"),
+    ("delegation", "uy quyen"),
+    ("procuration", "uy quyen"),
+    ("доверенность", "uy quyen"),
+    ("revoke", "thu hoi"),
+    # Visitors, contractors, corridor, renovation, emergency
+    ("apartment renovation", "sua chua can ho"),
+    ("home renovation", "sua chua can ho"),
+    ("remodeling", "cai tao can ho"),
+    ("renovation", "sua chua can ho"),
+    ("travaux", "sua chua can ho"),
+    ("ремонт квартиры", "sua chua can ho"),
+    ("bulky items", "van chuyen do lon"),
+    ("large furniture", "van chuyen do lon"),
+    ("moving furniture", "van chuyen do lon"),
+    ("fire exit", "loi thoat hiem"),
+    ("stairwell", "thang bo"),
+    ("corridor", "hanh lang"),
+    ("hallway", "hanh lang"),
+    ("couloir", "hanh lang"),
+    ("коридор", "hanh lang"),
+    ("contractor", "nha thau"),
+    ("visitor", "khach"),
+    ("guest", "khach"),
+    ("power outage", "mat dien"),
+    ("water outage", "mat nuoc"),
+    ("water shutoff", "mat nuoc"),
+    ("elevator outage", "thang may gian doan"),
+    ("elevator", "thang may"),
+    ("ascenseur", "thang may"),
+    ("лифт", "thang may"),
+    ("emergency", "su co khan cap"),
+    ("pet", "thu cung"),
+    ("pets", "thu cung"),
+    ("dog", "thu cung cho"),
+    ("cat", "thu cung meo"),
+    ("electric vehicle", "xe dien"),
+    ("ev charging", "tram sac xe dien"),
+    ("charging station", "tram sac xe dien"),
+    ("fire safety", "phong chay chua chay"),
+    ("fire drill", "dien tap phong chay chua chay"),
+    ("maintenance fund", "quy bao tri"),
+    ("waste sorting", "phan loai rac"),
+    ("garbage", "thu gom rac"),
+    ("pest control", "diet con trung"),
+    ("warranty", "bao hanh cong trinh"),
+    ("personal data", "du lieu ca nhan"),
+    ("shophouse", "shophouse"),
+    ("villa", "biet thu thap tang"),
+    ("bbq", "khu nuong bbq"),
+    # Fees, invoices, payments, deposits, bookings
+    ("electronic invoice", "hoa don dien tu"),
+    ("e invoice", "hoa don dien tu"),
+    ("fee schedule", "bieu phi"),
+    ("tariff", "bieu phi"),
+    ("unit price", "don gia"),
+    ("price list", "bieu gia"),
+    ("monthly fee", "muc phi moi thang"),
+    ("bank transfer", "chuyen khoan"),
+    ("wire transfer", "chuyen khoan"),
+    ("virement", "chuyen khoan"),
+    ("перевод", "chuyen khoan"),
+    ("overpayment", "tra thua"),
+    ("paid extra", "tra thua"),
+    ("partial payment", "thanh toan mot phan"),
+    ("closed period", "ky da khoa"),
+    ("locked period", "ky da khoa"),
+    ("reconciliation", "doi soat"),
+    ("reconciled", "doi soat"),
+    ("reconcile", "doi soat"),
+    ("transferred", "chuyen khoan"),
+    ("without writing", "thieu"),
+    ("security deposit", "tien coc"),
+    ("deposit", "tien coc"),
+    ("caution", "tien coc"),
+    ("залог", "tien coc"),
+    ("refund", "hoan"),
+    ("remboursement", "hoan"),
+    ("возврат", "hoan"),
+    ("reschedule", "doi lich"),
+    ("cancel booking", "huy lich"),
+    ("book facility", "dat tien ich"),
+    ("amenity booking", "dat tien ich"),
+    ("booking", "dat tien ich"),
+    # Service requests, recheck, duplicates, parcels
+    ("request recheck", "de nghi xem lai"),
+    ("ask for recheck", "de nghi xem lai"),
+    ("recheck", "de nghi xem lai"),
+    ("still broken", "su co van con"),
+    ("still leaking", "su co van con"),
+    ("issue persists", "su co van con"),
+    ("problem persists", "su co van con"),
+    ("same issue", "cung mot su co"),
+    ("duplicate request", "phan anh trung"),
+    ("service request", "yeu cau dich vu"),
+    ("pick up parcel", "nhan buu pham"),
+    ("parcel pickup", "nhan buu pham"),
+    ("damaged parcel", "buu pham hong"),
+    ("lost parcel", "buu pham that lac"),
+    ("missing package", "buu pham that lac"),
+    ("parcel", "buu pham"),
+    ("package", "buu pham"),
+    ("colis", "buu pham"),
+    ("посылка", "buu pham"),
+    ("посылку", "buu pham"),
+    # Common atomic modifiers
+    ("children", "tre em"),
+    ("child", "tre em"),
+    ("kids", "tre em"),
+    ("adult", "nguoi lon"),
+    ("adults", "nguoi lon"),
+    ("lost", "mat"),
+    ("lose", "mat"),
+    ("perdu", "mat"),
+    ("replace", "cap lai"),
+    ("reissue", "cap lai"),
+    ("fee", "muc phi"),
+    ("price", "bieu gia"),
+    ("cost", "muc phi"),
+    ("tarif", "bieu phi"),
+    ("цена", "bieu gia"),
+    ("стоимость", "muc phi"),
+    ("invoice", "hoa don"),
+    ("bill", "hoa don"),
+    ("facture", "hoa don"),
+    ("счет", "hoa don"),
+    ("payment", "thanh toan"),
+    ("pay", "thanh toan"),
+    ("paiement", "thanh toan"),
+    ("оплата", "thanh toan"),
+    ("month", "thang"),
+    ("monthly", "moi thang"),
+    ("mois", "thang"),
+    ("месяц", "thang"),
+    ("cancel", "huy"),
+    ("missing", "thieu"),
+    ("code", "ma"),
+    ("expired", "het han"),
+    ("apartment", "can ho"),
+    ("unit", "can ho"),
+    ("building", "toa nha"),
+)
+
+# CJK / Hangul / Kana substring map (sorted longest-first at module load).
+SCRIPT_QUERY_SUBSTRINGS: tuple[tuple[str, str], ...] = tuple(
+    sorted(
+        (
+            # Korean (ko)
+            ("어린이 수영장", "ho boi tre em"),
+            ("유아 수영장", "ho boi tre em"),
+            ("성인 수영장", "ho boi nguoi lon"),
+            ("수영장", "ho boi"),
+            ("독서실", "phong doc sach"),
+            ("열람실", "phong doc sach"),
+            ("커뮤니티룸", "phong sinh hoat chung"),
+            ("주민공동시설", "phong sinh hoat chung"),
+            ("헬스장", "phong tap the hinh"),
+            ("피트니스", "phong tap the hinh"),
+            ("배드민턴장", "san cau long"),
+            ("축구장", "san bong da"),
+            ("주차 카드", "the gui xe"),
+            ("주차카드", "the gui xe"),
+            ("출입 카드", "the ra vao"),
+            ("월정기 주차 신청", "dang ky gui xe"),
+            ("월정기 주차", "dang ky gui xe"),
+            ("대기자 명단", "danh sach cho"),
+            ("대기자", "danh sach cho"),
+            ("만차", "het cho"),
+            ("주차장", "bai xe"),
+            ("자동차", "o to"),
+            ("승용차", "o to"),
+            ("오토바이", "xe may"),
+            ("주차", "gui xe"),
+            ("신청", "dang ky"),
+            ("분실", "mat"),
+            ("재발급", "cap lai"),
+            ("요금", "bieu phi"),
+            ("비용", "muc phi"),
+            ("얼마", "bao nhieu"),
+            ("월", "thang"),
+            ("청구서", "hoa don"),
+            ("전자세금계산서", "hoa don dien tu"),
+            ("계좌이체", "chuyen khoan"),
+            ("송금", "chuyen khoan"),
+            ("정산", "doi soat"),
+            ("보증금", "tien coc"),
+            ("환불", "hoan"),
+            ("예약", "dat tien ich"),
+            ("취소", "huy lich"),
+            ("리모델링", "sua chua can ho"),
+            ("인테리어", "sua chua can ho"),
+            ("공사", "thi cong"),
+            ("임대차", "hop dong thue"),
+            ("임대 계약", "hop dong thue"),
+            ("인수인계", "ban giao can ho"),
+            ("위임", "uy quyen"),
+            ("대리 수령", "nhan ho"),
+            ("대리", "nhan ho"),
+            ("택배", "buu pham"),
+            ("소포", "buu pham"),
+            ("파손", "hong"),
+            ("재검토", "de nghi xem lai"),
+            ("재점검", "de nghi xem lai"),
+            ("민원", "yeu cau dich vu"),
+            ("정전", "mat dien"),
+            ("단수", "mat nuoc"),
+            ("화물 엘리베이터 예약", "dang ky thang van chuyen do lon"),
+            ("화물 엘리베이터", "thang van chuyen"),
+            ("대형 냉장고", "do lon"),
+            ("이삿짐", "chuyen do lon"),
+            ("엘리베이터", "thang may"),
+            ("비상", "su co khan cap"),
+            ("연결 코드", "ma lien ket can ho"),
+            # Japanese (ja)
+            ("子供用プール", "ho boi tre em"),
+            ("子ども用プール", "ho boi tre em"),
+            ("大人用プール", "ho boi nguoi lon"),
+            ("スイミングプール", "ho boi"),
+            ("プール", "ho boi"),
+            ("読書室", "phong doc sach"),
+            ("集会室", "phong sinh hoat chung"),
+            ("コミュニティルーム", "phong sinh hoat chung"),
+            ("ジム", "phong tap the hinh"),
+            ("フィットネス", "phong tap the hinh"),
+            ("バドミントン", "san cau long"),
+            ("駐車カード", "the gui xe"),
+            ("駐車場", "bai xe"),
+            ("自動車", "o to"),
+            ("車", "o to"),
+            ("バイク", "xe may"),
+            ("駐車", "gui xe"),
+            ("紛失", "mat"),
+            ("再発行", "cap lai"),
+            ("料金", "bieu phi"),
+            ("費用", "muc phi"),
+            ("いくら", "bao nhieu"),
+            ("毎月", "moi thang"),
+            ("請求書", "hoa don"),
+            ("電子請求書", "hoa don dien tu"),
+            ("銀行振込", "chuyen khoan"),
+            ("振込", "chuyen khoan"),
+            ("照合", "doi soat"),
+            ("保証金", "tien coc"),
+            ("デポジット", "tien coc"),
+            ("返金", "hoan"),
+            ("予約", "dat tien ich"),
+            ("キャンセル", "huy lich"),
+            ("リフォーム", "sua chua can ho"),
+            ("改修工事", "sua chua can ho"),
+            ("賃貸契約", "hop dong thue"),
+            ("引き渡し", "ban giao can ho"),
+            ("委任", "uy quyen"),
+            ("代理受取", "nhan ho"),
+            ("宅配便", "buu pham"),
+            ("荷物", "buu pham"),
+            ("破損", "hong"),
+            ("再確認", "de nghi xem lai"),
+            ("停電", "mat dien"),
+            ("断水", "mat nuoc"),
+            ("エレベーター", "thang may"),
+            ("緊急", "su co khan cap"),
+            # Chinese (zh)
+            ("儿童游泳池", "ho boi tre em"),
+            ("儿童泳池", "ho boi tre em"),
+            ("成人游泳池", "ho boi nguoi lon"),
+            ("游泳池", "ho boi"),
+            ("泳池", "ho boi"),
+            ("阅览室", "phong doc sach"),
+            ("读书室", "phong doc sach"),
+            ("活动室", "phong sinh hoat chung"),
+            ("健身房", "phong tap the hinh"),
+            ("羽毛球场", "san cau long"),
+            ("足球场", "san bong da"),
+            ("停车卡", "the gui xe"),
+            ("门禁卡", "the ra vao"),
+            ("停车场", "bai xe"),
+            ("汽车", "o to"),
+            ("轿车", "o to"),
+            ("摩托车", "xe may"),
+            ("电动车", "xe may"),
+            ("停车", "gui xe"),
+            ("丢失", "mat"),
+            ("补办", "cap lai"),
+            ("费用", "muc phi"),
+            ("收费标准", "bieu phi"),
+            ("多少钱", "bao nhieu"),
+            ("每月", "moi thang"),
+            ("电子发票", "hoa don dien tu"),
+            ("账单", "hoa don"),
+            ("发票", "hoa don"),
+            ("银行转账", "chuyen khoan"),
+            ("转账", "chuyen khoan"),
+            ("对账", "doi soat"),
+            ("押金", "tien coc"),
+            ("退款", "hoan"),
+            ("预约", "dat tien ich"),
+            ("取消", "huy lich"),
+            ("装修", "sua chua can ho"),
+            ("钻墙", "sua chua can ho tieng on"),
+            ("噪音", "tieng on"),
+            ("申请批准", "xin phep chap thuan thi cong"),
+            ("租赁合同", "hop dong thue"),
+            ("交房", "ban giao can ho"),
+            ("委托", "uy quyen"),
+            ("代收", "nhan ho"),
+            ("快递", "buu pham"),
+            ("包裹", "buu pham"),
+            ("破损", "hong"),
+            ("复查", "de nghi xem lai"),
+            ("报修", "yeu cau dich vu"),
+            ("停电", "mat dien"),
+            ("停水", "mat nuoc"),
+            ("电梯", "thang may"),
+            ("紧急", "su co khan cap"),
+        ),
+        key=lambda item: -len(item[0]),
+    )
+)
+
+SCRIPT_CLOCK_MARKERS = re.compile(
+    r"(?:몇\s*시|언제\s*열|운영\s*시간|오픈\s*시간|개장\s*시간"
+    r"|何時|営業時間|開館時間|利用時間"
+    r"|几点|营业时间|开放时间|开门时间"
+    r"|во\s+сколько|часы\s+работы|время\s+работы"
+    r"|what\s+time|opening\s+hours?|operating\s+hours?|when\s+does\b.*\b(?:open|close)"
+    r"|quelle\s+heure|horaires?\s+d\s*ouverture)",
+    re.IGNORECASE,
+)
+
+SCRIPT_PARTICLES_NOISE = re.compile(
+    r"(?:운영\s*시간|오픈\s*시간|개장\s*시간|몇\s*시|언제|열리나요|여나요|닫나요|어떻게|하나요|인가요|입니까|무엇인가요|무엇|알려주세요|부터|까지|시|은|는|이|가|을|를|의|에|에서"
+    r"|営業時間|開館時間|利用時間|何時|どうやって|どう|ですか|ますか|教えて|ください|毎日|から|まで|は|が|の|に|で|を"
+    r"|营业时间|开放时间|开门时间|几点|开门|关门|每天|如何|怎么|什么|请问|（|）|是|的|吗|呢|在)",
+    re.IGNORECASE,
+)
+
+ALIASES = {tuple(phrase.split()): group[0] for group in EQUIVALENT_PHRASES for phrase in group}
+MAX_ALIAS_LENGTH = max(map(len, ALIASES))
+CONCEPTS = {group[0] for group in EQUIVALENT_PHRASES}
+FACILITIES = {
+    "ho boi", "phong doc sach", "phong sinh hoat chung", "phong tap the hinh",
+    "san cau long", "san bong da",
+}
+NAMED_SUBJECTS = FACILITIES | {"o to", "xe may", "xe dien", "thu cung"}
+CLOCK_QUESTION = re.compile(
+    r"\b(?:may gio|gio nao|bao gio|khung gio\s+(?:cu the|nao)|"
+    r"gio\s+(?:mo|dong|hoat dong)(?!.*\bo dau\b))\b"
+)
+CLOCK_WHEN = re.compile(r"\bluc nao\b")
+CLOCK_ACCESS = re.compile(r"\b(?:mo cua|dong cua|hoat dong)\b")
+CLOCK_TERMS = set(
+    "bao mo dong cua may gio luc khung cu the bat dau ket thuc hoat dong phong "
+    "toa nha sang trua chieu toi dem hang ngay moi fitness "
+    "time hour hours open opens opening close closes closing operating schedule "
+    "heure horaires ouverture fermeture ouvre ouvrent ferme ferment "
+    "время часы работы открывается закрывается сколько".split()
+)
+CLOCK_VALUE = re.compile(
+    r"\b(?:(?:[01]?\d|2[0-3])\s*(?::\s*[0-5]\d|h(?:\s*[0-5]\d)?|gio)|24\s*:\s*00|"
+    r"(?:mot|hai|ba|bon|nam|sau|bay|tam|chin|muoi|lam)\s+gio|"
+    r"nua dem|giua trua|24\s*/\s*24|ca ngay dem)\b"
+)
+DURATION_BEFORE = re.compile(r"\b(?:truoc|sau|trong|toi thieu|toi da|it nhat|khong qua|moi)\s*$")
+DURATION_AFTER = re.compile(r"^\s+(?:truoc|sau|ke tu|dong ho|moi luot)\b")
+
+_LATIN_PHRASE_PATTERNS: tuple[tuple[re.Pattern[str], str], ...] = tuple(
+    (re.compile(rf"\b{re.escape(src)}\b"), dst)
+    for src, dst in sorted(LATIN_CYRILLIC_QUERY_PHRASES, key=lambda item: -len(item[0]))
+)
+
+
+def fold(text: str) -> str:
+    lowered = text.lower().replace("đ", "d")
+    out = []
+    for char in lowered:
+        if "a" <= char <= "z" or "\u00c0" <= char <= "\u024f" or "\u1e00" <= char <= "\u1eff":
+            decomposed = unicodedata.normalize("NFD", char)
+            out.extend(c for c in decomposed if unicodedata.category(c) != "Mn")
+        else:
+            out.append(char)
+    return "".join(out)
+
+
+def _has_vietnamese_diacritics(text: str) -> bool:
+    return bool(re.search(r"[ăđơưĂĐƠƯ\u1EA0-\u1EF9áãíìòóõúũýÁÃÍÌÒÓÕÚŨÝ]", text))
+
+
+def expand_query_for_vietnamese_search(query: str) -> tuple[str, bool]:
+    """Expand EN/KO/JA/ZH/RU/FR domain phrases into folded Vietnamese terms.
+
+    Returns `(expanded_folded_query, foreign_clock_question)`.
+    Pure Vietnamese queries pass through `fold(query)` unchanged.
+    """
+    foreign_clock = bool(SCRIPT_CLOCK_MARKERS.search(query))
+    has_non_latin = bool(NON_LATIN_SCRIPT_RE.search(query))
+
+    if not has_non_latin and _has_vietnamese_diacritics(query):
+        return fold(query), foreign_clock
+
+    working = query
+    matched_foreign = has_non_latin or foreign_clock
+    script_hit = False
+
+    if has_non_latin:
+        # Preserve original Kana/Hangul/CJK before NFD strips dakuten; mark mapped Vietnamese phrases with \x02...\x03
+        for src, dst in SCRIPT_QUERY_SUBSTRINGS:
+            if src in working:
+                working = working.replace(src, f" \x02{dst}\x03 ")
+                script_hit = True
+        if foreign_clock or script_hit:
+            working = SCRIPT_PARTICLES_NOISE.sub(" ", working)
+
+    folded = fold(working)
+
+    # Check if query looks like non-Vietnamese Latin/Cyrillic before applying phrase substitutions
+    unmarked = re.sub(r"\x02[^\x03]*\x03", " ", folded)
+    raw_words = TOKEN.findall(unmarked)
+    if not matched_foreign:
+        en_fr_hits = sum(1 for w in raw_words if w in FOREIGN_STOP_TERMS)
+        vi_hits = sum(1 for w in raw_words if w in STOP_TERMS)
+        pure_vi_hits = sum(1 for w in raw_words if w in VI_ASCII_INDICATORS)
+        has_phrase_hit = any(pattern.search(unmarked) for pattern, _ in _LATIN_PHRASE_PATTERNS)
+        if pure_vi_hits >= 2 and not has_phrase_hit:
+            return folded.replace("\x02", " ").replace("\x03", " "), False
+        if not (has_phrase_hit and vi_hits == 0) and en_fr_hits == 0:
+            return folded.replace("\x02", " ").replace("\x03", " "), False
+        matched_foreign = True
+
+    def _sub_outside_protected(text_in: str) -> str:
+        segments = re.split(r"(\x02[^\x03]*\x03)", text_in)
+        for idx in range(0, len(segments), 2):
+            seg = segments[idx]
+            for pattern, dst in _LATIN_PHRASE_PATTERNS:
+                if pattern.search(seg):
+                    seg = pattern.sub(f" \x02{dst}\x03 ", seg)
+            segments[idx] = seg
+        return "".join(segments)
+
+    folded = _sub_outside_protected(folded)
+
+    if matched_foreign:
+        final_tokens: list[str] = []
+        for segment in re.split(r"(\x02[^\x03]*\x03)", folded):
+            if segment.startswith("\x02") and segment.endswith("\x03"):
+                final_tokens.extend(TOKEN.findall(segment[1:-1]))
+            else:
+                final_tokens.extend(tok for tok in TOKEN.findall(segment) if tok not in FOREIGN_STOP_TERMS)
+        folded = " ".join(final_tokens)
+
+    return folded, foreign_clock
+
+
+def terms_in(folded_text: str) -> list[str]:
+    tokens = TOKEN.findall(folded_text)
+    terms = []
+    covered_until = 0
+    for offset, token in enumerate(tokens):
+        for length in range(min(MAX_ALIAS_LENGTH, len(tokens) - offset), 0, -1):
+            end = offset + length
+            concept = ALIASES.get(tuple(tokens[offset:end]))
+            # Preserve the subject when it shares a word with the action,
+            # as in "gui xe hoi" (parking and car).
+            if concept is not None and (
+                offset >= covered_until or (concept in NAMED_SUBJECTS and end > covered_until)
+            ):
+                terms.append(concept)
+                covered_until = end
+                break
+        else:
+            if offset >= covered_until and len(token) > 1 and token not in STOP_TERMS:
+                terms.append(token)
+    return terms
+
+
+@dataclass(frozen=True)
+class Passage:
+    guide: "PortalContent"
+    section: str | None
+    section_number: int
+    text: str
+    body_terms: set[str]
+    heading_terms: set[str]
+    phrases: set[tuple[str, str]]
+
+
+_PARSED_GUIDE_BODY_CACHE: dict[tuple[object, int, int], tuple[tuple[str | None, int, str, set[str], set[str], set[tuple[str, str]]], ...]] = {}
+_MAX_GUIDE_BODY_CACHE = 1024
+
+
+def _parse_guide_body_rows(body: str):
+    rows = []
+    section = None
+    article = None
+    section_number = 0
+    heading_terms: set[str] = set()
+    heading_phrases: set[tuple[str, str]] = set()
+    for line_number, line in enumerate(body.splitlines()):
+        line = line.strip()
+        heading = HEADING.match(line)
+        if heading:
+            label = line[heading.end():]
+            section_number = line_number
+            heading_tokens = terms_in(SECTION_NUMBER.sub("", fold(label)))
+            section = label
+            if article and SUBSECTION.match(label):
+                section = f"{article} · {label}"
+                heading_tokens = terms_in(SECTION_NUMBER.sub("", fold(article))) + heading_tokens
+            else:
+                article = label if ARTICLE.match(label) else None
+            heading_terms = set(heading_tokens)
+            heading_phrases = set(zip(heading_tokens, heading_tokens[1:]))
+        elif 3 <= len(line) <= 750:
+            body_tokens = terms_in(fold(line))
+            rows.append(
+                (
+                    section,
+                    section_number if section is not None else line_number,
+                    line,
+                    set(body_tokens),
+                    heading_terms,
+                    heading_phrases | set(zip(body_tokens, body_tokens[1:])),
+                )
+            )
+    return tuple(rows)
+
+
+def guide_passages(guides):
+    for guide in guides:
+        body = getattr(guide, "body", "") or ""
+        gid = getattr(guide, "id", None)
+        ver = getattr(guide, "version", None)
+        if gid is not None and isinstance(ver, int):
+            cache_key = (gid, ver, hash(body))
+            cached_rows = _PARSED_GUIDE_BODY_CACHE.get(cache_key)
+            if cached_rows is None:
+                if len(_PARSED_GUIDE_BODY_CACHE) >= _MAX_GUIDE_BODY_CACHE:
+                    _PARSED_GUIDE_BODY_CACHE.pop(next(iter(_PARSED_GUIDE_BODY_CACHE)))
+                cached_rows = _parse_guide_body_rows(body)
+                _PARSED_GUIDE_BODY_CACHE[cache_key] = cached_rows
+        else:
+            cached_rows = _parse_guide_body_rows(body)
+        for sec, sec_num, line, b_terms, h_terms, phrs in cached_rows:
+            yield Passage(guide, sec, sec_num, line, b_terms, h_terms, phrs)
+
+
+def rank_passages(passages, query_tokens, topic_terms):
+    include_titles = len(passages) > 250
+    title_cache: dict[int, tuple[set[str], set[tuple[str, str]]]] = {}
+    if include_titles:
+        for passage in passages:
+            gid = id(passage.guide)
+            if gid not in title_cache:
+                raw_title = getattr(passage.guide, "title", "") or ""
+                t_toks = terms_in(SECTION_NUMBER.sub("", fold(raw_title))) if raw_title else []
+                title_cache[gid] = (set(t_toks), set(zip(t_toks, t_toks[1:])))
+
+    counts = Counter(
+        term
+        for passage in passages
+        for term in (
+            (passage.body_terms | passage.heading_terms | title_cache[id(passage.guide)][0])
+            if include_titles
+            else (passage.body_terms | passage.heading_terms)
+        )
+    )
+    weights = {
+        term: (1 + log((1 + len(passages)) / (1 + counts[term]))) * (2 if term in CONCEPTS else 1)
+        for term in topic_terms
+    }
+    adjacent = set(zip(query_tokens, query_tokens[1:]))
+    ranked = []
+    for passage in passages:
+        t_terms, t_phrases = title_cache[id(passage.guide)] if include_titles else (set(), set())
+        body_matches = topic_terms & passage.body_terms
+        sec_head_matches = topic_terms & passage.heading_terms
+        title_only_matches = (topic_terms & t_terms) - sec_head_matches
+        if body_matches or sec_head_matches or title_only_matches:
+            score = (
+                2 * fsum(weights[term] for term in body_matches)
+                + 2 * fsum(weights[term] for term in sec_head_matches)
+                + 0.75 * fsum(weights[term] for term in title_only_matches)
+                + fsum(weights[term] for term in body_matches | sec_head_matches | title_only_matches)
+                + 3 * len(adjacent & (passage.phrases | t_phrases))
+            )
+            ranked.append((score, passage))
+    return sorted(ranked, key=lambda item: -item[0])
+
+
+def has_clock_value(text: str) -> bool:
+    folded = fold(text)
+    return any(
+        ":" in match[0]
+        or not (
+            DURATION_BEFORE.search(folded[:match.start()])
+            or DURATION_AFTER.match(folded[match.end():])
+        )
+        for match in CLOCK_VALUE.finditer(folded)
+    )
+
+
+def _clock_signature(text: str) -> frozenset[str]:
+    folded = fold(text)
+    tokens: set[str] = set()
+    for match in CLOCK_VALUE.finditer(folded):
+        raw = match[0]
+        if ":" in raw or not (
+            DURATION_BEFORE.search(folded[:match.start()])
+            or DURATION_AFTER.match(folded[match.end():])
+        ):
+            norm = re.sub(r"\s+", "", raw).replace("h", ":")
+            if norm.endswith(":"):
+                norm += "00"
+            tokens.add(norm)
+    return frozenset(tokens)
+
+
+CLOCK_POLITE_FILLERS = frozenset({"minh", "muon", "nho", "xin", "giup", "biet"})
+
+
+def clock_passages(ranked, topic_terms):
+    facilities = FACILITIES & topic_terms
+    if len(facilities) > 1:
+        return []
+    required_terms = (topic_terms - CLOCK_POLITE_FILLERS) or topic_terms
+    candidates = [
+        (score, passage) for score, passage in ranked
+        if required_terms <= (
+            passage.body_terms
+            | passage.heading_terms
+            | set(terms_in(SECTION_NUMBER.sub("", fold(getattr(passage.guide, "title", "") or ""))))
+        )
+    ]
+    if not candidates:
+        return []
+    valid_clock_candidates = [
+        (score, passage)
+        for score, passage in candidates
+        if not ((FACILITIES & passage.body_terms) - facilities)
+        and has_clock_value(passage.text)
+    ]
+    pool = valid_clock_candidates if valid_clock_candidates else candidates
+    best_score, best = pool[0]
+    section = (best.guide.id, best.section_number)
+    best_sig = _clock_signature(best.text)
+    if any(
+        (passage.guide.id, passage.section_number) != section
+        and _clock_signature(passage.text) != best_sig
+        for score, passage in pool if score == best_score
+    ):
+        return []
+    return [
+        (score, passage) for score, passage in pool
+        if (passage.guide.id, passage.section_number) == section
+        and not ((FACILITIES & passage.body_terms) - facilities)
+        and has_clock_value(passage.text)
+    ]
+
+
+def relevant_passages_lexical(guides, query: str) -> list[dict]:
+    folded_query, foreign_clock = expand_query_for_vietnamese_search(query)
+    tokens = terms_in(folded_query)
+    asks_for_clock_time = foreign_clock or CLOCK_QUESTION.search(folded_query) or (
+        CLOCK_WHEN.search(folded_query) and (CLOCK_ACCESS.search(folded_query) or FACILITIES.intersection(tokens))
+    )
+    if asks_for_clock_time:
+        tokens = [term for term in tokens if term not in CLOCK_TERMS]
+    topic_terms = set(tokens)
+    if not topic_terms:
+        return []
+    passages = list(guide_passages(guides))
+    subjects = topic_terms & NAMED_SUBJECTS
+    if subjects:
+        passages = [
+            passage for passage in passages
+            if subjects & ((NAMED_SUBJECTS & passage.body_terms) or passage.heading_terms)
+        ]
+    ranked = rank_passages(passages, tokens, topic_terms)
+    if asks_for_clock_time:
+        ranked = clock_passages(ranked, topic_terms)
+    return [
+        {"guide": passage.guide, "section": passage.section, "text": passage.text}
+        for _, passage in ranked[:3]
+    ]
+
+
+def relevant_passages(guides, query: str, *, use_hybrid: bool = True) -> list[dict]:
+    if not use_hybrid:
+        return relevant_passages_lexical(guides, query)
+    from app.services.hybrid_rag import hybrid_retrieve_passages
+
+    return hybrid_retrieve_passages(guides, query, limit=3, use_hybrid=True).passages

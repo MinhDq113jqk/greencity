@@ -51,9 +51,18 @@ const API_ERRORS = {
   'ERR-INVALID-RESPONSE': ['Không thể đọc phản hồi từ máy chủ.', 'The server response could not be read.'],
   'ERR-METER-ASSESSMENT-DISABLED': ['Tính năng đánh giá mức tiêu thụ chưa được bật.', 'Consumption assessment is disabled.'],
   'ERR-METER-ASSIGNMENT-CHANGED': ['Thông tin gắn công tơ đã thay đổi. Hãy tải lại danh sách và chọn lại công tơ.', 'The meter assignment has changed. Reload the list and select the meter again.'],
-  'ERR-METER-UNIT': ['Công tơ không thuộc căn hộ đã chọn. Hãy tải lại danh sách công tơ.', 'The meter is outside the selected unit. Reload the meter list.'],
-  'ERR-METER-PHOTO-DISABLED': ['Tính năng đọc ảnh công tơ chưa được bật.', 'Meter photo reading is disabled.'],
-  'ERR-METER-PHOTO-UNAVAILABLE': ['Tạm thời chưa đọc được ảnh. Bạn vẫn có thể nhập chỉ số bằng tay.', 'The photo could not be read. You can still enter the reading manually.'],
+  'ERR-BRIEF-WEEK': ['Chọn ngày thứ Hai của tuần hiện tại hoặc một tuần trước.', 'Choose the Monday of the current week or an earlier week.'],
+  'ERR-BRIEF-DISABLED': ['Tính năng bản tin điều hành chưa được bật.', 'Executive briefings are disabled.'],
+  'ERR-LEASE-CHECK-DISABLED': ['Tính năng kiểm tra hợp đồng thuê chưa được bật.', 'Lease document checks are disabled.'],
+  'ERR-LEASE-CHECK-STATE': ['Chỉ kiểm tra hồ sơ thuê đang tiếp nhận hoặc cần bổ sung.', 'Only submitted leases or those awaiting information can be checked.'],
+  'ERR-LEASE-CHECK-FILE': ['Chọn ảnh hợp đồng JPEG hoặc PNG tối đa 10 MB.', 'Choose a JPEG or PNG lease image up to 10 MB.'],
+  'ERR-LEASE-CHECK-UNAVAILABLE': ['Tạm thời chưa đọc được hợp đồng. Bạn vẫn có thể mở tệp để kiểm tra.', 'The lease is temporarily unreadable. You can still open the original document.'],
+  'ERR-LEASE-CHECK-CHANGED': ['Tài liệu đã thay đổi. Hãy tải lại hồ sơ để tiếp tục.', 'The document has changed. Refresh the dossier to continue.'],
+  'ERR-TRANSLATION-DISABLED': ['Tính năng dịch tự động hiện chưa được bật.', 'Automated translation is currently disabled.'],
+  'ERR-TRANSLATION-UNAVAILABLE': ['Tạm thời chưa dịch được nội dung này. Bạn vẫn có thể xem nguyên bản.', 'Translation is temporarily unavailable. You can still view the original text.'],
+  'ERR-ASSISTANT-WORKFLOW-DISABLED': ['Trợ lý hội thoại đa bước hiện chưa được bật.', 'Multi-step AI chat workflow is currently disabled.'],
+  'ERR-ASSISTANT-WORKFLOW-UNAVAILABLE': ['Trợ lý hội thoại đa bước tạm thời chưa phản hồi được.', 'Multi-step AI chat workflow is temporarily unavailable.'],
+  'ERR-ASSISTANT-CHECKPOINT-STALE': ['Đề xuất này đã được xử lý hoặc không còn hiệu lực.', 'This proposal has already been processed or is no longer active.'],
 };
 
 export function errorMessage(error) {

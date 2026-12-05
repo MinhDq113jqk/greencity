@@ -1,8 +1,8 @@
 import React, { useEffect, useState } from 'react';
 import { errorMessage, message as copyText } from '../preferences/messages.js';
 
-export function RequestPhoto({ load, label, description }) {
-  const [attempt, setAttempt] = useState(0);
+export function RequestPhoto({ load, label, description, autoOpen = false }) {
+  const [attempt, setAttempt] = useState(autoOpen ? 1 : 0);
   const [state, setState] = useState({});
   useEffect(() => {
     if (!attempt) return undefined;

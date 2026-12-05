@@ -1,9 +1,17 @@
 import { messageLocale, codeLabel, message as copyText, phrase } from "../preferences/messages.js";
-import { WorkOrderPhotoCheck } from './WorkOrderPhotoCheck';
 import { SourceLinks } from './SadCompletionPanels';
 import { RequestConversation } from './PortalPanels';
+import { RequestCopilot } from './RequestCopilot';
+import { DraftTranslationBar, TranslatedRecord, inferTextLanguage } from './TranslationControls';
+import { RequestAttention } from './RequestAttention';
 import { RequestPhoto } from './RequestPhoto';
-import React, { useCallback, useEffect, useRef, useState } from 'react';
+import { RequestDuplicateReview } from './RequestDuplicateReview';
+import { WorkflowDiagram } from './WorkflowDiagram';
+import { WorkOrderPhotoCheck } from './WorkOrderPhotoCheck';
+import { CleaningEvidencePanel } from './CleaningEvidencePanel.jsx';
+import { buildWorkflowModel } from '../data/workflowProgress.js';
+import { ROUTING_DEPARTMENT_LABELS } from '../data/serviceRequestView.js';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { AlertCircle, CheckCircle2, ClipboardCheck, RefreshCw, Upload } from 'lucide-react';
 import './WorkOrderWorkspace.css';
 
@@ -22,11 +30,18 @@ const checklistTemplates = new Map([
   ['SECURITY', ['Xác nhận vị trí và thời điểm phản ánh', 'Ghi nhận kết quả phối hợp xử lý', 'Cập nhật tình trạng khu vực sau xử lý']],
 ]);
 const generalChecklist = ['Xác nhận hiện trạng tại vị trí phản ánh', 'Ghi nhận kết quả xử lý', 'Kiểm tra lại và lưu bằng chứng'];
+const nonTechnicalDepartments = ['CSKH_DIRECT', 'CLEANING', 'SECURITY'];
+const ownersForDepartment = (people, department) => nonTechnicalDepartments.includes(department)
+  ? people.filter(person => person.role === 'cskh') : people;
+const pickOwner = (people, preferred, accountId) => people.some(person => person.id === preferred) ? preferred
+  : people.some(person => person.id === accountId) ? accountId : people.length === 1 ? people[0].id : '';
 
-function TriageSuggestion({ client, request, disabled, onApplyPriority }) {
+function TriageSuggestion({ client, request, disabled, routingDepartment, canChangeDepartment,
+  onApplyPriority, onApplyCategory, onApplyChecklist, onApplyDepartment }) {
   const [suggestion, setSuggestion] = useState(null);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState(null);
+  const [checklistApplied, setChecklistApplied] = useState(false);
   const pending = useRef(null);
   useEffect(() => () => pending.current?.abort(), []);
 
@@ -37,6 +52,7 @@ function TriageSuggestion({ client, request, disabled, onApplyPriority }) {
     setLoading(true);
     setSuggestion(null);
     setError(null);
+    setChecklistApplied(false);
     try {
       const result = await client.suggestServiceRequestTriage(request.id, request.version, { signal: controller.signal });
       if (!controller.signal.aborted) setSuggestion(result);
@@ -48,27 +64,60 @@ function TriageSuggestion({ client, request, disabled, onApplyPriority }) {
     }
   };
 
+  const suggestedDepartment = suggestion?.suggested_routing_department;
+  const showTechnicalDetails = routingDepartment === 'TECHNICAL' && !nonTechnicalDepartments.includes(suggestedDepartment);
   return <div className="workflow-triage-suggestion">
     <button className="button-secondary" type="button" disabled={disabled || loading} onClick={generate}>
       {copyText('Gợi ý xử lý')}
     </button>
-    <p className="workflow-triage-note">{copyText('GreenAssistant dùng tiêu đề và mô tả của yêu cầu để tạo gợi ý.')}</p>
+    <p className="workflow-triage-note">{copyText('GreenAssistant dùng tiêu đề, mô tả và ảnh đủ điều kiện khi tính năng ảnh được bật.')}</p>
     <div aria-live="polite">
       {loading && <p>{copyText('Đang lấy gợi ý từ GreenAssistant…')}</p>}
       {suggestion && <dl>
         <div><dt>{copyText('Tóm tắt sự việc')}</dt><dd>{suggestion.summary}</dd></div>
         <div><dt>{copyText('Mức ưu tiên đề xuất')}</dt><dd>{suggestion.priority ? codeLabel(suggestion.priority) : copyText('Cần nhân viên xác minh')}</dd></div>
+        {suggestedDepartment && <div><dt>{copyText('Bộ phận đề xuất')}</dt>
+          <dd>{copyText(ROUTING_DEPARTMENT_LABELS[suggestedDepartment])}</dd></div>}
         {suggestion.evidence && <div>
           <dt>{copyText('Căn cứ đề xuất')}</dt><dd className="workflow-triage-evidence"><q>{suggestion.evidence}</q></dd>
         </div>}
         {suggestion.follow_up_question && <div>
           <dt>{copyText('Câu hỏi cần bổ sung')}</dt><dd>{suggestion.follow_up_question}</dd>
         </div>}
+        {suggestion.visual_findings?.length > 0 && <div>
+          <dt>{copyText('Quan sát từ ảnh đính kèm')}</dt>
+          <dd><ul>{suggestion.visual_findings.map((item, index) => <li key={index}>
+            {phrase('Ảnh {0} · {1}', item.image_number, item.observation)}
+          </li>)}</ul></dd>
+        </div>}
+        {suggestion.suggested_category && <div>
+          <dt>{copyText('Loại sự cố đề xuất')}</dt><dd>{suggestion.suggested_category.name}</dd>
+        </div>}
+        {showTechnicalDetails && suggestion.suggested_checklist?.length > 0 && <div>
+          <dt>{copyText('Các bước kiểm tra đề xuất')}</dt>
+          <dd><ol>{suggestion.suggested_checklist.map(item => <li key={item}>{item}</li>)}</ol></dd>
+        </div>}
+        {showTechnicalDetails && suggestion.suggested_materials?.length > 0 && <div>
+          <dt>{copyText('Vật tư cần kiểm tra')}</dt>
+          <dd><ul>{suggestion.suggested_materials.map(item => <li key={item}>{item}</li>)}</ul></dd>
+        </div>}
       </dl>}
+      {suggestion?.visual_status === 'NO_CLEAR_FINDINGS' && <p>{copyText('Chưa có dấu hiệu rõ từ ảnh. Hãy đối chiếu với mô tả.')}</p>}
+      {suggestion?.visual_status === 'NO_USABLE_IMAGES' && <p>{copyText('Hồ sơ chưa có ảnh đọc được. Gợi ý dựa trên mô tả.')}</p>}
+      {suggestion?.visual_status === 'UNAVAILABLE' && <p>{copyText('Phân tích ảnh tạm thời gián đoạn. Gợi ý dựa trên mô tả.')}</p>}
     </div>
     {error && <p role="alert">{copyText(textError(error))}</p>}
     {suggestion?.priority && <button className="button-secondary" type="button" disabled={disabled}
       onClick={() => onApplyPriority(suggestion.priority)}>{copyText('Dùng mức ưu tiên đề xuất')}</button>}
+    {suggestion?.suggested_category && <button className="button-secondary" type="button" disabled={disabled}
+      onClick={() => onApplyCategory(suggestion.suggested_category)}>{copyText('Chọn loại sự cố đề xuất')}</button>}
+    {suggestedDepartment && suggestedDepartment !== routingDepartment && canChangeDepartment && <button type="button"
+      className="button-secondary" disabled={disabled} onClick={() => onApplyDepartment(suggestedDepartment)}>
+      {copyText('Chọn bộ phận đề xuất')}</button>}
+    {showTechnicalDetails && suggestion?.suggested_checklist?.length > 0 && <button className="button-secondary" type="button" disabled={disabled || checklistApplied}
+      onClick={() => { onApplyChecklist(suggestion.suggested_checklist); setChecklistApplied(true); }}>
+      {copyText(checklistApplied ? 'Đã thêm vào danh sách kiểm tra của bản nháp' : 'Dùng các bước kiểm tra đề xuất')}
+    </button>}
   </div>;
 }
 
@@ -123,12 +172,22 @@ export function WorkOrderWorkspace({ account, client, selectedTask }) {
   const [request, setRequest] = useState(null);
   const [workOrders, setWorkOrders] = useState([]);
   const [triageAssignees, setTriageAssignees] = useState([]);
+  const [deptAssignees, setDeptAssignees] = useState([]);
   const [loading, setLoading] = useState(true);
   const [busy, setBusy] = useState('');
+  const [evidenceUploading, setEvidenceUploading] = useState(false);
   const [error, setError] = useState(null);
+  const [loadError, setLoadError] = useState(null);
   const [notice, setNotice] = useState('');
   const [ownerId, setOwnerId] = useState('');
   const [priority, setPriority] = useState(selectedTask.priority);
+  const [routingDepartment, setRoutingDepartment] = useState('TECHNICAL');
+  const [routingAssigneeId, setRoutingAssigneeId] = useState('');
+  const [routingNote, setRoutingNote] = useState('');
+  const [directResult, setDirectResult] = useState('');
+  const [deptReworkOpen, setDeptReworkOpen] = useState(false);
+  const [deptReworkReason, setDeptReworkReason] = useState('');
+  const [categoryChoice, setCategoryChoice] = useState(null);
   const [draft, setDraft] = useState(null);
   const [showExtraOrder, setShowExtraOrder] = useState(false);
   const commandKeys = useRef(new Map());
@@ -138,7 +197,7 @@ export function WorkOrderWorkspace({ account, client, selectedTask }) {
   const recheck = request?.resident_recheck;
   const replacing = recheck?.state === 'REDISPATCH';
   const recheckOrder = workOrders.find(order => order.id === recheck?.work_order_id);
-  const recheckDraft = canTriage && (replacing || (request?.status === 'IN_PROGRESS'
+  const recheckDraft = canTriage && !nonTechnicalDepartments.includes(request?.routing_department) && (replacing || (request?.status === 'IN_PROGRESS'
     && recheck?.state === 'ACCEPTED' && !recheck.work_order_id));
   const details = draft ?? {
     title: recheckDraft ? Array.from(`Kiểm tra lại: ${request.title}`).slice(0, 200).join('') : request?.title ?? '',
@@ -150,12 +209,14 @@ export function WorkOrderWorkspace({ account, client, selectedTask }) {
   }, [recheckDraft]);
   const editDraft = field => event => setDraft({ ...details, [field]: event.target.value });
   const checklist = details.checklist.split(/\r?\n/).map(label => label.trim()).filter(Boolean);
+  const selectedCategory = categoryChoice?.version === request?.version ? categoryChoice : null;
   const checklistInvalid = checklist.length < 1 || checklist.length > 50 ||
     checklist.some(label => label.length < 2 || label.length > 300);
 
   const load = useCallback(async signal => {
     if (!hasLoaded.current) setLoading(true);
     setError(null);
+    setLoadError(null);
     try {
       const tasks = [
         client.getServiceRequest(requestId, { signal }),
@@ -165,16 +226,18 @@ export function WorkOrderWorkspace({ account, client, selectedTask }) {
       const [nextRequest, nextOrders, nextTriageAssignees] = await Promise.all(tasks);
       if (signal?.aborted) return;
       hasLoaded.current = true;
-      setRequest(nextRequest);
+      setRequest(current => current?.id === nextRequest.id && current.version > nextRequest.version ? current : nextRequest);
       setWorkOrders(nextOrders);
       setTriageAssignees(nextTriageAssignees);
       setPriority(nextRequest.priority);
-      const allowedOwners = new Set(nextTriageAssignees.map(person => person.id));
-      setOwnerId(allowedOwners.has(nextRequest.owner_account_id) ? nextRequest.owner_account_id
-        : allowedOwners.has(account.accountId) ? account.accountId
-          : nextTriageAssignees.length === 1 ? nextTriageAssignees[0].id : '');
+      setRoutingDepartment(nextRequest.routing_department || 'TECHNICAL');
+      setRoutingAssigneeId(nextRequest.routing_assignee_id || '');
+      setRoutingNote(nextRequest.routing_note || '');
+      setDirectResult(nextRequest.routing_result_summary || '');
+      setOwnerId(pickOwner(ownersForDepartment(nextTriageAssignees, nextRequest.routing_department),
+        nextRequest.owner_account_id, account.accountId));
     } catch (caught) {
-      if (!signal?.aborted && caught?.name !== 'AbortError') setError(caught);
+      if (!signal?.aborted && caught?.name !== 'AbortError') setLoadError(caught);
     } finally {
       if (!signal?.aborted) setLoading(false);
     }
@@ -185,6 +248,19 @@ export function WorkOrderWorkspace({ account, client, selectedTask }) {
     load(controller.signal);
     return () => controller.abort();
   }, [load]);
+
+  useEffect(() => {
+    if (!canTriage || !['CLEANING', 'SECURITY'].includes(routingDepartment) || !client?.listServiceRequestAssignees) {
+      setDeptAssignees([]);
+      return undefined;
+    }
+    const controller = new AbortController();
+    const purpose = routingDepartment === 'CLEANING' ? 'cleaning' : 'security';
+    client.listServiceRequestAssignees(requestId, purpose, { signal: controller.signal })
+      .then(people => { if (!controller.signal.aborted) setDeptAssignees(people); })
+      .catch(() => { if (!controller.signal.aborted) setDeptAssignees([]); });
+    return () => controller.abort();
+  }, [canTriage, client, requestId, routingDepartment]);
 
   const keyFor = name => {
     if (!commandKeys.current.has(name)) commandKeys.current.set(name, commandKey());
@@ -213,8 +289,31 @@ export function WorkOrderWorkspace({ account, client, selectedTask }) {
   };
 
   const triage = () => request && perform('triage', () => client.triageServiceRequest(request.id, {
-    expected_version: request.version, owner_account_id: ownerId, priority,
+    expected_version: request.version,
+    owner_account_id: ownerId,
+    priority,
+    category_id: selectedCategory?.id,
+    routing_department: routingDepartment,
+    routing_assignee_id: ['CLEANING', 'SECURITY'].includes(routingDepartment) && routingAssigneeId ? routingAssigneeId : undefined,
+    routing_note: routingNote.trim() || undefined,
   }), 'Đã lưu phân loại yêu cầu.');
+
+  const performDepartmentAction = (action, payload, successText) => request && perform(
+    `dept-${action.toLowerCase()}`,
+    () => client.performServiceRequestDepartmentAction(request.id, {
+      expected_version: request.version,
+      action,
+      ...payload,
+    }),
+    successText,
+  );
+
+  const applySuggestedChecklist = items => setDraft(current => {
+    if (!current) return { ...details, checklist: items.join('\n') };
+    const lines = current.checklist.split(/\r?\n/).map(label => label.trim()).filter(Boolean);
+    const additional = items.filter(item => !lines.includes(item)).slice(0, Math.max(0, 50 - lines.length));
+    return { ...current, checklist: [...lines, ...additional].join('\n') };
+  });
 
   const createWorkOrder = async event => {
     event.preventDefault();
@@ -241,9 +340,16 @@ export function WorkOrderWorkspace({ account, client, selectedTask }) {
   };
 
   const [showConversation, setShowConversation] = useState(false);
-  const requestClose = (result, photoId) => request && perform('close-request', () => client.closeServiceRequest(request.id, {
-    expected_version: request.version, resident_result: result, resident_photo_id: photoId,
-  }), 'Đã đóng yêu cầu.');
+  const requestClose = (result, photoId, linkedVersion) => request && perform('close-request', async () => {
+    const closed = await client.closeServiceRequest(request.id, {
+      expected_version: request.version, resident_result: result, resident_photo_id: photoId,
+      expected_linked_version: linkedVersion,
+    });
+    setRequest(current => current?.id !== closed.id || current.version > closed.version ? current : {
+      ...current, status: closed.status, version: closed.version, closed_at: closed.closed_at,
+      resolved_at: closed.resolved_at, csat_score: closed.csat_score, sla_deadline: closed.sla_deadline,
+    });
+  }, linkedVersion == null ? 'Đã đóng yêu cầu.' : 'Đã đóng phản ánh trùng.');
   const pendingRecheck = request?.resident_recheck?.state === 'PENDING';
   const reviewRecheck = (action, reason) => {
     const intent = `${action}:${request.version}:${reason}`;
@@ -252,34 +358,106 @@ export function WorkOrderWorkspace({ account, client, selectedTask }) {
     action === 'ACCEPT_RECHECK' ? 'Đã chuyển yêu cầu sang tiếp tục xử lý.' : 'Đã gửi kết quả xem lại cho cư dân.');
   };
 
+  const activeRoutingDept = request?.routing_department || (workOrders.length > 0 ? 'TECHNICAL' : null);
+  const isNonTechnical = nonTechnicalDepartments.includes(activeRoutingDept);
+  const canChangeDepartment = !workOrders.some(order => order.status !== 'CANCELLED');
+  const chooseDepartment = department => {
+    setRoutingDepartment(department);
+    setRoutingAssigneeId('');
+    setRoutingNote('');
+    setOwnerId(pickOwner(ownersForDepartment(triageAssignees, department), ownerId, account.accountId));
+  };
+  const canExecuteRoutedDept = activeRoutingDept === 'CLEANING'
+    ? (roles.has('cleaning') || roles.has('admin') || roles.has('director'))
+    : activeRoutingDept === 'SECURITY'
+      ? (roles.has('security') || roles.has('admin') || roles.has('director'))
+      : activeRoutingDept === 'CSKH_DIRECT'
+        ? canTriage
+        : false;
   const showTriage = canTriage && request?.id === requestId && ['NEW', 'TRIAGED'].includes(request.status);
-  const showOrder = recheckDraft || (canCreate && request && !['RESOLVED', 'CLOSED', 'CANCELLED'].includes(request.status)
-    && (request.status !== 'NEW' || !canTriage));
+  const showOrder = !isNonTechnical && (recheckDraft || (canCreate && request && !['RESOLVED', 'CLOSED', 'CANCELLED'].includes(request.status)
+    && request.link_type !== 'DUPLICATE'
+    && (request.status !== 'NEW' || !canTriage)));
   const triageForm = showTriage && <div className="workflow-triage-form">
     <div className="workflow-form-grid">
       <label>{copyText("Người phụ trách")}<select value={ownerId} onChange={event => setOwnerId(event.target.value)}>
         <option value="">{copyText("Chọn người phụ trách")}</option>
-        {triageAssignees.map(person => <option value={person.id} key={`${person.id}-${person.role}`}>{person.full_name} · {codeLabel(person.role)}</option>)}
+        {ownersForDepartment(triageAssignees, routingDepartment).map(person => <option value={person.id} key={`${person.id}-${person.role}`}>{person.full_name} · {codeLabel(person.role)}</option>)}
       </select></label>
       <label>{copyText("Ưu tiên")}<select name="priority" value={priority} onChange={event => setPriority(event.target.value)}>
         {['LOW', 'MEDIUM', 'HIGH', 'URGENT'].map(value => <option key={value} value={value}>{codeLabel(value)}</option>)}
       </select></label>
+      <label className="workflow-wide">{copyText("Bộ phận xử lý")}
+        <select name="routing_department" value={routingDepartment} disabled={Boolean(busy) || !canChangeDepartment}
+          onChange={event => chooseDepartment(event.target.value)}>
+          <option value="TECHNICAL">{copyText("Kỹ thuật (qua Trưởng BP Kỹ thuật)")}</option>
+          <option value="CSKH_DIRECT">{copyText("CSKH xử lý trực tiếp (hành chính / góp ý / giải đáp)")}</option>
+          <option value="CLEANING">{copyText("Vệ sinh môi trường")}</option>
+          <option value="SECURITY">{copyText("An ninh & Tuần tra")}</option>
+        </select>
+      </label>
+      {['CLEANING', 'SECURITY'].includes(routingDepartment) && <label className="workflow-wide">
+        {copyText("Nhân sự bộ phận (không bắt buộc)")}
+        <select value={routingAssigneeId} disabled={Boolean(busy)} onChange={event => setRoutingAssigneeId(event.target.value)}>
+          <option value="">{copyText("Tổ phụ trách tòa nhà")}</option>
+          {deptAssignees.map(person => <option value={person.id} key={person.id}>{person.full_name}</option>)}
+        </select>
+      </label>}
+      {routingDepartment !== 'TECHNICAL' && <label className="workflow-wide">
+        {copyText("Ghi chú chuyển xử lý (không bắt buộc)")}
+        <input value={routingNote} maxLength={1000} disabled={Boolean(busy)}
+          placeholder={copyText("Hướng dẫn hoặc phạm vi cần xử lý…")}
+          onChange={event => setRoutingNote(event.target.value)} />
+      </label>}
     </div>
+    {selectedCategory && <div className="workflow-action-row">
+      <span>{phrase('Loại sự cố đã chọn · {0}', selectedCategory.name)}</span>
+      <button className="button-text" type="button" disabled={Boolean(busy)}
+        onClick={() => setCategoryChoice(null)}>{copyText('Bỏ chọn loại sự cố')}</button>
+    </div>}
     <button className={request.status === 'NEW' ? 'button-primary' : 'button-secondary'} type="button"
       disabled={Boolean(busy) || !ownerId} onClick={triage}>{busy === 'triage' ? copyText("Đang lưu…") : copyText("Lưu phân loại")}</button>
     <TriageSuggestion key={`${request.id}:${request.version}`} client={client} request={request}
-      disabled={Boolean(busy)} onApplyPriority={setPriority} />
+      disabled={Boolean(busy)} onApplyPriority={setPriority} routingDepartment={routingDepartment}
+      canChangeDepartment={canChangeDepartment} onApplyDepartment={chooseDepartment}
+      onApplyCategory={category => setCategoryChoice({ ...category, version: request.version })}
+      onApplyChecklist={applySuggestedChecklist} />
   </div>;
 
+  const displayedError = error || loadError;
+  const workflowModel = useMemo(
+    () => (request ? buildWorkflowModel({ request, workOrders, task: selectedTask }) : null),
+    [request, workOrders, selectedTask],
+  );
   return <div className="workflow-workspace">
     {loading && <div className="workflow-state" role="status"><RefreshCw size={17} className="workflow-spin" />{copyText("Đang tải hồ sơ và Work Order từ máy chủ…")}</div>}
-    {error && <div className="workflow-error" role="alert"><AlertCircle size={18} /><div><strong>{copyText("Không hoàn tất được thao tác.")}</strong><p>{textError(error)}</p>{error.correlationId && <small>{phrase("Mã đối chiếu: {0}", error.correlationId)}</small>}</div><button className="button-text" onClick={() => load()}>{copyText("Tải lại")}</button></div>}
+    {displayedError && <div className="workflow-error" role="alert">
+      <AlertCircle size={18} />
+      <div>
+        <strong>{copyText(!error && notice ? notice : "Không hoàn tất được thao tác.")}</strong>
+        {!error && notice && <p>{copyText("Chưa tải lại được chi tiết hồ sơ.")}</p>}
+        <p>{textError(displayedError)}</p>
+        {displayedError.correlationId && <small>{phrase("Mã đối chiếu: {0}", displayedError.correlationId)}</small>}
+      </div>
+      <button className="button-text" disabled={Boolean(busy)} onClick={() => load()}>{copyText("Tải lại")}</button>
+    </div>}
     {!loading && request && <>
-      <section className="workflow-request-summary">
-        <div className="workflow-summary-heading"><div><span className={`workflow-status workflow-status-${request.status.toLowerCase()}`}>{copyText(STATUS_LABELS[request.status]) || codeLabel(request.status)}</span><h3>{request.title}</h3></div><span className="workflow-request-code">{request.code}</span></div>
-        <p>{copyText(request.description)}</p>
-        <dl><div><dt>{copyText("Ưu tiên")}</dt><dd>{codeLabel(request.priority)}</dd></div><div><dt>{copyText("Yêu cầu được tạo")}</dt><dd>{selectedTask.createdAt}</dd></div><div><dt>{copyText("Hạn SLA")}</dt><dd>{selectedTask.deadline}</dd></div><div><dt>{copyText("Phiên bản")}</dt><dd>{request.version}</dd></div></dl>
-      </section>
+      <TranslatedRecord client={client} resourceType="SERVICE_REQUEST" resourceId={request.id}
+        version={request.version} original={{ title: request.title, description: request.description }}>
+        {({ values, controls, isShowingTranslation }) => <section className="workflow-request-summary">
+          <div className="workflow-summary-heading"><div><span className={`workflow-status workflow-status-${request.status.toLowerCase()}`}>{copyText(STATUS_LABELS[request.status]) || codeLabel(request.status)}</span><h3>{values.title}</h3></div><span className="workflow-request-code">{request.code}</span></div>
+          {controls}
+          <p>{isShowingTranslation ? values.description : copyText(values.description)}</p>
+          <dl><div><dt>{copyText("Ưu tiên")}</dt><dd>{codeLabel(request.priority)}</dd></div><div><dt>{copyText("Yêu cầu được tạo")}</dt><dd>{selectedTask.createdAt}</dd></div><div><dt>{copyText("Hạn SLA")}</dt><dd>{selectedTask.deadline}</dd></div><div><dt>{copyText("Phiên bản")}</dt><dd>{request.version}</dd></div></dl>
+        </section>}
+      </TranslatedRecord>
+
+      {workflowModel && <WorkflowDiagram compact model={workflowModel} />}
+
+      {canTriage && request.attention_signals?.length > 0 && <section className="workflow-section">
+        <h3>{copyText('Cần theo dõi')}</h3>
+        <RequestAttention signals={request.attention_signals} />
+      </section>}
 
       {canTriage && request.resident_recheck && <RequestRecheckReview key={request.resident_recheck.id}
         client={client} request={request} busy={busy} onReview={reviewRecheck} />}
@@ -291,6 +469,14 @@ export function WorkOrderWorkspace({ account, client, selectedTask }) {
         <summary>{copyText('Chỉnh sửa phân loại')}</summary>{triageForm}
       </details>)}
 
+      {(canTriage || canLead) && <RequestDuplicateReview key={`${request.id}:${request.version}`} client={client} request={request}
+        canChange={canTriage && workOrders.length === 0 && ['NEW', 'TRIAGED', 'WAITING_INFO'].includes(request.status)}
+        onCloseDuplicate={canTriage && !pendingRecheck && !request.complaint_open
+          ? result => requestClose(result, null, request.linked_request_version) : null}
+        busy={Boolean(busy)} onReload={() => load()}
+        onSave={values => perform('duplicate-link', () => client.setServiceRequestDuplicateLink(request.id, values),
+          values.linked_request_id ? 'Đã liên kết phản ánh trùng.' : 'Đã gỡ liên kết phản ánh trùng.')} />}
+
       {canTriage && request.complaint_open ? <section className="workflow-section">
         <h3>{copyText('Khiếu nại đang chờ giải quyết')}</h3>
         <RequestConversation client={client} requestId={request.id} manager readOnly onChange={load} />
@@ -299,6 +485,9 @@ export function WorkOrderWorkspace({ account, client, selectedTask }) {
           <summary>{copyText('Trao đổi với cư dân')}</summary>
           {showConversation && <RequestConversation key={request.resident_recheck?.state || request.id}
             client={client} requestId={request.id} manager
+            initialCounterpartText={`${request.title}\n${request.description}`}
+            renderReplyDraft={props => <RequestCopilot key={`${request.id}:${props.version}`}
+              client={client} requestId={request.id} {...props} />}
             readOnly={pendingRecheck || ['RESOLVED', 'CLOSED'].includes(request.status)} onChange={load} />}
         </details>}
 
@@ -336,77 +525,202 @@ export function WorkOrderWorkspace({ account, client, selectedTask }) {
         </div>
       </form>}
 
-      <section className="workflow-section workflow-orders">
+      {isNonTechnical ? <section className="workflow-section">
+        <div className="workflow-section-heading">
+          <ClipboardCheck size={18} aria-hidden="true" />
+          <div>
+            <h3>{copyText(activeRoutingDept === 'CSKH_DIRECT'
+              ? 'Xử lý trực tiếp bởi CSKH'
+              : activeRoutingDept === 'CLEANING'
+                ? 'Theo dõi xử lý — Bộ phận Vệ sinh'
+                : 'Theo dõi xử lý — Bộ phận An ninh')}</h3>
+            <p>{copyText(activeRoutingDept === 'CSKH_DIRECT'
+              ? 'Yêu cầu phi kỹ thuật được CSKH xử lý trực tiếp, không chuyển sang Trưởng BP Kỹ thuật.'
+              : 'Yêu cầu đã chuyển bộ phận chuyên trách trong tòa nhà thực hiện và phản hồi kết quả lại cho CSKH.')}</p>
+          </div>
+        </div>
+        {request.routing_assignee_name && <p className="dept-routed-meta">
+          {phrase('Phụ trách bộ phận: {0}', request.routing_assignee_name)}
+        </p>}
+        {request.routing_note && <p className="dept-routed-note">
+          <strong>{copyText('Ghi chú bàn giao:')}</strong> {request.routing_note}
+        </p>}
+        {request.routing_rework_reason && <section className="workflow-rework-note">
+          <h5>{copyText('Yêu cầu bộ phận xử lý lại')}</h5>
+          <p>{request.routing_rework_reason}</p>
+        </section>}
+        {request.routing_result_summary && <p className="dept-routed-note">
+          <strong>{copyText('Kết quả đã ghi nhận:')}</strong> {request.routing_result_summary}
+        </p>}
+
+        {canExecuteRoutedDept && ['TRIAGED', 'IN_PROGRESS', 'WAITING_INFO'].includes(request.status) && request.link_type !== 'DUPLICATE' && (
+          <div className="dept-routed-form">
+            {activeRoutingDept !== 'CSKH_DIRECT' && request.routing_status !== 'IN_PROGRESS' && (
+              <div className="dept-routed-actions">
+                <button type="button" className="button-secondary" disabled={Boolean(busy)}
+                  onClick={() => performDepartmentAction('START', {}, 'Đã bắt đầu xử lý yêu cầu.')}>
+                  {copyText('Bắt đầu xử lý')}
+                </button>
+              </div>
+            )}
+            <label>{copyText(activeRoutingDept === 'CSKH_DIRECT' ? 'Kết quả xử lý trực tiếp' : 'Kết quả xử lý của bộ phận')}
+              <textarea rows={3} minLength={3} maxLength={2000} value={directResult} disabled={Boolean(busy)}
+                placeholder={copyText('Mô tả nội dung đã giải quyết để công bố cho cư dân…')}
+                onChange={event => setDirectResult(event.target.value)} />
+            </label>
+            <div className="dept-routed-actions">
+              <button type="button" className="button-primary" disabled={Boolean(busy) || evidenceUploading || directResult.trim().length < 3}
+                onClick={() => performDepartmentAction(
+                  'RESOLVE',
+                  { result_summary: directResult.trim() },
+                  activeRoutingDept === 'CSKH_DIRECT'
+                    ? 'Đã hoàn tất xử lý trực tiếp. Có thể công bố và đóng yêu cầu.'
+                    : 'Đã gửi kết quả hoàn tất cho CSKH kiểm tra.',
+                )}>
+                {copyText(activeRoutingDept === 'CSKH_DIRECT' ? 'Hoàn tất xử lý trực tiếp' : 'Gửi kết quả hoàn tất')}
+              </button>
+            </div>
+          </div>
+        )}
+
+        {canTriage && ['CLEANING', 'SECURITY'].includes(activeRoutingDept) && request.status === 'RESOLVED' && (
+          <div className="workflow-review-actions">
+            <div>
+              <button type="button" className="button-secondary" disabled={Boolean(busy)}
+                aria-expanded={deptReworkOpen} onClick={() => setDeptReworkOpen(value => !value)}>
+                {copyText(deptReworkOpen ? 'Hủy yêu cầu xử lý lại' : 'Yêu cầu bộ phận xử lý lại')}
+              </button>
+            </div>
+            {deptReworkOpen && <form onSubmit={async event => {
+              event.preventDefault();
+              if (await performDepartmentAction('REQUEST_REWORK', { reason: deptReworkReason.trim() }, 'Đã chuyển lại cho bộ phận xử lý bổ sung.')) {
+                setDeptReworkOpen(false);
+                setDeptReworkReason('');
+              }
+            }}>
+              <label>{copyText('Nội dung cần bộ phận xử lý lại')}
+                <textarea rows={2} minLength={3} maxLength={500} required value={deptReworkReason}
+                  disabled={Boolean(busy)} onChange={event => setDeptReworkReason(event.target.value)} />
+              </label>
+              <button type="submit" className="button-primary" disabled={Boolean(busy) || deptReworkReason.trim().length < 3}>
+                {copyText('Gửi yêu cầu xử lý lại')}
+              </button>
+            </form>}
+          </div>
+        )}
+      </section> : <section className="workflow-section workflow-orders">
         <div className="workflow-section-heading"><div><h3>{copyText("Work Orders")}</h3><p>{phrase("{0} công việc trong yêu cầu này.", workOrders.length)}</p></div></div>
         {workOrders.length === 0 && <div className="workflow-empty">{copyText("Chưa có Work Order. Khi được phân loại, yêu cầu có thể được chuyển thành công việc xử lý.")}</div>}
         {workOrders.map(workOrder => <WorkOrderCard key={workOrder.id} account={account} client={client} workOrder={workOrder}
           busy={busy} setBusy={setBusy} setError={setError} setNotice={setNotice} reload={load} commandKeys={commandKeys} />)}
         {showOrder && !recheckDraft && workOrders.length > 0 && !showExtraOrder && <button className="button-secondary" type="button"
           disabled={Boolean(busy)} onClick={() => setShowExtraOrder(true)}>{copyText('Thêm phiếu giao việc')}</button>}
-      </section>
+      </section>}
+
+      {((canTriage && (request.has_cleaning_evidence || activeRoutingDept === 'CLEANING'))
+        || (activeRoutingDept === 'CLEANING' && roles.has('cleaning') && request.link_type !== 'DUPLICATE'
+          && request.routing_assignee_id === account.accountId && ['IN_PROGRESS', 'RESOLVED'].includes(request.routing_status))) &&
+        <CleaningEvidencePanel routedRequest key={request.id} client={client} disabled={Boolean(busy)}
+          task={{ id: request.id, status: request.status, version: request.version, round: request.routing_started_at }}
+          setUploadBusy={setEvidenceUploading} />}
 
       {canTriage && request.status === 'RESOLVED' && !pendingRecheck && !recheckDraft &&
-        <CloseRequestForm key={recheckOrder?.id || request.id} client={client}
+        <CloseRequestForm key={`${request.id}:${request.version}`} client={client} request={request}
           workOrders={recheckOrder ? [recheckOrder] : workOrders} recheckOrder={recheckOrder}
-          canPublish={Boolean(request.unit_id)} busy={Boolean(busy)} onClose={requestClose} />}
-      {notice && <p className="workflow-notice" role="status"><CheckCircle2 size={16} />{copyText(notice)}</p>}
+          defaultResult={request.routing_result_summary || ''} requiresResult={Boolean(recheckOrder) || (isNonTechnical && recheck?.state === 'ACCEPTED')}
+          canPublish={Boolean(request.unit_id)} busy={Boolean(busy) || evidenceUploading} onClose={requestClose} />}
+      {notice && !displayedError && <p className="workflow-notice" role="status"><CheckCircle2 size={16} />{copyText(notice)}</p>}
     </>}
   </div>;
 }
 
-function CloseRequestForm({ client, workOrders, recheckOrder, canPublish, busy, onClose }) {
-  const [result, setResult] = useState(recheckOrder?.result_summary?.slice(0, 2000) || '');
+function CloseRequestForm({ client, request, workOrders, recheckOrder, defaultResult = '', requiresResult, canPublish, busy, onClose }) {
+  const initialResult = (recheckOrder?.result_summary || defaultResult || '').slice(0, 2000);
+  const [result, setResult] = useState(initialResult);
   const [photoId, setPhotoId] = useState('');
   const [showPhotos, setShowPhotos] = useState(false);
   const [photos, setPhotos] = useState({ items: [], loading: false, error: false });
+  const selectedPhoto = photos.items.find(item => item.id === photoId);
+  const waitingForPhotos = showPhotos && photos.loading;
   const orderIds = workOrders.filter(order => ['COMPLETED', 'CLOSED'].includes(order.status)).map(order => order.id).join(',');
+  const cleaningResult = request.routing_department === 'CLEANING' && request.routing_status === 'RESOLVED'
+    && request.has_cleaning_evidence;
+  const previewCleaningPhoto = useCallback(signal => client.downloadCleaningRequestEvidence(request.id, photoId, { signal }),
+    [client, request.id, photoId]);
   useEffect(() => {
-    if (!showPhotos || !orderIds) return undefined;
+    if (!showPhotos || !(orderIds || cleaningResult)) return undefined;
     const controller = new AbortController();
     setPhotos({ items: [], loading: true, error: false });
-    Promise.all(orderIds.split(',').map(id => client.listWorkOrderEvidence(id, { signal: controller.signal })))
+    const options = { signal: controller.signal };
+    const requests = orderIds ? orderIds.split(',').map(id => client.listWorkOrderEvidence(id, options)) : [];
+    if (cleaningResult) requests.push(client.listCleaningRequestEvidence(request.id, options)
+      .then(list => list.can_publish ? list.items.filter(item => item.current_round) : []));
+    Promise.all(requests)
       .then(results => {
         if (controller.signal.aborted) return;
         const items = results.flat().filter(item => !item.is_quarantined && ['image/png', 'image/jpeg'].includes(item.mime_type));
         setPhotos({ items, loading: false, error: false });
         setPhotoId(previous => items.some(item => item.id === previous) ? previous : '');
-      }).catch(() => { if (!controller.signal.aborted) setPhotos({ items: [], loading: false, error: true }); });
+      }).catch(() => {
+        if (controller.signal.aborted) return;
+        setPhotos({ items: [], loading: false, error: true });
+        setPhotoId('');
+      });
     return () => controller.abort();
-  }, [client, orderIds, showPhotos]);
+  }, [client, cleaningResult, orderIds, request.id, showPhotos]);
   return <form className="workflow-section workflow-close-request" onSubmit={event => {
     event.preventDefault();
-    onClose(result.trim(), photoId);
+    if (!busy && !waitingForPhotos) onClose(result.trim(), selectedPhoto?.id || '');
   }}>
     <h3>{copyText('Đóng yêu cầu')}</h3>
     {canPublish && <div className="workflow-form-grid">
-      <label className="workflow-wide">{copyText(recheckOrder ? 'Kết quả gửi cư dân' : 'Kết quả gửi cư dân (không bắt buộc)')}
-        <textarea rows={2} minLength={recheckOrder ? 3 : undefined} maxLength={2000} required={Boolean(recheckOrder)}
+      <label className="workflow-wide">{copyText(requiresResult ? 'Kết quả gửi cư dân' : 'Kết quả gửi cư dân (không bắt buộc)')}
+        <textarea rows={2} minLength={requiresResult ? 3 : undefined} maxLength={2000} required={requiresResult}
           value={result} onChange={event => setResult(event.target.value)} />
       </label>
-      {orderIds && <details className="workflow-wide" onToggle={event => setShowPhotos(event.currentTarget.open)}>
+      <div className="workflow-wide">
+        <DraftTranslationBar client={client} text={result}
+          suggestedTargetLanguage={inferTextLanguage(`${request.title}\n${request.description}`) || 'en'}
+          onReplace={setResult} onAppendBilingual={setResult} />
+      </div>
+      {request.copilot_enabled && defaultResult && nonTechnicalDepartments.includes(request.routing_department)
+        && request.routing_status === 'RESOLVED' && <RequestCopilot client={client} requestId={request.id} version={request.version}
+          disabled={busy} canInsert={!result.trim() || result === initialResult} onInsert={setResult}
+          suggestedTargetLanguage={inferTextLanguage(`${request.title}\n${request.description}`) || 'en'}
+          insertLabel="Chèn vào kết quả gửi cư dân" blockedMessage="Giữ nội dung bạn đã chỉnh sửa. Hãy làm trống ô kết quả để chèn bản nháp." />}
+      {(orderIds || cleaningResult) && <details className="workflow-wide" onToggle={event => setShowPhotos(event.currentTarget.open)}>
         <summary>{copyText('Chọn ảnh chia sẻ với cư dân')}</summary>
         {photos.loading ? <p role="status">{copyText('Đang tải ảnh…')}</p> : photos.error
           ? <p role="alert">{copyText('Chưa tải được ảnh. Mở lại mục này để thử lại.')}</p>
-          : <label>{copyText('Ảnh kết quả')}
+          : <><label>{copyText('Ảnh kết quả')}
             <select aria-label={copyText('Ảnh kết quả')} value={photoId} onChange={event => setPhotoId(event.target.value)}>
               <option value="">{copyText('Không chia sẻ ảnh')}</option>
               {photos.items.map(item => <option key={item.id} value={item.id}>{item.original_name}</option>)}
             </select>
-          </label>}
+          </label>
+          {selectedPhoto?.current_round &&
+            <RequestPhoto key={photoId} autoOpen load={previewCleaningPhoto}
+              label="Xem lại ảnh đã chọn" description="Ảnh đã chọn để gửi cư dân" />}
+          </>}
       </details>}
+      {selectedPhoto?.current_round && <p className="workflow-wide">
+        {phrase('Ảnh {0} sẽ được gửi cùng kết quả.', selectedPhoto.original_name)}
+      </p>}
     </div>}
-    <button className="button-primary" type="submit" disabled={busy || (recheckOrder && result.trim().length < 3)}>
-      {copyText(recheckOrder ? 'Công bố kết quả và đóng yêu cầu' : 'Đóng yêu cầu')}
+    <button className="button-primary" type="submit" disabled={busy || waitingForPhotos || (requiresResult && result.trim().length < 3)}>
+      {copyText(requiresResult ? 'Công bố kết quả và đóng yêu cầu' : 'Đóng yêu cầu')}
     </button>
   </form>;
 }
 
-function WorkOrderAssignment({ client, workOrder, busy, onAssign }) {
+function WorkOrderAssignment({ client, workOrder, busy, onAssign, needsReload, requireChoice, reloadOrder }) {
   const [state, setState] = useState({ loading: true, people: [], error: null });
   const [revision, setRevision] = useState(0);
-  const [choice, setChoice] = useState(workOrder.assigned_to_id || '');
+  const [choice, setChoice] = useState(requireChoice ? '' : workOrder.assigned_to_id || '');
+  const assigneePicker = useRef(null);
 
   useEffect(() => {
+    if (needsReload) return undefined;
     const controller = new AbortController();
     client.listWorkOrderAssignees(workOrder.id, { signal: controller.signal, includeEligibility: true })
       .then(people => {
@@ -415,7 +729,7 @@ function WorkOrderAssignment({ client, workOrder, busy, onAssign }) {
         if (!controller.signal.aborted) setState({ loading: false, people: [], error });
       });
     return () => controller.abort();
-  }, [client, revision, workOrder.id]);
+  }, [client, needsReload, revision, workOrder.id]);
 
   const refresh = () => {
     setState({ loading: true, people: [], error: null });
@@ -423,10 +737,21 @@ function WorkOrderAssignment({ client, workOrder, busy, onAssign }) {
   };
   const available = state.people.filter(person => person.eligible);
   const unavailable = state.people.filter(person => !person.eligible);
-  const selected = available.find(person => person.id === choice) || (available.length === 1 ? available[0] : null);
+  const recommended = available.filter(person => person.recommendation)
+    .sort((left, right) => left.recommendation.rank - right.recommendation.rank);
+  const selected = available.find(person => person.id === choice)
+    || (!requireChoice && available.length === 1 ? available[0] : null);
   const localTime = stamp => new Intl.DateTimeFormat(messageLocale(), {
     timeZone: 'Asia/Ho_Chi_Minh', dateStyle: 'short', timeStyle: 'short',
   }).format(new Date(stamp));
+  const skill = workOrder.assignment_skill_requirement;
+
+  if (needsReload) return <section className="workflow-assignment" aria-label={copyText('Điều kiện phân công')}>
+    <p role="status">{copyText(busy ? 'Đang tải lại phiếu kỹ thuật…' : 'Cần tải lại phiếu trước khi phân công.')}</p>
+    <button type="button" className="button-secondary" disabled={Boolean(busy)} onClick={reloadOrder}>
+      {copyText('Thử tải lại phiếu')}
+    </button>
+  </section>;
 
   return <section className="workflow-assignment" aria-label={copyText('Điều kiện phân công')}>
     <div className="workflow-assignment-heading">
@@ -434,22 +759,52 @@ function WorkOrderAssignment({ client, workOrder, busy, onAssign }) {
       <button type="button" className="button-text" disabled={Boolean(busy) || state.loading}
         onClick={refresh}>{copyText('Cập nhật danh sách')}</button>
     </div>
+    {(workOrder.service_request_id || workOrder.maintenance_occurrence_id) && <p>{skill?.code
+      ? phrase('Chuyên môn bắt buộc: {0} ({1})', skill.name, skill.code)
+      : copyText('Chưa cấu hình chuyên môn')}</p>}
     {state.loading ? <p role="status">{copyText('Đang kiểm tra ca và năng lực…')}</p>
       : state.error ? <p role="alert">{copyText(textError(state.error))}</p>
         : <>
           <p role="status">{available.length > 0 ? phrase('{0} kỹ thuật viên đủ điều kiện', available.length)
             : copyText(state.people.length ? 'Chưa có kỹ thuật viên đủ điều kiện lúc này.'
               : 'Tòa nhà này chưa có kỹ thuật viên được cấp quyền.')}</p>
+          {recommended.length > 0 && <div className="workflow-assignment-recommendations">
+            <h6>{copyText('Gợi ý phân công')}</h6>
+            <ol>{recommended.map(person => <li key={person.id}>
+              <div>
+                <strong>{person.full_name}</strong>
+                <p>{[
+                  phrase('Đang phụ trách {0} lệnh', person.recommendation.active_orders),
+                  person.recommendation.pending_offers > 0 && phrase('{0} lệnh chờ nhận', person.recommendation.pending_offers),
+                  phrase('Ca làm việc đến {0}', localTime(person.shift_ends_at)),
+                ].filter(Boolean).join(' · ')}</p>
+                {person.recommendation.score != null && <p>{[
+                  phrase('Điểm phù hợp {0}/100', person.recommendation.score),
+                  person.recommendation.breakdown?.skill === 100 && copyText('Đủ chuyên môn theo phiếu'),
+                  person.recommendation.history_samples > 0 &&
+                    phrase('{0} phiếu cùng nhóm trong 90 ngày', person.recommendation.history_samples),
+                  person.recommendation.same_area && copyText('Có công việc cùng tầng hoặc khu vực'),
+                  person.recommendation.urgent_orders > 0 &&
+                    phrase('{0} phiếu khẩn cấp đang phụ trách', person.recommendation.urgent_orders),
+                ].filter(Boolean).join(' · ')}</p>}
+              </div>
+              <button type="button" className="button-secondary" disabled={Boolean(busy)}
+                aria-label={phrase('Chọn {0} để phân công', person.full_name)} onClick={() => {
+                  setChoice(person.id);
+                  assigneePicker.current?.focus();
+                }}>{copyText('Chọn')}</button>
+            </li>)}</ol>
+          </div>}
           {available.length > 0 && <div className="workflow-action-row">
             <label>{copyText('Giao cho kỹ thuật viên')}
-              <select value={selected?.id || ''} disabled={Boolean(busy)} onChange={event => setChoice(event.target.value)}>
+              <select ref={assigneePicker} value={selected?.id || ''} disabled={Boolean(busy)} onChange={event => setChoice(event.target.value)}>
                 <option value="" disabled>{copyText('Chọn kỹ thuật viên')}</option>
                 {available.map(person => <option value={person.id} key={person.id}>{person.full_name}</option>)}
               </select>
             </label>
             <button type="button" className={workOrder.assignment_pending ? 'button-secondary' : 'button-primary'}
               disabled={Boolean(busy) || !selected} onClick={async () => {
-                if (!await onAssign(selected.id)) refresh();
+                if ((await onAssign(selected.id, recommended[0]?.dispatch_preview)) === false) refresh();
               }}>{copyText('Phân công')}</button>
           </div>}
           {selected && <p>{phrase('Ca làm việc đến {0}', localTime(selected.shift_ends_at))}</p>}
@@ -484,6 +839,7 @@ export function WorkOrderCard({ account, client, workOrder, busy, setBusy, setEr
   const [reason, setReason] = useState('');
   const [returning, setReturning] = useState(false);
   const [reworkNote, setReworkNote] = useState('');
+  const [assignmentConflict, setAssignmentConflict] = useState(null);
   const [photoId, setPhotoId] = useState(null);
   const [photo, setPhoto] = useState(null);
   const loadRecheckPhoto = useCallback(signal =>
@@ -519,7 +875,7 @@ export function WorkOrderCard({ account, client, workOrder, busy, setBusy, setEr
     return () => controller.abort();
   }, [loadDetails, workOrder.version]);
 
-  const perform = async (name, callback, message) => {
+  const perform = async (name, callback, message, onFailure) => {
     setBusy(name);
     setError(null);
     setNotice('');
@@ -531,11 +887,35 @@ export function WorkOrderCard({ account, client, workOrder, busy, setBusy, setEr
       setNotice(message);
       return true;
     } catch (caught) {
+      if (onFailure) return await onFailure(caught);
       setError(caught);
       return false;
     } finally {
       setBusy('');
     }
+  };
+
+  const reloadAssignmentOrder = async () => {
+    setBusy('reload-assignment');
+    setError(null);
+    try {
+      await reload();
+    } catch (caught) {
+      setError(caught);
+    } finally {
+      setBusy('');
+    }
+  };
+
+  const skillRuleVersion = workOrder.assignment_skill_requirement?.version ?? 0;
+  const handleAssignmentError = async caught => {
+    if (caught?.code !== 'ERR-CONFLICT') {
+      setError(caught);
+      return false;
+    }
+    setAssignmentConflict({ id: workOrder.id, version: workOrder.version, skillRuleVersion,
+      skillSource: workOrder.assignment_skill_source });
+    await reloadAssignmentOrder();
   };
 
   const updateChecklist = (item, completed) => {
@@ -578,17 +958,38 @@ export function WorkOrderCard({ account, client, workOrder, busy, setBusy, setEr
   const canCheckPhoto = (canPerform && status === 'IN_PROGRESS') || canReview ||
     (isCskh && status === 'WAITING_ACCEPTANCE' && workOrder.assigned_to_id !== account.accountId);
   const assignmentPending = workOrder.assignment_pending === true;
+  const deferredUntil = workOrder.maintenance_deferred_until;
+  const assignmentStatus = deferredUntil ? 'Đang hoãn bảo trì'
+    : workOrder.assignment_needs_redispatch ? 'Cần phân công lại'
+      : assignmentPending ? 'Chờ kỹ thuật viên nhận việc' : STATUS_LABELS[status];
+  const hadAssignmentConflict = assignmentConflict?.id === workOrder.id;
+  const needsAssignmentReload = hadAssignmentConflict && workOrder.version <= assignmentConflict.version
+    && skillRuleVersion <= assignmentConflict.skillRuleVersion
+    && workOrder.assignment_skill_source === assignmentConflict.skillSource;
+  const reloadedAfterConflict = hadAssignmentConflict && !needsAssignmentReload;
   const unfinished = workOrder.checklist.filter(item => item.is_required && !item.is_completed).length;
   const needsPhoto = !workOrder.maintenance_occurrence_id && workOrder.evidence_count === 0;
-  const assign = isLead && ['DRAFT', 'ASSIGNED'].includes(status) && <WorkOrderAssignment
-    key={`${workOrder.id}:${workOrder.version}`} client={client} workOrder={workOrder} busy={busy}
-    onAssign={id => perform('assign', () => client.assignWorkOrder(workOrder.id, {
-      assignee_id: id, expected_version: workOrder.version,
-    }), 'Đã giao phiếu. Kỹ thuật viên có thể nhận việc từ Thông báo.')} />;
+  const assign = isLead && !deferredUntil && ['DRAFT', 'ASSIGNED'].includes(status) && <WorkOrderAssignment
+    key={`${workOrder.id}:${workOrder.version}:${skillRuleVersion}:${workOrder.assignment_skill_source}`}
+    client={client} workOrder={workOrder} busy={busy}
+    needsReload={needsAssignmentReload} requireChoice={reloadedAfterConflict} reloadOrder={reloadAssignmentOrder}
+    onAssign={(id, dispatchPreview) => {
+      setAssignmentConflict(null);
+      return perform('assign', () => client.assignWorkOrder(workOrder.id, {
+        assignee_id: id, expected_version: workOrder.version,
+        expected_skill_rule_version: workOrder.service_request_id || workOrder.maintenance_occurrence_id
+          ? skillRuleVersion : undefined,
+        expected_skill_source: workOrder.maintenance_occurrence_id ? workOrder.assignment_skill_source : undefined,
+        dispatch_preview: dispatchPreview,
+      }), 'Đã giao phiếu. Kỹ thuật viên có thể nhận việc từ Thông báo.', handleAssignmentError);
+    }} />;
   return <article className="workflow-order-card">
     <div className="workflow-order-header"><div><span className={`workflow-status workflow-status-${assignmentPending ? 'waiting_acceptance' : status.toLowerCase()}`}>
-      {assignmentPending ? copyText('Chờ kỹ thuật viên nhận việc') : copyText(STATUS_LABELS[status]) || codeLabel(status)}</span>
+      {copyText(assignmentStatus) || codeLabel(status)}</span>
       <h4>{workOrder.code} · {workOrder.title}</h4><p>{workOrder.description}</p></div><span className="workflow-order-version">v{workOrder.version}</span></div>
+    {deferredUntil && <p role="status">{phrase('Hoãn đến {0}', new Intl.DateTimeFormat(messageLocale(), {
+      timeZone: 'Asia/Ho_Chi_Minh', dateStyle: 'short', timeStyle: 'short',
+    }).format(new Date(deferredUntil)))}</p>}
     {workOrder.resident_recheck_photo_id && (isLead || isCskh || canPerform) &&
       <RequestPhoto key={workOrder.resident_recheck_photo_id} load={loadRecheckPhoto}
         label="Xem ảnh sự cố cư dân gửi" description="Ảnh hiện trạng trước khi kiểm tra lại" />}
@@ -599,6 +1000,7 @@ export function WorkOrderCard({ account, client, workOrder, busy, setBusy, setEr
       <h5>{copyText('Kết quả kỹ thuật viên đã gửi')}</h5><p>{workOrder.result_summary}</p>
     </section>}
     {canPerform && ['ASSIGNED', 'ON_HOLD'].includes(status) && <button className="button-primary" type="button" disabled={Boolean(busy)} onClick={() => perform('start', () => client.startWorkOrder(workOrder.id, workOrder.version), 'Đã bắt đầu xử lý.')}>{copyText("Bắt đầu xử lý")}</button>}
+    {reloadedAfterConflict && <p role="status">{copyText('Phiếu đã được tải lại. Vui lòng kiểm tra trạng thái mới.')}</p>}
     {assign && (assignmentPending
       ? <details className="workflow-secondary-details"><summary>{copyText('Đổi người được giao')}</summary>{assign}</details>
       : assign)}

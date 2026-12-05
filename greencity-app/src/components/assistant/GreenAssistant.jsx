@@ -7,6 +7,8 @@ import { ASSISTANT_ACCOUNT_CLEARED_EVENT, ASSISTANT_STORAGE_KEY, MAX_QUESTION_LE
 import { requestAssistantReply } from '../../services/greenAssistant';
 import './green-assistant.css';
 
+const useIsomorphicLayoutEffect = typeof window !== 'undefined' ? useLayoutEffect : useEffect;
+
 const formatTime = time => new Intl.DateTimeFormat(messageLocale(), { hour: '2-digit', minute: '2-digit' }).format(time);
 const formatDate = time => new Intl.DateTimeFormat(messageLocale(), { day: '2-digit', month: '2-digit', year: 'numeric' }).format(time);
 
@@ -17,6 +19,7 @@ function formatAssistantError(error, timedOut) {
     'ERR-NETWORK': 'Không thể kết nối GreenAssistant. Kiểm tra mạng rồi thử lại.',
     'ERR-UNAUTHORIZED': 'Phiên đăng nhập không còn hợp lệ. Vui lòng đăng nhập lại.',
     'ERR-GEMINI-UNAVAILABLE': 'GreenAssistant tạm thời không khả dụng.',
+    'ERR-ASSISTANT-THROTTLED': 'Bạn gửi tin nhắn hơi nhanh. Vui lòng đợi ít giây rồi thử lại.',
     'ERR-INVALID-RESPONSE': 'Backend trả về phản hồi không hợp lệ.',
   };
   const base = messages[error?.code]
@@ -27,6 +30,20 @@ function formatAssistantError(error, timedOut) {
   return `${base} Câu hỏi vẫn được giữ lại; chọn Gửi lại để thử tiếp.${correlation}`;
 }
 
+function toolCardStateLabel(card) {
+  const raw = card?.state || card?.status_badge || '';
+  if (raw === 'output-available') return 'Đã hoàn tất';
+  if (raw === 'approval-requested') return 'Chờ xác nhận';
+  if (raw === 'approval-responded') return 'Đã xác nhận';
+  if (raw === 'output-denied') return 'Đã hủy';
+  return raw;
+}
+
+function isWarnToolState(card) {
+  const raw = card?.state || card?.status_badge || '';
+  return raw === 'approval-requested' || raw === 'output-denied' || raw === 'DUE' || raw === 'ABSTAINED';
+}
+
 function initializeHistory(historyKey) {
   try { return { state: loadAssistantHistory(window.localStorage, historyKey), canPersist: true, error: '' }; }
   catch {
@@ -34,16 +51,38 @@ function initializeHistory(historyKey) {
   }
 }
 
-export function GreenAssistant({ accountId, requestReply = requestAssistantReply, historyKey = ASSISTANT_STORAGE_KEY, suggestions = ['Xem công việc quá hạn', 'Hướng dẫn kiểm tra phiếu hoàn tiền'] }) {
-  const [initial] = useState(() => initializeHistory(historyKey));
+export function GreenAssistant({
+  accountId,
+  client = null,
+  unitId = '',
+  launcherLabel = 'Mở GreenAssistant',
+  onOpenTab,
+  onApplyProposedRequest,
+  requestReply = requestAssistantReply,
+  historyKey = ASSISTANT_STORAGE_KEY,
+  initialState = null,
+  defaultOpen = false,
+  suggestions = ['Xem công việc quá hạn', 'Hướng dẫn kiểm tra phiếu hoàn tiền'],
+}) {
+  const [initial] = useState(() => (initialState
+    ? { state: initialState, canPersist: false, error: '' }
+    : initializeHistory(historyKey)));
   const [state, dispatch] = useReducer(assistantReducer, initial.state);
-  const [open, setOpen] = useState(false);
+  const [open, setOpen] = useState(defaultOpen);
   const [showHistory, setShowHistory] = useState(false);
+  const [workflowEnabled, setWorkflowEnabled] = useState(false);
+  const [streamingEnabled, setStreamingEnabled] = useState(false);
+  const [resumeBusyId, setResumeBusyId] = useState('');
+  const [resumeError, setResumeError] = useState('');
   const [storageError, setStorageError] = useState(initial.error);
   const [inputError, setInputError] = useState('');
   const [copyState, setCopyState] = useState(null);
   const [unseen, setUnseen] = useState(false);
   const [closedReply, setClosedReply] = useState(false);
+  const [launcherHoverSignal, setLauncherHoverSignal] = useState(0);
+  const [launcherCelebrateKey, setLauncherCelebrateKey] = useState(0);
+  const [panelCelebrateKey, setPanelCelebrateKey] = useState(0);
+  const [panelWelcomeKey, setPanelWelcomeKey] = useState(0);
   const rootRef = useRef(null);
   const launcherRef = useRef(null);
   const inputRef = useRef(null);
@@ -64,6 +103,8 @@ export function GreenAssistant({ accountId, requestReply = requestAssistantReply
 
   const conversation = state.conversations.find(item => item.id === state.activeId);
   const pending = conversation.messages.some(message => message.status === 'pending');
+  const anyPending = state.conversations.some(item => item.messages.some(message => message.status === 'pending'));
+  const isListening = conversation.draft.trim().length > 0 && !pending;
   const readyToSend = conversation.draft.trim().length > 0 && !pending;
 
   const resetHistoryState = () => {
@@ -78,6 +119,8 @@ export function GreenAssistant({ accountId, requestReply = requestAssistantReply
     setStorageError('');
     setInputError('');
     setCopyState(null);
+    setResumeBusyId('');
+    setResumeError('');
     setUnseen(false);
     setClosedReply(false);
   };
@@ -100,6 +143,57 @@ export function GreenAssistant({ accountId, requestReply = requestAssistantReply
     try { persistAssistantHistory(window.localStorage, state, historyKey); setStorageError(''); }
     catch { setStorageError('Không lưu được lịch sử trên máy. Nội dung vẫn còn trong phiên này; đừng tải lại trước khi lưu thành công.'); }
   }, [state, historyKey]);
+
+  const optionsStateRef = useRef({ loaded: false, workflow: false, streaming: false });
+  const optionsPromiseRef = useRef(null);
+
+  const fetchAssistantCapabilities = () => {
+    if (!client || typeof client.portalGet !== 'function') {
+      optionsStateRef.current = { loaded: true, workflow: false, streaming: false };
+      return Promise.resolve(optionsStateRef.current);
+    }
+    if (optionsPromiseRef.current) return optionsPromiseRef.current;
+    const p = client.portalGet('/assistant/options')
+      .then(data => {
+        const next = {
+          loaded: true,
+          workflow: Boolean(data?.workflow_enabled),
+          streaming: Boolean(data?.streaming_enabled),
+        };
+        optionsStateRef.current = next;
+        if (mounted.current) {
+          setWorkflowEnabled(next.workflow);
+          setStreamingEnabled(next.streaming);
+        }
+        return next;
+      })
+      .catch(() => {
+        const fallback = { loaded: false, workflow: false, streaming: false };
+        optionsStateRef.current = fallback;
+        if (mounted.current) {
+          setWorkflowEnabled(false);
+          setStreamingEnabled(false);
+        }
+        return fallback;
+      })
+      .finally(() => {
+        optionsPromiseRef.current = null;
+      });
+    optionsPromiseRef.current = p;
+    return p;
+  };
+
+  useEffect(() => {
+    if (!client || typeof client.portalGet !== 'function') {
+      optionsStateRef.current = { loaded: true, workflow: false, streaming: false };
+      setWorkflowEnabled(false);
+      setStreamingEnabled(false);
+      return undefined;
+    }
+    optionsStateRef.current = { loaded: false, workflow: false, streaming: false };
+    void fetchAssistantCapabilities();
+    return undefined;
+  }, [client]);
 
   useEffect(() => {
     mounted.current = true;
@@ -153,19 +247,25 @@ export function GreenAssistant({ accountId, requestReply = requestAssistantReply
     return () => document.removeEventListener('focusin', revealFocusedControl);
   }, [open]);
 
-  useLayoutEffect(() => {
+  useIsomorphicLayoutEffect(() => {
     if (!open || showHistory) return;
     stickToBottom.current = true;
     forceScroll.current = true;
-    messagesRef.current.scrollTop = messagesRef.current.scrollHeight;
+    messagesRef.current.scrollTop = conversation.messages.length === 0 ? 0 : messagesRef.current.scrollHeight;
     setUnseen(false);
     setInputError('');
     setCopyState(null);
   }, [open, showHistory, state.activeId]);
 
-  useLayoutEffect(() => {
+  useIsomorphicLayoutEffect(() => {
     const list = messagesRef.current;
     if (!list || !open || showHistory) return;
+    if (conversation.messages.length === 0) {
+      list.scrollTop = 0;
+      forceScroll.current = false;
+      setUnseen(false);
+      return;
+    }
     if (forceScroll.current || stickToBottom.current) {
       list.scrollTop = list.scrollHeight;
       forceScroll.current = false;
@@ -173,7 +273,7 @@ export function GreenAssistant({ accountId, requestReply = requestAssistantReply
     } else setUnseen(true);
   }, [conversation.messages, open, showHistory]);
 
-  useLayoutEffect(() => {
+  useIsomorphicLayoutEffect(() => {
     const input = inputRef.current;
     if (!input) return;
     input.style.height = 'auto';
@@ -185,17 +285,66 @@ export function GreenAssistant({ accountId, requestReply = requestAssistantReply
     requestAnimationFrame(() => launcherRef.current?.focus({ preventScroll: true }));
   };
 
-  const runRequest = async (conversationId, message, question, context) => {
+  const runRequest = async (conversationId, message, question, context, convMeta = {}) => {
     const controller = new AbortController();
     const request = { controller, conversationId, timedOut: false };
+    let streamedCards = [];
     requests.current.set(message.id, request);
-    const timeout = setTimeout(() => { request.timedOut = true; controller.abort(); }, 15000);
+    const timeout = setTimeout(() => { request.timedOut = true; controller.abort(); }, 45000);
     try {
-      const answer = await requestReply({ question, messages: context, attempt: message.attempt, signal: controller.signal });
+      if (!optionsStateRef.current.loaded && client && typeof client.portalGet === 'function') {
+        await fetchAssistantCapabilities();
+      }
+      const wfActive = optionsStateRef.current.loaded ? optionsStateRef.current.workflow : workflowEnabled;
+      const streamActive = optionsStateRef.current.loaded ? optionsStateRef.current.streaming : streamingEnabled;
+      const invokeReply = metaOverride => requestReply({
+        client,
+        question,
+        messages: context,
+        unitId,
+        useWorkflow: wfActive,
+        useStreaming: wfActive && streamActive,
+        backendConversationId: metaOverride.backendConversationId || null,
+        expectedVersion: metaOverride.backendConversationVersion || null,
+        onStreamEvent: evt => {
+          if (controller.signal.aborted || !mounted.current || !evt) return;
+          if (evt.event === 'step' && evt.data?.label) {
+            dispatch({ type: 'stream', conversationId, messageId: message.id, streamStep: evt.data.label });
+          } else if (evt.event === 'text-delta' && evt.data?.delta) {
+            dispatch({ type: 'stream', conversationId, messageId: message.id, appendText: evt.data.delta });
+          } else if (evt.event === 'tool' && evt.data) {
+            streamedCards.push(evt.data);
+            dispatch({ type: 'stream', conversationId, messageId: message.id, streamCards: [...streamedCards] });
+          }
+        },
+        attempt: message.attempt,
+        signal: controller.signal,
+      });
+
+      let answer;
+      let resetBackendConv = false;
+      try {
+        answer = await invokeReply(convMeta);
+      } catch (firstError) {
+        const staleSessionCodes = new Set(['ERR-NOT-FOUND', 'ERR-CONFLICT', 'ERR-RESOURCE-VERSION']);
+        if (convMeta.backendConversationId && staleSessionCodes.has(firstError?.code) && !controller.signal.aborted) {
+          streamedCards = [];
+          resetBackendConv = true;
+          answer = await invokeReply({ backendConversationId: null, backendConversationVersion: null });
+        } else {
+          throw firstError;
+        }
+      }
       if (controller.signal.aborted || !mounted.current) return;
-      if (typeof answer !== 'string' || !answer.trim()) throw new Error('Hệ thống chưa trả về nội dung. Chọn Gửi lại để thử lại câu hỏi này.');
-      dispatch({ type: 'resolve', conversationId, messageId: message.id, text: answer, now: Date.now() });
-      if (!openRef.current) setClosedReply(true);
+      const replyText = typeof answer === 'string' ? answer : answer?.text;
+      const replyMeta = typeof answer === 'object' && answer ? answer.meta : undefined;
+      if (typeof replyText !== 'string' || !replyText.trim()) throw new Error('Hệ thống chưa trả về nội dung. Chọn Gửi lại để thử lại câu hỏi này.');
+      dispatch({ type: 'resolve', conversationId, messageId: message.id, text: replyText, meta: replyMeta, resetBackendConversation: resetBackendConv, now: Date.now() });
+      if (openRef.current) setPanelCelebrateKey(value => value + 1);
+      else {
+        setClosedReply(true);
+        setLauncherCelebrateKey(value => value + 1);
+      }
     } catch (error) {
       if (!mounted.current || (controller.signal.aborted && !request.timedOut)) return;
       const errorText = formatAssistantError(error, request.timedOut);
@@ -215,19 +364,71 @@ export function GreenAssistant({ accountId, requestReply = requestAssistantReply
     const now = Date.now();
     const user = { id: crypto.randomUUID(), role: 'user', text: question, status: 'complete', createdAt: now };
     const assistant = { id: crypto.randomUUID(), role: 'assistant', text: '', status: 'pending', replyTo: user.id, attempt: 1, createdAt: now };
+    const convMeta = {
+      backendConversationId: conversation.backendConversationId || null,
+      backendConversationVersion: conversation.backendConversationVersion || null,
+    };
     forceScroll.current = true;
     setInputError('');
+    setResumeError('');
     dispatch({ type: 'send', conversationId: conversation.id, user, assistant, now });
-    void runRequest(conversation.id, assistant, question, [...conversation.messages, user]);
+    void runRequest(conversation.id, assistant, question, [...conversation.messages, user], convMeta);
     inputRef.current?.focus({ preventScroll: true });
   };
   const retry = message => {
     if (pending || isRequestRunning()) return;
     const original = conversation.messages.find(item => item.id === message.replyTo);
     if (!original) return;
+    const convMeta = {
+      backendConversationId: conversation.backendConversationId || null,
+      backendConversationVersion: conversation.backendConversationVersion || null,
+    };
     forceScroll.current = true;
+    setResumeError('');
     dispatch({ type: 'retry', conversationId: conversation.id, messageId: message.id, now: Date.now() });
-    void runRequest(conversation.id, { ...message, attempt: message.attempt + 1 }, original.text, conversation.messages.slice(0, conversation.messages.indexOf(original) + 1));
+    void runRequest(conversation.id, { ...message, attempt: message.attempt + 1 }, original.text, conversation.messages.slice(0, conversation.messages.indexOf(original) + 1), convMeta);
+  };
+  const handleCheckpointDecision = async (message, decision) => {
+    const checkpoint = message.meta?.checkpoint;
+    const backendConvId = conversation.backendConversationId || message.meta?.backendConversationId;
+    const expectedVer = conversation.backendConversationVersion || message.meta?.backendConversationVersion || 1;
+    if (!checkpoint?.checkpoint_id || !backendConvId || !client || typeof client.resumeAssistantWorkflow !== 'function' || resumeBusyId) return;
+    setResumeBusyId(checkpoint.checkpoint_id);
+    setResumeError('');
+    try {
+      const res = await client.resumeAssistantWorkflow({
+        conversation_id: backendConvId,
+        expected_version: expectedVer,
+        checkpoint_id: checkpoint.checkpoint_id,
+        decision,
+      });
+      if (!mounted.current) return;
+      const existingCards = Array.isArray(message.meta?.toolCards) ? message.meta.toolCards : [];
+      dispatch({
+        type: 'update_meta',
+        conversationId: conversation.id,
+        messageId: message.id,
+        backendConversationId: res.conversation_id,
+        backendConversationVersion: res.conversation_version,
+        meta: {
+          checkpoint: res.checkpoint,
+          proposedAction: null,
+          toolCards: res.tool_card ? [...existingCards, res.tool_card] : existingCards,
+        },
+        now: Date.now(),
+      });
+      setPanelCelebrateKey(value => value + 1);
+    } catch (error) {
+      if (!mounted.current) return;
+      const errMsg = error?.code === 'ERR-ASSISTANT-CHECKPOINT-STALE'
+        ? copyText('Đề xuất này đã được xử lý hoặc không còn hiệu lực.')
+        : (typeof error?.message === 'string' && error.message.trim()
+          ? error.message.trim()
+          : copyText('Không thể xử lý xác nhận lúc này. Vui lòng thử lại.'));
+      setResumeError(errMsg);
+    } finally {
+      if (mounted.current) setResumeBusyId('');
+    }
   };
   const copy = async message => {
     const attempt = ++copyAttempt.current;
@@ -236,6 +437,7 @@ export function GreenAssistant({ accountId, requestReply = requestAssistantReply
       await navigator.clipboard.writeText(message.text);
       if (!mounted.current || attempt !== copyAttempt.current) return;
       setCopyState({ id: message.id, success: true });
+      setPanelCelebrateKey(value => value + 1);
       copyTimer.current = setTimeout(() => setCopyState(null), 2200);
     } catch {
       if (mounted.current && attempt === copyAttempt.current) setCopyState({ id: message.id, success: false });
@@ -249,6 +451,7 @@ export function GreenAssistant({ accountId, requestReply = requestAssistantReply
   const newConversation = () => {
     dispatch({ type: 'new', conversation: createConversation() });
     setShowHistory(false);
+    setPanelWelcomeKey(value => value + 1);
     inputRef.current?.focus();
   };
   const clearHistory = () => {
@@ -262,9 +465,9 @@ export function GreenAssistant({ accountId, requestReply = requestAssistantReply
   };
 
   return <div ref={rootRef} className={`green-assistant ${open ? 'is-open' : ''}`}>
-    <button ref={launcherRef} hidden={open} className="assistant-launcher" onClick={() => setOpen(true)} aria-label={phrase("Mở GreenAssistant{0}", closedReply ? ', có phản hồi mới' : '')} aria-expanded={open} aria-controls="green-assistant-panel">
+    <button ref={launcherRef} hidden={open} className="assistant-launcher" onClick={() => setOpen(true)} onPointerEnter={() => setLauncherHoverSignal(value => value + 1)} aria-label={phrase(`${launcherLabel}{0}`, closedReply ? ', có phản hồi mới' : '')} aria-expanded={open} aria-controls="green-assistant-panel">
       <span className="assistant-launcher-label" aria-hidden="true">GreenAssistant</span>
-      <GreenPet thinking={state.conversations.some(item => item.messages.some(message => message.status === 'pending'))} />
+      <GreenPet playWelcome thinking={anyPending} celebrateKey={launcherCelebrateKey} hoverSignal={launcherHoverSignal} />
       {closedReply && <span className="assistant-unread-dot" aria-hidden="true" />}
     </button>
 
@@ -272,7 +475,7 @@ export function GreenAssistant({ accountId, requestReply = requestAssistantReply
       if (event.key === 'Escape' && !composing.current) { event.stopPropagation(); if (showHistory) setShowHistory(false); else close(); }
     }}>
       <header className="assistant-header">
-        <div className="assistant-avatar"><GreenPet thinking={pending} /></div>
+        <div className="assistant-avatar"><GreenPet playWelcome welcomeKey={panelWelcomeKey} thinking={pending} listening={isListening} celebrateKey={panelCelebrateKey} /></div>
         <div className="assistant-heading"><h2 id="assistant-title">GreenAssistant</h2><p>{copyText("Trợ lý hỗ trợ GreenCity")}</p></div>
         <div className="assistant-header-actions">
           <button className="icon-button" aria-label={copyText("Lịch sử trò chuyện")} title={copyText("Lịch sử trò chuyện")} aria-expanded={showHistory} aria-controls="assistant-history" onClick={() => setShowHistory(!showHistory)}><History size={18} aria-hidden="true" /></button>
@@ -297,12 +500,84 @@ export function GreenAssistant({ accountId, requestReply = requestAssistantReply
             stickToBottom.current = list.scrollHeight - list.scrollTop - list.clientHeight < 60;
             if (stickToBottom.current) setUnseen(false);
           }}>
-            {conversation.messages.length === 0 && <div className="assistant-welcome"><GreenPet /><h3>{copyText("Mình có thể giúp gì cho bạn?")}</h3><p>{copyText("Hỏi mình cách sử dụng GreenCity.")}<br />{copyText("Bắt đầu bằng một câu hỏi bên dưới nhé.")}</p><div className="assistant-suggestions">{suggestions.map(question => <button key={question} onClick={() => send(copyText(question))}>{copyText(question)}<ArrowUp size={15} aria-hidden="true" /></button>)}</div></div>}
+            {conversation.messages.length === 0 && <div className="assistant-welcome"><GreenPet playWelcome welcomeKey={panelWelcomeKey} thinking={pending} listening={isListening} celebrateKey={panelCelebrateKey} /><h3>{copyText("Mình có thể giúp gì cho bạn?")}</h3><p>{copyText("Hỏi mình cách sử dụng GreenCity.")}<br />{copyText("Bắt đầu bằng một câu hỏi bên dưới nhé.")}</p><div className="assistant-suggestions">{suggestions.map(question => <button key={question} onClick={() => send(copyText(question))}>{copyText(question)}<ArrowUp size={15} aria-hidden="true" /></button>)}</div></div>}
             {conversation.messages.map(message => <article key={message.id} className={`assistant-message assistant-message-${message.role} is-${message.status}`} aria-label={message.role === 'user' ? copyText("Tin nhắn của bạn") : copyText("Tin nhắn GreenAssistant")}>
               <div className="assistant-message-meta"><span>{message.role === 'user' ? copyText("Bạn") : 'GreenAssistant'}</span><time dateTime={new Date(message.createdAt).toISOString()}>{formatTime(message.createdAt)}</time></div>
-              {message.status === 'pending' ? <div className="assistant-message-bubble assistant-typing" aria-hidden="true"><span /><span /><span /></div>
+              {message.role === 'assistant' && message.status === 'complete' && message.meta?.steps?.length > 0 && <details className="assistant-step-trace">
+                <summary>{phrase("Tiến trình xử lý ({0} bước)", message.meta.steps.length)}</summary>
+                <ol>{message.meta.steps.map((st, sIdx) => <li key={`${st.step}:${sIdx}`}>{st.label}</li>)}</ol>
+              </details>}
+              {message.status === 'pending'
+                ? ((message.streamStep || message.streamText || message.streamCards?.length > 0)
+                  ? <div className="assistant-stream-live">
+                    {message.streamStep && <span className="assistant-stream-step"><LoaderCircle size={12} className="assistant-spinner" aria-hidden="true" /><span>{message.streamStep}</span></span>}
+                    {message.streamCards?.length > 0 && <div className="assistant-tool-cards">
+                      {message.streamCards.map((card, cIdx) => <div key={`${card.tool_name || card.tool || 'tool'}:${cIdx}`} className="assistant-tool-card">
+                        <div className="assistant-tool-card-head"><strong>{card.title}</strong>{toolCardStateLabel(card) && <span className={`assistant-tool-badge ${isWarnToolState(card) ? 'is-warn' : ''}`}>{copyText(toolCardStateLabel(card))}</span>}</div>
+                        <p className="assistant-tool-card-summary">{card.summary}</p>
+                      </div>)}
+                    </div>}
+                    {message.streamText
+                      ? <div className="assistant-message-bubble">{assistantReplyCopy(message.streamText)}</div>
+                      : <div className="assistant-message-bubble assistant-typing" aria-hidden="true"><span /><span /><span /></div>}
+                  </div>
+                  : <div className="assistant-message-bubble assistant-typing" aria-hidden="true"><span /><span /><span /></div>)
                 : message.status === 'error' ? <div className="assistant-message-error" role="alert"><strong><AlertCircle size={16} aria-hidden="true" />{copyText("Chưa thể trả lời câu hỏi này")}</strong><p>{copyText(message.error)}</p><button onClick={() => retry(message)} disabled={pending}><RotateCcw size={15} aria-hidden="true" />{copyText("Gửi lại câu hỏi")}</button></div>
                   : <div className="assistant-message-bubble">{message.role === 'assistant' ? assistantReplyCopy(message.text) : message.text}</div>}
+              {message.role === 'assistant' && message.status === 'complete' && message.meta?.toolCards?.length > 0 && <div className="assistant-tool-cards">
+                {message.meta.toolCards.map((card, cIdx) => <div key={`${card.tool_name || card.tool || 'tool'}:${cIdx}`} className="assistant-tool-card">
+                  <div className="assistant-tool-card-head">
+                    <strong>{card.title}</strong>
+                    {toolCardStateLabel(card) && <span className={`assistant-tool-badge ${isWarnToolState(card) ? 'is-warn' : ''}`}>{copyText(toolCardStateLabel(card))}</span>}
+                  </div>
+                  <p className="assistant-tool-card-summary">{card.summary}</p>
+                  {card.items?.length > 0 && <dl className="assistant-tool-card-items">
+                    {card.items.map((row, rIdx) => <React.Fragment key={`${row.label || row.slot || rIdx}:${rIdx}`}><dt>{row.label || row.slot}</dt><dd>{row.value}</dd></React.Fragment>)}
+                  </dl>}
+                </div>)}
+              </div>}
+              {message.role === 'assistant' && message.status === 'complete' && message.meta?.citations?.length > 0 && <div className="assistant-workflow-citations">
+                {message.meta.citations.map((cite, idx) => <span key={`${cite.id}:${idx}`} className="assistant-citation-pill" title={cite.excerpt || cite.title}>{`[${idx + 1}] ${cite.title}${cite.section ? ` · ${cite.section}` : ''}`}</span>)}
+              </div>}
+              {message.role === 'assistant' && message.status === 'complete' && message.meta?.checkpoint && <div className="assistant-hitl-card">
+                <div className="assistant-hitl-head">
+                  <strong>{message.meta.checkpoint.title || copyText("Đề xuất tạo yêu cầu dịch vụ")}</strong>
+                  <span className={`assistant-tool-badge ${message.meta.checkpoint.status === 'AWAITING_APPROVAL' || message.meta.checkpoint.status === 'COLLECTING_SLOTS' ? 'is-warn' : ''}`}>
+                    {message.meta.checkpoint.status === 'COLLECTING_SLOTS' ? copyText("Cần bổ sung thông tin")
+                      : message.meta.checkpoint.status === 'AWAITING_APPROVAL' ? copyText("Cần xác nhận của bạn")
+                        : message.meta.checkpoint.status === 'EXECUTED' && message.meta.checkpoint.created_request_code ? phrase("Đã tạo phiếu {0}", message.meta.checkpoint.created_request_code)
+                          : copyText("Đã hủy đề xuất")}
+                  </span>
+                </div>
+                {message.meta.checkpoint.status === 'COLLECTING_SLOTS' && message.meta.checkpoint.available_units?.length > 0 && <>
+                  <small>{copyText("Chọn nhanh căn hộ để tiếp tục:")}</small>
+                  <div className="assistant-unit-pills">
+                    {message.meta.checkpoint.available_units.map(u => <button key={u.id} type="button" disabled={pending} onClick={() => send(u.unit_number)}>{u.building_name ? `${u.unit_number} · ${u.building_name}` : u.unit_number}</button>)}
+                  </div>
+                </>}
+                {message.meta.checkpoint.status === 'AWAITING_APPROVAL' && <div className="assistant-hitl-actions">
+                  {client && typeof client.resumeAssistantWorkflow === 'function' && (conversation.backendConversationId || message.meta.backendConversationId) && <>
+                    <button type="button" className="assistant-hitl-approve" disabled={Boolean(resumeBusyId) || pending} onClick={() => handleCheckpointDecision(message, 'APPROVE')}>
+                      {resumeBusyId === message.meta.checkpoint.checkpoint_id ? copyText("Đang xác nhận…") : copyText("Xác nhận tạo yêu cầu")}
+                    </button>
+                    <button type="button" className="assistant-hitl-cancel" disabled={Boolean(resumeBusyId) || pending} onClick={() => handleCheckpointDecision(message, 'CANCEL')}>
+                      {copyText("Hủy đề xuất")}
+                    </button>
+                  </>}
+                  {onApplyProposedRequest && message.meta.proposedAction && <button type="button" className="button-secondary" onClick={() => onApplyProposedRequest(message.meta.proposedAction)}>{copyText("Điền vào biểu mẫu tạo yêu cầu")}</button>}
+                </div>}
+                {resumeError && message.meta.checkpoint.status === 'AWAITING_APPROVAL' && <p className="assistant-hitl-error" role="alert">{resumeError}</p>}
+              </div>}
+              {message.role === 'assistant' && message.status === 'complete' && message.meta?.proposedAction && (
+                !message.meta?.checkpoint || message.meta.proposedAction.kind === 'OPEN_TAB'
+              ) && <div className="assistant-workflow-action">
+                {message.meta.proposedAction.kind === 'OPEN_TAB' && onOpenTab && message.meta.proposedAction.target_tab && <button type="button" className="button-secondary" onClick={() => onOpenTab(message.meta.proposedAction.target_tab)}>{copyText('Mở phân hệ liên quan')}</button>}
+                {!message.meta?.checkpoint && message.meta.proposedAction.kind === 'CREATE_SERVICE_REQUEST' && onApplyProposedRequest && <div className="assistant-action-proposal">
+                  <strong>{message.meta.proposedAction.title}</strong>
+                  {message.meta.proposedAction.category_name && <small>{message.meta.proposedAction.category_name}</small>}
+                  <button type="button" className="button-secondary" onClick={() => onApplyProposedRequest(message.meta.proposedAction)}>{copyText('Điền vào biểu mẫu tạo yêu cầu')}</button>
+                </div>}
+              </div>}
               {message.role === 'assistant' && message.status === 'complete' && <div className="assistant-copy-row"><button onClick={() => copy(message)} aria-label={copyText("Sao chép câu trả lời")}>{copyState?.id === message.id && copyState.success ? <Check size={14} aria-hidden="true" /> : <Copy size={14} aria-hidden="true" />}{copyState?.id === message.id && copyState.success ? copyText("Đã sao chép") : copyText("Sao chép")}</button>{copyState?.id === message.id && !copyState.success && <p role="status">{copyText("Không sao chép được. Bạn có thể bôi đen câu trả lời và nhấn Ctrl+C.")}</p>}</div>}
             </article>)}
           </div>

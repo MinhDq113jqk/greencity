@@ -9,10 +9,13 @@ if (evidenceDir) fs.mkdirSync(evidenceDir, { recursive: true });
 
 const siteId = randomUUID();
 const buildingId = randomUUID();
+const otherBuildingId = randomUUID();
 const assetId = randomUUID();
 const planId = randomUUID();
 const occurrenceId = randomUUID();
 const workOrderId = randomUUID();
+const incidentOrderId = randomUUID();
+const incidentRequestId = randomUUID();
 const technicianId = randomUUID();
 const technicalLeadId = randomUUID();
 const correlationId = randomUUID();
@@ -27,12 +30,26 @@ let checklist = [];
 const contexts = [];
 const checks = [];
 const errors = [];
+const riskMode = process.argv.includes('--risk-insights');
+const riskQueries = [];
+let riskReportReduced = false;
+let riskReportError = false;
+const incidentView = {
+  id: incidentOrderId, code: 'WO-AI06-TEST', site_id: siteId, tenant_id: randomUUID(), building_id: buildingId,
+  service_request_id: incidentRequestId, maintenance_occurrence_id: null, asset_id: assetId,
+  title: 'Khắc phục sự cố bơm giả lập', description: 'Phiếu giả lập', status: 'CLOSED', assigned_to_id: technicianId,
+  acceptance_mode: null, acceptance_reason: null, acceptance_evidence_id: null, result_summary: 'Kết quả giả lập',
+  completed_at: '2026-11-03T03:00:00Z', closed_at: '2026-11-04T03:00:00Z', version: 1,
+  checklist: [], evidence_count: 0,
+};
 
 const json = (payload, status = 200) => ({ status, headers: { 'Content-Type': 'application/json', 'X-Correlation-ID': correlationId }, body: JSON.stringify(payload) });
 const orderView = () => ({
   id: workOrderId, code: workOrderCode, tenant_id: randomUUID(), site_id: siteId, building_id: buildingId,
   service_request_id: null, maintenance_occurrence_id: occurrenceId, title: 'Kiểm tra bơm nước',
   description: 'Bảo trì định kỳ cho kế hoạch PUMP-MONTHLY', status: workOrder.status,
+  maintenance_deferred_until: workOrder.maintenance_deferred_until || null,
+  assignment_needs_redispatch: Boolean(workOrder.assignment_needs_redispatch),
   assigned_to_id: workOrder.assigned_to_id, acceptance_mode: workOrder.acceptance_mode || null,
   acceptance_reason: workOrder.acceptance_reason || null, acceptance_evidence_id: null,
   result_summary: workOrder.result_summary || null, completed_at: workOrder.completed_at || null,
@@ -59,7 +76,39 @@ async function openAs(browser, role) {
     }));
     if (url.pathname.endsWith('/service-requests')) return route.fulfill(json({ items: [], page: 1, page_size: 20, total: 0 }));
     if (url.pathname.endsWith('/notifications')) return route.fulfill(json({ items: [] }));
-    if (url.pathname.endsWith('/maintenance/buildings')) return route.fulfill(json([{ id: buildingId, code: 'A', name: 'Tòa A' }]));
+    if (url.pathname.endsWith('/maintenance/buildings')) return route.fulfill(json([
+      { id: buildingId, code: 'A', name: 'Tòa A' },
+      ...(riskMode ? [{ id: otherBuildingId, code: 'B', name: 'Tòa B' }] : []),
+    ]));
+    if (url.pathname.endsWith('/ai/maintenance/risk-insights')) {
+      const building = url.searchParams.get('building_id');
+      const requestedPage = Number(url.searchParams.get('page'));
+      const pendingDisabledPanel = !riskMode
+        && await page.getByRole('region', { name: 'Thiết bị cần kiểm tra sớm' }).count() > 0;
+      riskQueries.push({ role, building, page: requestedPage, pendingDisabledPanel });
+      if (riskReportError) {
+        return route.fulfill(json({ error: { code: 'ERR-RISK-TEST', message: 'Lỗi tải giả lập.' } }, 503));
+      }
+      const total = building === buildingId ? (riskReportReduced ? 1 : 2) : 0;
+      const returnedPage = Math.min(requestedPage, total || 1);
+      return route.fulfill(json({
+        enabled: riskMode, as_of: '2026-12-03T04:00:00Z', window_days: 90, minimum_incidents: 3,
+        active_assets: 3, assets_with_incidents: total, unlinked_request_count: total ? 2 : 0,
+        total, page: returnedPage, page_size: 1, items: total ? [{
+          asset_id: returnedPage === 1 ? assetId : otherBuildingId,
+          code: returnedPage === 1 ? 'AST-PUMP-0001' : 'AST-FAN-0001',
+          name: returnedPage === 1 ? 'Bơm nước tầng hầm' : 'Quạt thông gió', incident_count: 3,
+          latest_incident_at: '2026-11-03T03:00:00Z', last_maintenance_at: null, next_plan_due_at: '2026-12-09T03:00:00Z',
+        }] : [],
+      }));
+    }
+    if (url.pathname.endsWith(`/ai/maintenance/risk-insights/${assetId}/incidents`)) return route.fulfill(json({
+      status: 'AVAILABLE', as_of: '2026-12-03T04:00:00Z', total: 3, page: 1, page_size: 20,
+      items: [{ work_order_id: incidentOrderId, work_order_code: 'WO-AI06-TEST', request_code: 'SR-AI06-TEST',
+        occurred_at: '2026-11-03T03:00:00Z', recorded_cause: 'Phớt bơm đã mòn' }],
+    }));
+    if (url.pathname.endsWith(`/work-orders/${incidentOrderId}`)) return route.fulfill(json(incidentView));
+    if (url.pathname.includes(`/work-orders/${incidentOrderId}/`)) return route.fulfill(json([]));
     if (url.pathname.endsWith('/maintenance/assigned-work-orders')) return route.fulfill(json(role === 'technician' && workOrder?.assigned_to_id === technicianId ? [orderView()] : []));
     if (url.pathname.endsWith('/maintenance/assets') && req.method() === 'GET') return route.fulfill(json(asset ? [asset] : []));
     if (url.pathname.endsWith('/assets') && req.method() === 'POST') {
@@ -116,8 +165,12 @@ async function openAs(browser, role) {
   await page.locator('#staff-username').fill(`${role}.maintenance`);
   await page.locator('#staff-password').fill(`test-${randomUUID()}`);
   await page.getByRole('button', { name: 'Đăng nhập', exact: true }).click();
+  const disabledRiskResponse = !riskMode && role === 'technical_lead'
+    ? page.waitForResponse(response => new URL(response.url()).pathname.endsWith('/ai/maintenance/risk-insights'))
+    : null;
   await page.getByRole('navigation', { name: 'Điều hướng chính' }).getByRole('button', { name: 'Kỹ thuật và bảo trì', exact: true }).click();
   await page.getByRole('heading', { name: role === 'technician' ? 'Bảo trì của tôi' : 'Kỹ thuật và bảo trì' }).waitFor();
+  await disabledRiskResponse;
   return { context, page };
 }
 
@@ -125,6 +178,46 @@ async function openAs(browser, role) {
   const browser = await chromium.launch({ headless: true, channel: 'msedge' });
   try {
     const lead = await openAs(browser, 'technical_lead');
+    if (riskMode) {
+      const panel = lead.page.getByRole('region', { name: 'Thiết bị cần kiểm tra sớm' });
+      await panel.getByRole('heading', { name: /AST-PUMP-0001/ }).waitFor();
+      check('lead sees risk totals and unlinked data warning', await panel.getByText(/2 phản ánh có phiếu/).isVisible());
+      await panel.getByRole('button', { name: 'Xem phiếu làm căn cứ' }).click();
+      await panel.getByText('Nguyên nhân đã ghi nhận: Phớt bơm đã mòn').waitFor();
+      await panel.getByRole('button', { name: 'Mở phiếu WO-AI06-TEST' }).click();
+      const dialog = lead.page.getByRole('dialog', { name: 'Chi tiết phiếu kỹ thuật' });
+      await dialog.getByText(/Khắc phục sự cố bơm giả lập/).first().waitFor();
+      check('risk evidence opens the existing technical work order dialog');
+      await dialog.getByRole('button', { name: 'Đóng chi tiết' }).click();
+      const pagination = panel.getByRole('navigation', { name: 'Phân trang cảnh báo bảo trì' });
+      await pagination.getByRole('button', { name: 'Trang sau' }).click();
+      await panel.getByRole('heading', { name: /AST-FAN-0001/ }).waitFor();
+      check('risk alerts can be paginated', await pagination.getByText('Trang 2 / 2').isVisible());
+      riskReportReduced = true;
+      riskReportError = true;
+      await panel.getByRole('button', { name: 'Cập nhật cảnh báo bảo trì' }).click();
+      const alert = panel.getByRole('alert');
+      await alert.waitFor();
+      riskReportError = false;
+      await alert.getByRole('button', { name: 'Thử lại' }).click();
+      await panel.getByRole('heading', { name: /AST-PUMP-0001/ }).waitFor();
+      check('retry loads the last valid risk page after the result set shrinks',
+        riskQueries.at(-1).page === 2 && await pagination.count() === 0 && await alert.count() === 0);
+      await lead.page.getByLabel('Tòa nhà', { exact: true }).selectOption(otherBuildingId);
+      await panel.getByText('Chưa có lịch sử sự cố gắn thiết bị để đánh giá.').waitFor();
+      check('changing buildings clears the previous risk results',
+        riskQueries.at(-1).building === otherBuildingId && await panel.getByText(/AST-PUMP-0001/).count() === 0);
+      const tech = await openAs(browser, 'technician');
+      check('technician does not load the lead risk panel',
+        await tech.page.getByRole('heading', { name: 'Thiết bị cần kiểm tra sớm' }).count() === 0
+        && !riskQueries.some(query => query.role === 'technician'));
+      check('AI-06 has no runtime browser errors', errors.length === 0);
+      console.log(`AI-06 UX: ${checks.length} checks passed.`);
+      return;
+    }
+    await lead.page.getByRole('region', { name: 'Thiết bị cần kiểm tra sớm' }).waitFor({ state: 'hidden' });
+    check('the disabled risk panel is hidden while checking the feature flag and after loading',
+      !riskQueries[0].pendingDisabledPanel);
     const assetType = lead.page.getByLabel('Mã loại tài sản (tự cấp mã AST)', { exact: true });
     check('asset type input describes the server-generated asset code', await assetType.getAttribute('aria-describedby') === 'maintenance-asset-type-hint'
       && await lead.page.locator('#maintenance-asset-type-hint').isVisible());
@@ -143,7 +236,16 @@ async function openAs(browser, role) {
     await lead.page.getByRole('button', { name: 'Chạy scheduler' }).click();
     await lead.page.getByText('Đã chạy scheduler; occurrence và phiếu giao việc đã được đọc lại từ máy chủ.', { exact: true }).waitFor();
     check('scheduler creates one occurrence linked to a Work Order', occurrence?.work_order_id === workOrderId);
+    workOrder.maintenance_deferred_until = '2099-01-01T04:00:00Z';
     await lead.page.getByRole('button', { name: 'Mở phiếu giao việc' }).click();
+    await lead.page.getByText('Đang hoãn bảo trì', { exact: true }).waitFor();
+    check('Deferred maintenance displays the approved date and hides assignment controls',
+      await lead.page.getByText(/Hoãn đến/).isVisible()
+      && await lead.page.getByRole('button', { name: 'Phân công', exact: true }).count() === 0);
+    workOrder.maintenance_deferred_until = null;
+    workOrder.assignment_needs_redispatch = true;
+    await lead.page.getByRole('button', { name: 'Mở phiếu giao việc' }).click();
+    await lead.page.getByText('Cần phân công lại', { exact: true }).waitFor();
     await lead.page.getByLabel('Giao cho kỹ thuật viên').selectOption(technicianId);
     await lead.page.getByRole('button', { name: 'Phân công' }).click();
     check('technical lead assigns the maintenance Work Order to the listed technician', workOrder.assigned_to_id === technicianId);

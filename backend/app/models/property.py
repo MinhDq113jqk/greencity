@@ -53,6 +53,8 @@ class PersonMerge(IdentityTimestampMixin, PortalScope, Base):
     __table_args__ = portal_scope(__tablename__) + (
         UniqueConstraint("source_person_id", name="uq_person_merge_source"),
         CheckConstraint("source_person_id <> target_person_id", name="person_merge_distinct"),
+        Index("ix_person_merges_tenant_source", "tenant_id", "source_person_id"),
+        Index("ix_person_merges_tenant_target", "tenant_id", "target_person_id"),
     )
     dossier_id: Mapped[UUID] = mapped_column(ForeignKey("greencity.portal_dossiers.id"), nullable=False)
     source_person_id: Mapped[UUID] = mapped_column(ForeignKey("greencity.persons.id"), nullable=False)

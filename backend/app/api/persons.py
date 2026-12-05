@@ -57,6 +57,10 @@ def get_person_units(
             full_name=person.full_name,
             phone_masked=person.phone_masked,
             email_masked=person.email_masked,
+            entity_type=person.entity_type,
+            identity_type=person.identity_type,
+            identity_suffix=person.identity_suffix,
+            residency_type=person.residency_type,
             as_of=as_of,
             items=[
                 PersonUnitRelationshipView(

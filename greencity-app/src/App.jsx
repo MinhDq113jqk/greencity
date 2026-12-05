@@ -197,16 +197,17 @@ function StaffWorkspace({ account, client, onLogout, onSwitchSite, isSwitchingSi
   const [{ tab: currentTab, section: entrySection }, setRoute] = useState(routeFromLocation);
   const [overviewRole, setOverviewRole] = useState(null);
   const [overviewRequestRevision, setOverviewRequestRevision] = useState(0);
+  const [workflowRevision, setWorkflowRevision] = useState(0);
   const [collapsed, setCollapsed] = useState(false);
   const [searchOpen, setSearchOpen] = useState(false);
   const [selectedTask, setSelectedTask] = useState(null);
   const [calendarOrder, setCalendarOrder] = useState(null);
   const [calendarRevision, setCalendarRevision] = useState(0);
-  const [filters, setFilters] = useState({ query: '', status: 'all', sort: 'asc' });
+  const [filters, setFilters] = useState({ query: '', status: 'all', department: 'all', sort: 'asc' });
   const [page, setPage] = useState(1);
   const pageSize = 20;
   const [retryKey, setRetryKey] = useState(0);
-  const [requestState, setRequestState] = useState({ items: [], total: 0, loading: account.canViewServiceRequests, error: null });
+  const [requestState, setRequestState] = useState({ items: [], total: 0, statusCounts: {}, loading: account.canViewServiceRequests, error: null });
   const [unreadCount, setUnreadCount] = useState(0);
   const [dashboardAsOf, setDashboardAsOf] = useState(() => new Date().toISOString());
   const [logoutOpen, setLogoutOpen] = useState(false);
@@ -226,23 +227,32 @@ function StaffWorkspace({ account, client, onLogout, onSwitchSite, isSwitchingSi
 
   useEffect(() => {
     if (!account.canViewServiceRequests) {
-      setRequestState({ items: [], total: 0, loading: false, error: null });
+      setRequestState({ items: [], total: 0, statusCounts: {}, loading: false, error: null });
       return undefined;
     }
     const controller = new AbortController();
     setRequestState(previous => ({ ...previous, loading: true, error: null }));
     client.listServiceRequests({
       status: filters.status === 'all' ? undefined : filters.status,
+      department: filters.department === 'all' ? undefined : filters.department,
       page,
       page_size: pageSize,
       signal: controller.signal,
     }).then(result => {
-      setRequestState({ items: result.items.map(item => mapServiceRequest(item)), total: result.total, loading: false, error: null });
+      setRequestState(previous => ({
+        items: result.items.map(item => mapServiceRequest(item)),
+        total: result.total,
+        statusCounts: result.status_counts
+          ? { ...result.status_counts }
+          : { ...previous.statusCounts, [filters.status]: result.total },
+        loading: false,
+        error: null,
+      }));
     }).catch(error => {
       if (error?.name !== 'AbortError') setRequestState(previous => ({ ...previous, loading: false, error }));
     });
     return () => controller.abort();
-  }, [account.canViewServiceRequests, client, filters.status, page, retryKey]);
+  }, [account.canViewServiceRequests, client, filters.status, filters.department, page, retryKey]);
 
   useEffect(() => {
     if (!toast.message) return undefined;
@@ -303,22 +313,24 @@ function StaffWorkspace({ account, client, onLogout, onSwitchSite, isSwitchingSi
   }, []);
 
   const updateFilters = next => {
-    if (next.status !== filters.status) setPage(1);
+    if (next.status !== filters.status || next.department !== filters.department) setPage(1);
     setFilters(next);
   };
   const filterFromDashboard = status => {
     setPage(1);
-    setFilters({ query: '', status, sort: 'asc' });
+    setFilters({ query: '', status, department: 'all', sort: 'asc' });
     changeTab('tasks');
   };
   const closeTask = () => {
     if (selectedTask?.fromOverview) setOverviewRequestRevision(value => value + 1);
+    setWorkflowRevision(value => value + 1);
     setSelectedTask(null);
   };
   const handleServiceRequestCreated = created => {
     setCreateRequestOpen(false);
     setPage(1);
     setFilters(previous => ({ ...previous, status: 'all' }));
+    setRequestState(previous => ({ ...previous, statusCounts: {} }));
     setRetryKey(value => value + 1);
     showToast(`Đã tạo yêu cầu ${created.code}.`);
   };
@@ -331,7 +343,7 @@ function StaffWorkspace({ account, client, onLogout, onSwitchSite, isSwitchingSi
       <Sidebar currentTab={currentTab} setCurrentTab={id => changeTab(id, id === 'notifications' && currentTab === 'executive-report' ? 'report' : '')} navItems={availableNav} collapsed={collapsed} setCollapsed={setCollapsed}
         activeSite={account.site} activeSiteId={account.activeSiteId} allowedSites={account.allowedSites}
         onSwitchSite={onSwitchSite} isSwitchingSite={isSwitchingSite} siteSwitchError={siteSwitchError}
-        taskCount={requestState.total} unreadCount={unreadCount} account={account} onLogout={() => setLogoutOpen(true)} />
+        taskCount={requestState.statusCounts.all ?? requestState.total} unreadCount={unreadCount} account={account} onLogout={() => setLogoutOpen(true)} />
       <div className="desktop-content">
         <Header onSearch={() => setSearchOpen(true)} onNotifications={() => changeTab('notifications')} unreadCount={unreadCount} activeBreadcrumb={allowed ? activeName : 'Ngoài phạm vi'} roleLabel={account.label} />
         <main id="main-content" ref={mainRef} tabIndex={-1} className="desktop-main">
@@ -344,10 +356,11 @@ function StaffWorkspace({ account, client, onLogout, onSwitchSite, isSwitchingSi
                 recordId: item.target_id, id: item.reference, priority: item.priority, fromOverview: true,
               })} />}
             {currentTab === 'executive-report' && <ExecutiveDashboardView account={account} client={client} onToast={showToast} onNavigate={changeTab}
+              onOpenRequest={setSelectedTask}
               initialAsOf={dashboardAsOf} onAsOfChange={setDashboardAsOf} />}
             {currentTab === 'schedule' && <StaffCalendar key={account.workspaceKey} client={client}
               onOpenWorkOrder={setCalendarOrder} workRevision={calendarRevision} />}
-            {currentTab === 'tasks' && <TasksDesktopView tasks={tasks} filters={filters} onFiltersChange={updateFilters} onSelectTask={setSelectedTask} loading={requestState.loading} error={requestState.error} onRetry={() => setRetryKey(value => value + 1)} pagination={{ page, pageSize, total: requestState.total }} onPageChange={setPage} canCreate={account.canCreateServiceRequests} onCreate={() => setCreateRequestOpen(true)} />}
+            {currentTab === 'tasks' && <TasksDesktopView tasks={tasks} filters={filters} onFiltersChange={updateFilters} onSelectTask={setSelectedTask} loading={requestState.loading} error={requestState.error} onRetry={() => setRetryKey(value => value + 1)} pagination={{ page, pageSize, total: requestState.total }} statusCounts={requestState.statusCounts} onPageChange={setPage} canCreate={account.canCreateServiceRequests} onCreate={() => setCreateRequestOpen(true)} client={client} workflowRevision={workflowRevision} showDepartmentFilter={account.roles.some(role => ['admin', 'director', 'accountant', 'cskh'].includes(role))} />}
             {currentTab === 'maintenance' && <React.Suspense fallback={<div className="desktop-page" role="status">{copyText("Đang mở không gian bảo trì…")}</div>}><MaintenanceDesktopView account={account} client={client} /></React.Suspense>}
             {currentTab === 'cleaning' && <CleaningDesktopView key={entrySection} account={account} client={client} onToast={showToast} initialRecordId={entrySection} />}
             {currentTab === 'security' && <SecurityDesktopView key={entrySection} account={account} client={client} onToast={showToast} initialRecordId={entrySection} />}
@@ -356,7 +369,7 @@ function StaffWorkspace({ account, client, onLogout, onSwitchSite, isSwitchingSi
             {currentTab === 'imports' && <React.Suspense fallback={<div className="desktop-page" role="status">{copyText("Đang mở màn nhập dữ liệu…")}</div>}><ImportRunsView account={account} client={client} /></React.Suspense>}
             {currentTab === 'portal' && <React.Suspense fallback={<p role="status">{copyText("Đang mở dịch vụ cư dân…")}</p>}><PortalManagementView key={entrySection} initialSection={entrySection} account={account} client={client} /></React.Suspense>}
             {currentTab === 'assistant' && <React.Suspense fallback={<p role="status">{copyText("Đang mở GreenAssistant…")}</p>}><GroundedAssistantWorkspace client={client} roles={account.roles} /></React.Suspense>}
-            {currentTab === 'residents' && <Unit360View client={client} />}
+            {currentTab === 'residents' && <Unit360View client={client} account={account} />}
             {currentTab === 'notifications' && <NotificationsDesktopView key={entrySection} account={account} client={client} onToast={showToast}
               onUnreadChange={entrySection === 'report' ? undefined : setUnreadCount}
               asOf={account.canViewExecutiveDashboard && entrySection === 'report' ? dashboardAsOf : undefined}
@@ -376,7 +389,7 @@ function StaffWorkspace({ account, client, onLogout, onSwitchSite, isSwitchingSi
     <SearchDialog navItems={availableNav} tasks={tasks} open={searchOpen} onClose={() => setSearchOpen(false)} onNavigate={changeTab} onSelectTask={setSelectedTask} />
     {calendarOrder && <WorkOrderDetailDialog id={calendarOrder} key={calendarOrder} client={client} account={account}
       onClose={() => setCalendarOrder(null)} onChange={() => setCalendarRevision(value => value + 1)} />}
-    <Dialog open={Boolean(selectedTask)} onClose={closeTask} title={selectedTask?.id || copyText("Chi tiết yêu cầu")}>
+    <Dialog open={Boolean(selectedTask)} onClose={closeTask} extraWide title={selectedTask?.id || copyText("Chi tiết yêu cầu")}>
       {selectedTask && <React.Suspense fallback={<div className="dialog-body" role="status">{copyText("Đang tải hồ sơ công việc…")}</div>}><WorkOrderWorkspace key={selectedTask.recordId} account={account} client={client} selectedTask={selectedTask} /></React.Suspense>}
       <div className="dialog-actions"><button className="button-secondary" onClick={closeTask}>{copyText("Đóng chi tiết")}</button></div>
     </Dialog>
@@ -385,7 +398,7 @@ function StaffWorkspace({ account, client, onLogout, onSwitchSite, isSwitchingSi
       {createRequestOpen && <CreateServiceRequestForm client={client} onCreated={handleServiceRequestCreated} onClose={() => setCreateRequestOpen(false)} />}
     </Dialog>
     <Toast message={copyText(toast.message)} type={toast.type} onClose={() => setToast(previous => ({ ...previous, message: '' }))} />
-    <GreenAssistant accountId={account.accountId} historyKey={`${ASSISTANT_STORAGE_KEY}:${account.workspaceKey}`} requestReply={assistantReply} suggestions={['Xem công việc quá hạn', 'Hướng dẫn xem thông báo']} />
+    <GreenAssistant accountId={account.accountId} client={client} onOpenTab={tabId => changeTab(tabId)} historyKey={`${ASSISTANT_STORAGE_KEY}:${account.workspaceKey}`} requestReply={assistantReply} suggestions={['Xem công việc quá hạn', 'Hướng dẫn xem thông báo']} />
   </>;
 }
 

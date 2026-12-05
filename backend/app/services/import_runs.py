@@ -37,9 +37,11 @@ from app.schemas.import_run import (
     ImportRunApplyRequest,
     ImportRunPreviewRequest,
     ImportRunView,
+    ResidentCsvMapping,
     UnitCsvMapping,
 )
 from app.services.private_storage import private_storage_target, write_private_bytes
+from app.services.resident_import import apply_resident_rows, evaluate_resident_rows
 from app.services.spreadsheet import safe_csv_cell
 
 
@@ -92,7 +94,7 @@ class RowResult:
     row_number: int
     status: str
     issues: tuple[ImportRowIssue, ...]
-    candidate: Candidate | None = None
+    candidate: object | None = None
 
 
 @dataclass(frozen=True)
@@ -257,8 +259,20 @@ def _parse_csv(content: bytes) -> ParsedCsv:
     return ParsedCsv(headers=headers, rows=tuple(rows))
 
 
-def _mapping_from_request(mapping: UnitCsvMapping, headers: tuple[str, ...]) -> tuple[dict[str, str], str]:
-    normalized = {field: value.strip() for field, value in mapping.model_dump().items()}
+def _mapping_from_request(
+    mapping: UnitCsvMapping | ResidentCsvMapping,
+    headers: tuple[str, ...],
+    target_kind: str = "UNITS",
+) -> tuple[dict[str, str], str]:
+    if target_kind == "UNITS" and not isinstance(mapping, UnitCsvMapping):
+        raise AppError("ERR-VALIDATION", "Phiên nhập căn hộ cần ánh xạ đủ 4 cột căn hộ.", 422)
+    if target_kind == "RESIDENTS" and not isinstance(mapping, ResidentCsvMapping):
+        raise AppError("ERR-VALIDATION", "Phiên nhập cư dân cần ánh xạ cột hồ sơ cư dân.", 422)
+    normalized = {
+        field: value.strip()
+        for field, value in mapping.model_dump().items()
+        if isinstance(value, str) and value.strip()
+    }
     if not set(normalized.values()).issubset(set(headers)):
         raise AppError("ERR-VALIDATION", "Cột map không tồn tại trong tệp CSV.", 422)
     return normalized, _payload_hash(normalized)
@@ -638,13 +652,14 @@ def create_import_run(
     *,
     building_code: str,
     mode: str,
+    target_kind: str = "UNITS",
     file_name: str | None,
     claimed_mime_type: str | None,
     content: bytes,
     idempotency_key: str | None,
     storage_root: Path,
 ) -> ImportRunExecution:
-    if mode not in {"PARTIAL", "ALL_OR_NOTHING"}:
+    if mode not in {"PARTIAL", "ALL_OR_NOTHING"} or target_kind not in {"UNITS", "RESIDENTS"}:
         raise AppError("ERR-VALIDATION", "Dữ liệu yêu cầu không hợp lệ.", 422)
     if not content:
         raise AppError("ERR-FILE-REJECTED", "Tệp CSV rỗng hoặc vượt giới hạn kích thước.", 422)
@@ -663,6 +678,7 @@ def create_import_run(
     payload = {
         "building_code": building.code,
         "mode": mode,
+        "target_kind": target_kind,
         "source_sha256": digest,
         "source_mime_type": mime_type,
         "source_filename": filename,
@@ -685,6 +701,7 @@ def create_import_run(
         site_id=context.assert_active_site(),
         building_id=building.id,
         created_by_id=context.account_id,
+        target_kind=target_kind,
         mode=mode,
         status="FAILED" if source_quarantined else "UPLOADED",
         source_filename=filename,
@@ -760,6 +777,7 @@ def preview_import_run(
     requested_mapping = {
         field: value.strip()
         for field, value in body.mapping.model_dump().items()
+        if isinstance(value, str) and value.strip()
     }
     payload = {
         "run_id": str(run_id),
@@ -793,7 +811,7 @@ def preview_import_run(
         raise AppError("ERR-STATE-TRANSITION", "Import run chưa ở trạng thái có thể preview.", 409)
     if run.version != body.expected_version:
         raise AppError("ERR-CONFLICT", "Dữ liệu đã được cập nhật. Hãy tải lại rồi thử lại.", 409)
-    mapping, mapping_hash = _mapping_from_request(body.mapping, parsed.headers)
+    mapping, mapping_hash = _mapping_from_request(body.mapping, parsed.headers, run.target_kind)
     receipt, replay = _claim_or_replay(
         session, context, operation=PREVIEW_OPERATION, key=idempotency_key,
         payload=payload, run_id=run.id,
@@ -808,7 +826,18 @@ def preview_import_run(
     try:
         run.status = "VALIDATING"
         run.processed_started_at = _now()
-        results = _evaluate_rows(parsed, mapping, building, _existing_unit_numbers(session, building.id))
+        if run.target_kind == "RESIDENTS":
+            results = evaluate_resident_rows(
+                session,
+                context,
+                parsed,
+                mapping,
+                building,
+                request.app.state.settings.auth_secret(),
+                RowResult,
+            )
+        else:
+            results = _evaluate_rows(parsed, mapping, building, _existing_unit_numbers(session, building.id))
         _update_persisted_rows(session, run, results)
         _apply_counts(run, results)
         old_error_key, new_error_key = _replace_error_file(storage_root, run, results)
@@ -897,11 +926,25 @@ def apply_import_run(
         return ImportRunExecution(run=run, replayed=True, replay_body=replay.response_body)
     if receipt is None:
         raise RuntimeError("Không thể claim apply receipt.")
-    mapping = {key: str(value) for key, value in run.mapping_json.items()}
-    if set(mapping) != {"unit_number", "floor", "area_m2", "status"}:
+    mapping = {key: str(value) for key, value in run.mapping_json.items() if value}
+    if run.target_kind == "RESIDENTS":
+        if not {"unit_number", "full_name", "relationship_type", "phone"} <= set(mapping):
+            raise AppError("ERR-STATE-TRANSITION", "Import run có mapping không hợp lệ.", 409)
+    elif set(mapping) != {"unit_number", "floor", "area_m2", "status"}:
         raise AppError("ERR-STATE-TRANSITION", "Import run có mapping không hợp lệ.", 409)
     building = _locked_run_building(session, context, run)
-    results = _evaluate_rows(parsed, mapping, building, _existing_unit_numbers(session, building.id))
+    if run.target_kind == "RESIDENTS":
+        results = evaluate_resident_rows(
+            session,
+            context,
+            parsed,
+            mapping,
+            building,
+            request.app.state.settings.auth_secret(),
+            RowResult,
+        )
+    else:
+        results = _evaluate_rows(parsed, mapping, building, _existing_unit_numbers(session, building.id))
     rejected = run.mode == "ALL_OR_NOTHING" and any(
         result.status in {"ERROR", "SKIPPED"} for result in results
     )
@@ -911,24 +954,27 @@ def apply_import_run(
         run.status = "APPLYING"
         run.processed_started_at = _now()
         if not rejected:
-            records = [
-                Unit(
-                    building_id=building.id,
-                    unit_number=result.candidate.unit_number,
-                    floor=result.candidate.floor,
-                    area_m2=result.candidate.area_m2,
-                    status=result.candidate.status,
-                )
-                for result in results
-                if result.candidate is not None
-            ]
-            session.add_all(records)
-            session.flush()
-            results = [
-                RowResult(result.row_number, "IMPORTED", result.issues, result.candidate)
-                if result.candidate is not None else result
-                for result in results
-            ]
+            if run.target_kind == "RESIDENTS":
+                results = apply_resident_rows(session, context, building, results, RowResult)
+            else:
+                records = [
+                    Unit(
+                        building_id=building.id,
+                        unit_number=result.candidate.unit_number,
+                        floor=result.candidate.floor,
+                        area_m2=result.candidate.area_m2,
+                        status=result.candidate.status,
+                    )
+                    for result in results
+                    if result.candidate is not None
+                ]
+                session.add_all(records)
+                session.flush()
+                results = [
+                    RowResult(result.row_number, "IMPORTED", result.issues, result.candidate)
+                    if result.candidate is not None else result
+                    for result in results
+                ]
         _update_persisted_rows(session, run, results)
         _apply_counts(run, results)
         old_error_key, new_error_key = _replace_error_file(storage_root, run, results)

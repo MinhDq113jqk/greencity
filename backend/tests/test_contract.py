@@ -87,6 +87,9 @@ PORTAL_METHODS = {
     '/api/v1/portal/assistant/conversations': {'get'},
     '/api/v1/portal/assistant/support': {'post'},
     '/api/v1/portal/assistant/knowledge': {'post'},
+    '/api/v1/portal/assistant/workflow': {'post'},
+    '/api/v1/portal/assistant/workflow/stream': {'post'},
+    '/api/v1/portal/assistant/workflow/resume': {'post'},
     '/api/v1/portal/assistant/sources/{source}/{identifier}': {'get'},
     '/api/v1/portal/control/job-runs/{identifier}/actions': {'post'},
     '/api/v1/portal/completion-options': {'get'},
@@ -106,6 +109,7 @@ PORTAL_METHODS = {
     '/api/v1/portal/capabilities': {'get'},
     '/api/v1/portal/control/reports/{identifier}/sources/{source}/{source_id}': {'get'},
     '/api/v1/portal/account-profile': {'get', 'post'},
+    '/api/v1/portal/account-profile/language': {'post'},
     '/api/v1/portal/account-profile/email/request': {'post'},
     '/api/v1/portal/account-profile/email/confirm': {'post'},
     '/api/v1/portal/control/permission-catalog': {'get'},
@@ -123,6 +127,11 @@ PORTAL_METHODS = {
     '/api/v1/portal/operations/treasury/{identifier}/comparison': {'get'},
     '/api/v1/portal/operations/my-work': {'get'},
     '/api/v1/portal/operations/my-work/{identifier}/acknowledge': {'post'},
+    '/api/v1/portal/operations/work-order-skills': {'get'},
+    '/api/v1/portal/operations/work-order-skills/{building_id}/categories/{category_id}': {'post'},
+    '/api/v1/portal/operations/work-order-skills/{building_id}/asset-types': {'post'},
+    '/api/v1/portal/operations/work-order-skills/assets/{asset_id}/type': {'post'},
+    '/api/v1/portal/operations/work-order-skills/staff/{profile_id}': {'post'},
     '/api/v1/portal/operations/my-schedule': {'get'},
     '/api/v1/portal/operations/my-schedule/entries': {'post'},
     '/api/v1/portal/operations/my-schedule/entries/{identifier}/edit': {'post'},
@@ -172,6 +181,7 @@ PORTAL_METHODS = {
     '/api/v1/portal/operations/expenses': {'get', 'post'},
     '/api/v1/portal/operations/expenses/{identifier}/actions': {'post'},
     '/api/v1/portal/operations/meters': {'get', 'post'},
+    '/api/v1/portal/operations/meters/reading-options': {'get'},
     '/api/v1/portal/operations/meters/{identifier}/reconciliation': {'get'},
     '/api/v1/portal/operations/options': {'get'},
     '/api/v1/portal/operations/readings': {'get', 'post'},
@@ -319,6 +329,7 @@ def test_production_app_has_no_test_probes():
         "/api/v1/auth/change-password",
         "/api/v1/assistant/chat",
         "/api/v1/assistant/service-requests/{request_id}/triage-suggestion",
+        "/api/v1/assistant/service-requests/{request_id}/cskh-copilot",
         "/api/v1/ai/finance/unmatched-payments/options",
         "/api/v1/ai/finance/unmatched-payments/{unmatched_payment_id}/suggest-matches",
         "/api/v1/billing/accounts",
@@ -370,11 +381,17 @@ def test_production_app_has_no_test_probes():
         "/api/v1/audit-events",
         "/api/v1/dashboard",
         "/api/v1/dashboard/drill-down/{metric}",
+        "/api/v1/ai/reports/executive-briefing",
+        "/api/v1/ai/security/shift-handoff-summary",
+        "/api/v1/ai/community/{content_id}/summarize-responses",
         "/api/v1/notifications",
         "/api/v1/notifications/{notification_id}/read",
         "/api/v1/outbox/events",
         "/api/v1/outbox/events/{event_id}/retry",
         "/api/v1/parcels",
+        "/api/v1/ai/parcels/extract-label",
+        "/api/v1/ai/meters/{meter_id}/read-photo",
+        "/api/v1/ai/dossiers/{dossier_id}/preflight-check",
         "/api/v1/parcels/{parcel_id}",
         "/api/v1/parcels/{parcel_id}/case",
         "/api/v1/parcels/{parcel_id}/incident",
@@ -407,6 +424,8 @@ def test_production_app_has_no_test_probes():
         "/api/v1/service-requests/sla/run",
         "/api/v1/service-requests/{request_id}",
         "/api/v1/service-requests/{request_id}/close",
+        "/api/v1/service-requests/{request_id}/duplicate-link",
+        "/api/v1/service-requests/{request_id}/duplicate-suggestions",
         "/api/v1/service-requests/{request_id}/recheck-photo/{attachment_id}",
         "/api/v1/service-requests/{request_id}/triage",
         "/api/v1/service-requests/{request_id}/work-orders",
@@ -448,11 +467,36 @@ def test_production_app_has_no_test_probes():
         "/api/v1/work-orders/{work_order_id}/start",
         "/api/v1/work-orders/{work_order_id}/submit",
     }
+    dispatch_methods = {
+        "/api/v1/ai/translate/options": {"get"},
+        "/api/v1/ai/translate/record": {"post"},
+        "/api/v1/ai/translate/preview": {"post"},
+        "/api/v1/ai/work-orders/{work_order_id}/recommend-assignees": {"post"},
+        "/api/v1/ai/work-orders/dispatch-metrics": {"get"},
+        "/api/v1/ai/staff/recommended-queue": {"get"},
+        "/api/v1/ai/maintenance/risk-insights": {"get"},
+        "/api/v1/ai/maintenance/risk-insights/{asset_id}/incidents": {"get"},
+    }
+    workflow_methods = {
+        "/api/v1/cleaning/tasks/{task_id}/evidence": {"get", "post"},
+        "/api/v1/cleaning/tasks/{task_id}/evidence/{attachment_id}/content": {"get"},
+        "/api/v1/cleaning/tasks/{task_id}/evidence/{attachment_id}/quality": {"post"},
+        "/api/v1/work-orders/{work_order_id}/evidence/quality": {"get"},
+        "/api/v1/work-orders/{work_order_id}/evidence/{attachment_id}/quality": {"post"},
+        "/api/v1/service-requests/{request_id}/department-action": {"post"},
+        "/api/v1/service-requests/{request_id}/cleaning-evidence": {"get", "post"},
+        "/api/v1/service-requests/{request_id}/cleaning-evidence/{attachment_id}/content": {"get"},
+        "/api/v1/service-requests/{request_id}/cleaning-evidence/{attachment_id}/quality": {"post"},
+    }
     paths = app.openapi()["paths"]
-    assert set(paths) == expected | set(PORTAL_METHODS)
-    for path, methods in PORTAL_METHODS.items():
+    methods_by_path = PORTAL_METHODS | dispatch_methods | workflow_methods
+    assert set(paths) == expected | set(methods_by_path)
+    for path, methods in methods_by_path.items():
         assert set(paths[path]) == methods
     assert set(paths["/api/v1/assistant/service-requests/{request_id}/triage-suggestion"]) == {"post"}
+    assert set(paths["/api/v1/assistant/service-requests/{request_id}/cskh-copilot"]) == {"post"}
+    assert set(paths["/api/v1/service-requests/{request_id}/duplicate-link"]) == {"put"}
+    assert set(paths["/api/v1/service-requests/{request_id}/duplicate-suggestions"]) == {"get"}
     assert set(paths['/api/v1/billing/fee-policies/{fee_policy_id}/versions/{version_id}/edit']) == {'post'}
 
 
@@ -481,13 +525,13 @@ def test_r6_resident_openapi_surface_has_only_intended_methods(contract_client):
 
 def test_readiness_requires_exact_schema_head(contract_client):
     http, database = contract_client
-    database.current_revision.return_value = "0034_utility_alerts"
+    database.current_revision.return_value = "0042"
     response = http.get("/api/v1/readiness")
     assert response.status_code == 200
     assert response.json() == {
-        "status": "ready", "database": "connected", "schema_revision": "0034_utility_alerts",
+        "status": "ready", "database": "connected", "schema_revision": "0042",
     }
-    database.current_revision.return_value = "0019"
+    database.current_revision.return_value = "0039"
     response = http.get("/api/v1/readiness")
     assert response.status_code == 503
     assert_error(response, "ERR-DATABASE-NOT-READY")

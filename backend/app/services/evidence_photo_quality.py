@@ -8,10 +8,13 @@ from uuid import UUID
 
 from PIL import Image, ImageChops, ImageFilter, ImageOps, ImageStat
 from pydantic import BaseModel
+from sqlalchemy import tuple_
 
+from app.core.policy import scope_not_found
+from app.models.platform import Attachment
 from app.services.private_storage import private_storage_target
 from app.services.r2 import MAX_EVIDENCE_BYTES
-from app.services.photo_images import IMAGE_FORMATS, MAX_IMAGE_PIXELS, ImageSource
+from app.services.request_triage_vision import IMAGE_FORMATS, MAX_IMAGE_PIXELS, ImageSource
 
 
 PhotoIssue = Literal["UNREADABLE", "TOO_DARK", "LOW_DETAIL", "EXACT_DUPLICATE", "POSSIBLE_DUPLICATE"]
@@ -21,6 +24,34 @@ NEAR_DUPLICATE_LOOKBACK = 6
 class PhotoAssessment(BaseModel):
     issues: list[PhotoIssue]
     compared_photo_id: UUID | None = None
+
+
+def evidence_photo_snapshot(session, query, attachment_id: UUID):
+    """Load the selected photo and bounded, earlier candidates from one parent."""
+    attachment = session.scalar(query.where(Attachment.id == attachment_id))
+    if attachment is None:
+        raise scope_not_found()
+    previous = session.scalars(query.where(
+        tuple_(Attachment.created_at, Attachment.id) < (attachment.created_at, attachment.id),
+    ).order_by(
+        (Attachment.sha256 == attachment.sha256).desc(), Attachment.created_at.desc(), Attachment.id.desc(),
+    ).limit(NEAR_DUPLICATE_LOOKBACK)).all()
+
+    def source(row):
+        return ImageSource(row.id, row.version, row.storage_key, row.mime_type, row.size_bytes, row.sha256)
+
+    return source(attachment), tuple(map(source, previous))
+
+
+def can_decode_evidence_photo(data: bytes, mime_type: str) -> bool:
+    try:
+        with Image.open(BytesIO(data), formats=[IMAGE_FORMATS[mime_type]]) as image:
+            if image.width * image.height > MAX_IMAGE_PIXELS or getattr(image, "is_animated", False):
+                return False
+            image.load()
+    except (KeyError, OSError, RuntimeError, ValueError, SyntaxError, Image.DecompressionBombError):
+        return False
+    return True
 
 
 def read_gray_photo(root: Path, source: ImageSource) -> Image.Image | None:

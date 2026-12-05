@@ -19,17 +19,17 @@ fs.mkdirSync(output, { recursive: true });
     await page.goto(process.env.UX_BASE_URL || 'http://127.0.0.1:3000/');
     await page.waitForLoadState('networkidle');
     await loginAs(page);
-    await page.getByRole('navigation', { name: 'Điều hướng chính' }).getByRole('button', { name: 'Công việc & Yêu cầu', exact: true }).click();
+    await page.getByRole('navigation', { name: 'Điều hướng chính' }).getByRole('button', { name: 'Công việc và yêu cầu dịch vụ', exact: true }).click();
     await page.getByText('SR-UX-001', { exact: true }).waitFor();
 
     check('task table is labelled as a scoped service-request list', await page.getByRole('region', { name: 'Bảng yêu cầu dịch vụ, có thể cuộn ngang' }).isVisible());
-    check('sort control exposes its direction', await page.getByRole('columnheader', { name: /SLA/ }).getAttribute('aria-sort') === 'ascending');
-    await page.getByRole('columnheader', { name: /SLA/ }).getByRole('button').click();
-    check('sort direction toggles from keyboard-reachable control', await page.getByRole('columnheader', { name: /SLA/ }).getAttribute('aria-sort') === 'descending');
+    check('sort control exposes its direction', await page.getByRole('columnheader', { name: /SLA|Hạn xử lý/ }).getAttribute('aria-sort') === 'ascending');
+    await page.getByRole('columnheader', { name: /SLA|Hạn xử lý/ }).getByRole('button').click();
+    check('sort direction toggles from keyboard-reachable control', await page.getByRole('columnheader', { name: /SLA|Hạn xử lý/ }).getAttribute('aria-sort') === 'descending');
 
     await page.getByRole('button', { name: 'Mở yêu cầu SR-UX-001' }).click();
     await page.getByRole('dialog', { name: 'SR-UX-001' }).getByText('Phiên bản', { exact: true }).waitFor();
-    check('request detail loads persisted request version and SLA workflow', await page.getByRole('dialog', { name: 'SR-UX-001' }).getByText('Phiên bản', { exact: true }).isVisible() && await page.getByRole('dialog', { name: 'SR-UX-001' }).getByText('Hạn SLA', { exact: true }).isVisible());
+    check('request detail loads persisted request version and SLA workflow', await page.getByRole('dialog', { name: 'SR-UX-001' }).getByText('Phiên bản', { exact: true }).isVisible() && await page.getByRole('dialog', { name: 'SR-UX-001' }).getByText('Hạn xử lý', { exact: true }).isVisible());
     await page.getByRole('button', { name: 'Đóng chi tiết' }).click();
 
     await page.getByRole('button', { name: 'Tìm kiếm công việc và phân hệ' }).click();

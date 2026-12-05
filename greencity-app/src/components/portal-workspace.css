@@ -78,6 +78,10 @@
 .portal-action-form, .portal-upload { display: grid; gap: 12px; margin-top: 12px; padding: 15px; background: var(--surface-subtle); border: 1px solid var(--line); border-radius: 11px; }
 .portal-inline-action { max-width: 100%; }
 .portal-error, .portal-notice { padding: 14px 16px; border-radius: 10px; border: 1px solid var(--badge-rose-line); background: var(--badge-rose-bg); color: var(--badge-rose-ink); font-weight: 600; }
+.portal-error { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 12px; }
+.portal-error > p { flex: 1 0 100%; margin: 0; }
+.portal-error > small { font-weight: 500; }
+.portal-error > button { padding: 4px 10px; border-radius: 7px; border: 1px solid var(--badge-rose-line); background: var(--surface); color: var(--badge-rose-ink); font-size: 12.5px; font-weight: 650; cursor: pointer; }
 .portal-notice { border-color: var(--badge-emerald-line); background: var(--badge-emerald-bg); color: var(--badge-emerald-ink); }
 .portal-loading { display: flex; align-items: center; gap: 8px; color: var(--primary); font-weight: 600; }
 .portal-facts { display: grid; grid-template-columns: repeat(auto-fit,minmax(180px,1fr)); gap: 14px; }
@@ -230,9 +234,37 @@
 .resident-debt-notice button { min-height: 44px; }
 .portal-recovery { margin: 18px 0; }
 
+.resident-page-title-with-logo {
+  display: flex;
+  align-items: center;
+  gap: 16px;
+}
+.assistant-page-logo {
+  width: 68px;
+  height: 68px;
+  flex-shrink: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  border-radius: 18px;
+  border: 1px solid var(--badge-teal-line);
+  background: linear-gradient(135deg, color-mix(in srgb, var(--badge-teal-bg) 75%, var(--surface)) 0%, var(--surface) 100%);
+  box-shadow: var(--shadow-sm);
+  overflow: hidden;
+}
+.assistant-page-logo .green-pet {
+  width: 60px;
+  height: 60px;
+  display: block;
+  object-fit: contain;
+  filter: drop-shadow(0 4px 10px rgba(15, 118, 110, 0.2));
+}
+
 @media (max-width: 640px) {
   .portal-form, .portal-record { padding: 16px; }
   .portal-unit-selector { padding: 12px 15px; }
   .portal-unit-selector select { margin: 8px 0 0; width: 100%; }
   .portal-action-form { width: 100%; }
+  .assistant-page-logo { width: 56px; height: 56px; border-radius: 14px; }
+  .assistant-page-logo .green-pet { width: 50px; height: 50px; }
 }

@@ -1,16 +1,17 @@
-from app.services.sad_completion import capture_sla, sla_deadline
+from app.services.sad_completion import capture_sla, end_sla_pauses, sla_deadline, sla_is_paused
 from app.services.sad_work import next_code, prepare_direct_assignment, work_order_assignment_pending
 import hashlib
 from datetime import timedelta
 from pathlib import Path
+from typing import get_args
 from uuid import UUID, uuid4
 
 from fastapi import APIRouter, Depends, Header, Query, Request, Response
 from fastapi.responses import FileResponse
-from sqlalchemy import false, func, or_, select, true, tuple_
+from sqlalchemy import false, func, or_, select, true
 
 from app.core.exceptions import AppError
-from app.core.policy import UserContext, get_current_user_context, scope_not_found
+from app.core.policy import RESIDENT_READ_ROLES, UserContext, get_current_user_context, scope_not_found
 from app.core.security import create_token, decode_token
 from app.models.account import Account, AccountRole
 from app.models.building import Building
@@ -35,8 +36,12 @@ from app.schemas.r2 import (
     ChecklistUpdate,
     CostLineCreate,
     CostLineView,
+    DepartmentActionRequest,
+    DuplicateLinkCommand,
+    DuplicateSuggestions,
     PendingChargeView,
     ReasonCommand,
+    RoutingDepartment,
     ServiceRequestClose,
     ServiceRequestCreate,
     ServiceRequestFormBuilding,
@@ -59,6 +64,7 @@ from app.schemas.r2 import (
     WorkOrderCreate,
     WorkOrderSubmit,
     WorkOrderView,
+    WorkflowEventView,
 )
 from app.services.r2 import (
     ImageEvidenceError,
@@ -70,6 +76,7 @@ from app.services.r2 import (
     lock_work_order_and_request,
     recalculate_request_state,
     remember_idempotency,
+    reopen_service_request,
     require_version,
     reverse_posted_charges,
     scoped_service_request,
@@ -77,23 +84,182 @@ from app.services.r2 import (
     utc_now,
     validate_image_evidence,
 )
-from app.services.evidence_photo_quality import NEAR_DUPLICATE_LOOKBACK, PhotoAssessment, assess_evidence_photo
-from app.services.photo_images import IMAGE_FORMATS, ImageSource
 from app.services.private_storage import verified_private_path, write_private_bytes
+from app.services.cleaning_request_evidence import cleaning_request_photos
+from app.services.request_attention import request_attention_rows
+from app.services.request_routing import (
+    DEPARTMENT_EXECUTION_ROLES,
+    NON_TECHNICAL_DEPARTMENTS,
+    ROUTING_DEPARTMENTS,
+    can_technical_lead_view_request,
+    compatible_duplicate_routes,
+    department_staff_request_condition,
+    extract_routing,
+    has_work_order_expr,
+    reset_routed_result,
+    routing_department_expr,
+    technical_lead_request_condition,
+)
+from app.services.request_triage_vision import IMAGE_FORMATS, category_scope
+from app.services.evidence_photo_quality import PhotoAssessment, assess_evidence_photo, evidence_photo_snapshot
+from app.services.request_duplicates import (
+    OPEN_REQUEST_STATES, can_mark_as_duplicate, has_duplicate_children, ranked_suggestions,
+)
 from app.services.resident_request_followup import (
     REDISPATCH_NOTICE, RECHECK_EVENT, RESULT_NOTICE, ensure_no_pending_recheck, notify_request_followup, open_request_complaints,
-    resident_recheck_view, result_photo, work_order_recheck_source,
+    published_request_result, resident_recheck_view, result_photo, work_order_recheck_source,
 )
-from app.services.work_order_inbox import OFFER, REWORK, notify_reviewers, notify_technical_work
+from app.services.work_order_inbox import OFFER, REWORK, notify_reviewers, notify_technical_work, work_order_offer_fields
+from app.services.work_order_dispatch import (
+    add_dispatch_recommendations, dispatch_decision_evidence, dispatch_metrics, displayed_recommendations,
+    make_dispatch_preview, work_deadline, work_order_context_query,
+)
+from app.services.work_order_skills import SKILL_SNAPSHOT, SKILL_SOURCE, current_work_order_skill, work_order_skill_fields
 
 router = APIRouter(tags=["R2 service and work orders"])
 
 REQUEST_SITE_WIDE_ROLES = frozenset({"admin", "director", "accountant"})
 REQUEST_BUILDING_ROLES = frozenset({"cskh", "technical_lead"})
-REQUEST_LIST_ROLES = REQUEST_SITE_WIDE_ROLES | REQUEST_BUILDING_ROLES | {"technician"}
+REQUEST_DEPARTMENT_ROLES = frozenset({"cleaning", "security"})
+REQUEST_LIST_ROLES = REQUEST_SITE_WIDE_ROLES | REQUEST_BUILDING_ROLES | REQUEST_DEPARTMENT_ROLES | {"technician"}
+
+WORKFLOW_AUDIT_EVENT_LABELS = {
+    "ResidentServiceRequestCreated": "Cư dân gửi yêu cầu dịch vụ",
+    "ServiceRequestCreated": "Tiếp nhận và tạo yêu cầu dịch vụ",
+    "ResidentServiceRequestUpdated": "Cư dân cập nhật thông tin yêu cầu",
+    "ServiceRequestTriaged": "CSKH hoàn tất tiếp nhận và phân loại",
+    "ServiceRequestDuplicateLinkChanged": "Cập nhật liên kết phản ánh trùng",
+    "ServiceRequestDepartmentStarted": "Bộ phận phụ trách bắt đầu xử lý",
+    "ServiceRequestDirectResolved": "CSKH hoàn tất xử lý trực tiếp",
+    "ServiceRequestDepartmentResolved": "Bộ phận phụ trách gửi kết quả xử lý",
+    "ServiceRequestDepartmentReworkRequested": "CSKH yêu cầu bộ phận xử lý lại",
+    "WorkOrderCreated": "Lập phiếu giao việc kỹ thuật",
+    "WorkOrderAssigned": "Trưởng kỹ thuật phân công xử lý",
+    "WorkOrderStarted": "Kỹ thuật viên bắt đầu xử lý",
+    "WorkOrderSubmitted": "Kỹ thuật viên gửi kết quả nghiệm thu",
+    "WorkOrderCompleted": "Hoàn tất nghiệm thu phiếu công việc",
+    "WorkOrderReworkRequested": "Yêu cầu làm lại phiếu công việc",
+    "WorkOrderCancelled": "Hủy phiếu công việc",
+    "WorkOrderReopened": "Mở lại phiếu công việc",
+    "WorkOrderClosed": "Đóng phiếu công việc",
+    "ServiceRequestClosed": "Công bố kết quả và đóng yêu cầu",
+}
+WORKFLOW_SAFE_REASON_EVENTS = frozenset({
+    "WorkOrderReworkRequested",
+    "WorkOrderCancelled",
+    "WorkOrderReopened",
+    "ServiceRequestDuplicateLinkChanged",
+    "ServiceRequestDepartmentReworkRequested",
+})
+WORK_ORDER_PRIORITY_RANK = {
+    "ON_HOLD": 0,
+    "IN_PROGRESS": 1,
+    "ASSIGNED": 2,
+    "DRAFT": 3,
+    "WAITING_ACCEPTANCE": 4,
+    "COMPLETED": 5,
+    "CLOSED": 6,
+    "CANCELLED": 7,
+}
 
 
-def _request_view(record: ServiceRequest, category: ServiceCategory | None = None) -> ServiceRequestView:
+def _can_read_resident_identity(context: UserContext) -> bool:
+    return bool(set(context.roles) & RESIDENT_READ_ROLES)
+
+
+def _account_directory(session, tenant_id: UUID, account_ids) -> dict[UUID, tuple[str, bool]]:
+    ids = {account_id for account_id in account_ids if account_id is not None}
+    if not ids:
+        return {}
+    rows = session.execute(select(Account.id, Account.full_name, Account.person_id).where(
+        Account.tenant_id == tenant_id,
+        Account.id.in_(ids),
+    )).all()
+    return {row.id: (row.full_name, row.person_id is not None) for row in rows}
+
+
+def _visible_owner_name(record: ServiceRequest, directory: dict[UUID, tuple[str, bool]]) -> str | None:
+    entry = directory.get(record.owner_account_id)
+    if entry is None:
+        return None
+    full_name, is_resident = entry
+    if record.status == "NEW" and record.owner_account_id == record.created_by_id and is_resident:
+        return None
+    return full_name
+
+
+def _visible_creator_name(
+    record: ServiceRequest,
+    directory: dict[UUID, tuple[str, bool]],
+    can_read_resident: bool,
+) -> str | None:
+    entry = directory.get(record.created_by_id)
+    if entry is None:
+        return None
+    full_name, is_resident = entry
+    if is_resident and not can_read_resident:
+        return None
+    return full_name
+
+
+def _request_workflow_events(session, context: UserContext, record: ServiceRequest) -> list[WorkflowEventView]:
+    wo_statement = select(WorkOrder.id).where(
+        WorkOrder.service_request_id == record.id,
+        *context.scope_conditions(WorkOrder),
+        WorkOrder.building_id == record.building_id,
+    )
+    if "technician" in context.roles and not set(context.roles).intersection(
+        REQUEST_SITE_WIDE_ROLES | REQUEST_BUILDING_ROLES,
+    ):
+        wo_statement = wo_statement.where(WorkOrder.assigned_to_id == context.account_id)
+    wo_ids = session.scalars(wo_statement).all()
+    resource_match = (AuditEvent.resource_type == "ServiceRequest") & (AuditEvent.resource_id == record.id)
+    if wo_ids:
+        resource_match = or_(
+            resource_match,
+            (AuditEvent.resource_type == "WorkOrder") & (AuditEvent.resource_id.in_(wo_ids)),
+        )
+    events = session.scalars(select(AuditEvent).where(
+        *context.scope_conditions(AuditEvent),
+        AuditEvent.event_type.in_(WORKFLOW_AUDIT_EVENT_LABELS),
+        resource_match,
+    ).order_by(AuditEvent.created_at.desc(), AuditEvent.id.desc()).limit(20)).all()
+    if not events:
+        return []
+    directory = _account_directory(session, record.tenant_id, [event.actor_account_id for event in events])
+    can_read_resident = _can_read_resident_identity(context)
+    result: list[WorkflowEventView] = []
+    for event in events:
+        actor_name = None
+        if event.actor_account_id in directory:
+            full_name, is_resident = directory[event.actor_account_id]
+            if (is_resident or event.event_type.startswith("Resident")) and not can_read_resident:
+                actor_name = "Cư dân"
+            else:
+                actor_name = full_name
+        result.append(WorkflowEventView(
+            id=event.id,
+            event_type=event.event_type,
+            action=event.action,
+            resource_type=event.resource_type,
+            actor_name=actor_name,
+            summary=WORKFLOW_AUDIT_EVENT_LABELS[event.event_type],
+            reason=event.reason if event.event_type in WORKFLOW_SAFE_REASON_EVENTS else None,
+            created_at=event.created_at,
+        ))
+    return result
+
+
+def _request_view(
+    record: ServiceRequest,
+    category: ServiceCategory | None = None,
+    *,
+    owner_name: str | None = None,
+    created_by_name: str | None = None,
+    building_name: str | None = None,
+    unit_number: str | None = None,
+    workflow_events: list[WorkflowEventView] | None = None,
+) -> ServiceRequestView:
     return ServiceRequestView(
         id=record.id,
         code=record.code,
@@ -111,15 +277,23 @@ def _request_view(record: ServiceRequest, category: ServiceCategory | None = Non
         description=record.description,
         priority=record.priority,
         status=record.status,
+        created_at=record.created_at,
         sla_started_at=record.sla_started_at,
         sla_duration_minutes=record.sla_duration_minutes,
         sla_deadline=sla_deadline(record),
         sla_breached_at=record.sla_breached_at,
+        sla_paused=sla_is_paused(record),
         owner_account_id=record.owner_account_id,
+        owner_name=owner_name,
+        created_by_name=created_by_name,
+        building_name=building_name,
+        unit_number=unit_number,
         resolved_at=record.resolved_at,
         closed_at=record.closed_at,
         csat_score=record.csat_score,
         version=record.version,
+        workflow_events=workflow_events or [],
+        **extract_routing(record),
     )
 
 
@@ -127,15 +301,22 @@ def _request_list_visibility(context: UserContext):
     context.assert_role(*REQUEST_LIST_ROLES)
     conditions = []
     for grant in context.role_grants:
-        if grant.role not in REQUEST_SITE_WIDE_ROLES | REQUEST_BUILDING_ROLES:
-            continue
-        if grant.building_id is None:
-            if grant.role in REQUEST_SITE_WIDE_ROLES:
+        if grant.role in REQUEST_SITE_WIDE_ROLES:
+            if grant.building_id is None:
                 conditions.append(true())
-        else:
+            else:
+                conditions.append(ServiceRequest.building_id == grant.building_id)
+        elif grant.role == "cskh" and grant.building_id is not None:
             conditions.append(ServiceRequest.building_id == grant.building_id)
+        elif grant.role == "technical_lead" and grant.building_id is not None:
+            conditions.append(technical_lead_request_condition(context, grant.building_id))
+        elif grant.role == "cleaning":
+            conditions.append(department_staff_request_condition(grant.building_id, "CLEANING"))
+        elif grant.role == "security" and grant.building_id is not None:
+            conditions.append(department_staff_request_condition(grant.building_id, "SECURITY"))
     if "technician" in context.roles:
-        conditions.append(select(WorkOrder.id).where(
+        department = routing_department_expr()
+        conditions.append(or_(department.is_(None), department.not_in(NON_TECHNICAL_DEPARTMENTS)) & select(WorkOrder.id).where(
             WorkOrder.service_request_id == ServiceRequest.id,
             WorkOrder.tenant_id == ServiceRequest.tenant_id,
             WorkOrder.site_id == ServiceRequest.site_id,
@@ -155,15 +336,13 @@ def _work_order_view(session, record: WorkOrder) -> WorkOrderView:
         Attachment.is_quarantined.is_(False),
         Attachment.mime_type.in_(("image/png", "image/jpeg")),
     )) or 0
-    assignment_pending = record.status in ("DRAFT", "ASSIGNED") and bool(session.scalar(
-        select(work_order_assignment_pending()).select_from(WorkOrder).where(WorkOrder.id == record.id),
-    ))
     rework = session.execute(select(AuditEvent.event_type, AuditEvent.reason).where(
         AuditEvent.resource_type == "WorkOrder", AuditEvent.resource_id == record.id,
         AuditEvent.tenant_id == record.tenant_id, AuditEvent.site_id == record.site_id,
         AuditEvent.event_type.in_(("WorkOrderReworkRequested", "WorkOrderReopened")),
     ).order_by(AuditEvent.after_data["version"].as_integer().desc().nulls_last(),
                AuditEvent.created_at.desc(), AuditEvent.id.desc()).limit(1)).first() if record.status == "IN_PROGRESS" else None
+    names = _account_directory(session, record.tenant_id, (record.assigned_to_id, record.accepted_by_id))
     return WorkOrderView(
         id=record.id,
         code=record.code,
@@ -178,12 +357,17 @@ def _work_order_view(session, record: WorkOrder) -> WorkOrderView:
         description=record.description,
         status=record.status,
         assigned_to_id=record.assigned_to_id,
-        assignment_pending=assignment_pending,
+        assigned_to_name=names[record.assigned_to_id][0] if record.assigned_to_id in names else None,
+        accepted_by_name=names[record.accepted_by_id][0] if record.accepted_by_id in names else None,
+        **work_order_offer_fields(session, record, utc_now()),
+        **work_order_skill_fields(session, record),
         acceptance_mode=record.acceptance_mode,
         acceptance_reason=record.acceptance_reason,
         acceptance_evidence_id=record.acceptance_evidence_id,
         result_summary=record.result_summary,
         rework_reason=rework.reason if rework and rework.event_type == "WorkOrderReworkRequested" else None,
+        created_at=record.created_at,
+        updated_at=record.updated_at,
         completed_at=record.completed_at,
         closed_at=record.closed_at,
         version=record.version,
@@ -196,20 +380,26 @@ def _work_order_view(session, record: WorkOrder) -> WorkOrderView:
 
 
 def _assert_request_view(session, context: UserContext, record: ServiceRequest) -> None:
-    if "technician" in context.roles:
+    context.assert_active_site()
+    context.assert_role(*REQUEST_LIST_ROLES)
+    if context.matching_grants(frozenset({"admin", "director", "accountant", "cskh"}), record.building_id):
+        return
+    if context.matching_grants(frozenset({"technical_lead"}), record.building_id):
+        if can_technical_lead_view_request(session, context, record):
+            return
+    routing_dept = extract_routing(record)["routing_department"]
+    if routing_dept == "CLEANING" and context.matching_grants(frozenset({"cleaning"}), record.building_id):
+        return
+    if routing_dept == "SECURITY" and context.matching_grants(frozenset({"security"}), record.building_id):
+        return
+    if "technician" in context.roles and routing_dept not in NON_TECHNICAL_DEPARTMENTS:
         assigned = session.scalar(select(WorkOrder.id).where(
             WorkOrder.service_request_id == record.id,
             WorkOrder.assigned_to_id == context.account_id,
         ).limit(1))
         if assigned is not None:
             return
-        if not set(context.roles).intersection({
-            "admin", "director", "cskh", "accountant", "technical_lead",
-        }):
-            raise scope_not_found()
-    context.assert_building_role(
-        record.building_id, "admin", "director", "cskh", "accountant", "technical_lead",
-    )
+    raise scope_not_found()
 
 
 def _assert_work_order_view(context: UserContext, record: WorkOrder) -> None:
@@ -251,8 +441,7 @@ def _authorized_attachment(session, context: UserContext, attachment_id: UUID) -
     ))
     if attachment is None:
         raise scope_not_found()
-    # Shared Attachment now also supports parcel evidence; keep the legacy
-    # work-order download route fail-closed for that different parent type.
+    # Other attachment parents have their own download routes and scope checks.
     if attachment.work_order_id is None:
         raise scope_not_found()
     work_order = scoped_work_order(session, context, attachment.work_order_id)
@@ -294,33 +483,119 @@ def list_service_requests(
     status: ServiceRequestStatus | None = Query(default=None),
     building_id: UUID | None = Query(default=None),
     unit_id: UUID | None = Query(default=None),
+    department: RoutingDepartment | None = Query(default=None),
     page: int = Query(default=1, ge=1),
     page_size: int = Query(default=20, ge=1, le=100),
     current_user: UserContext = Depends(get_current_user_context),
 ):
     visibility = _request_list_visibility(current_user)
-    conditions = [*current_user.scope_conditions(ServiceRequest), visibility]
-    if building_id is not None: conditions.append(ServiceRequest.building_id == building_id)
-    if unit_id is not None: conditions.append(ServiceRequest.unit_id == unit_id)
+    base_conditions = [*current_user.scope_conditions(ServiceRequest), visibility]
+    if building_id is not None: base_conditions.append(ServiceRequest.building_id == building_id)
+    if unit_id is not None: base_conditions.append(ServiceRequest.unit_id == unit_id)
+    if department is not None:
+        dept_expr = routing_department_expr()
+        if department == "TECHNICAL":
+            base_conditions.append(or_(
+                dept_expr == "TECHNICAL",
+                dept_expr.is_(None) & has_work_order_expr(),
+            ))
+        else:
+            base_conditions.append(dept_expr == department)
+    conditions = [*base_conditions]
     if status is not None:
         conditions.append(ServiceRequest.status == status)
 
     with request.app.state.database.get_session() as session:
-        total = session.scalar(select(func.count(ServiceRequest.id)).where(*conditions)) or 0
+        count_rows = session.execute(
+            select(ServiceRequest.status, func.count(ServiceRequest.id))
+            .where(*base_conditions)
+            .group_by(ServiceRequest.status)
+        ).all()
+        counts_by_status = dict.fromkeys(get_args(ServiceRequestStatus), 0)
+        counts_by_status.update(count_rows)
+        status_counts = {"all": sum(counts_by_status.values()), **counts_by_status}
+        total = status_counts[status or "all"]
         rows = session.execute(
-            select(ServiceRequest, Building, Unit)
+            select(ServiceRequest, Building, Unit, ServiceCategory)
             .join(Building, (Building.id == ServiceRequest.building_id)
                   & (Building.site_id == ServiceRequest.site_id))
             .outerjoin(Unit, (Unit.id == ServiceRequest.unit_id)
                        & (Unit.building_id == ServiceRequest.building_id))
+            .outerjoin(ServiceCategory, (ServiceCategory.id == ServiceRequest.category_id)
+                       & (ServiceCategory.site_id == ServiceRequest.site_id))
             .where(*conditions)
             .order_by(ServiceRequest.created_at.desc(), ServiceRequest.id.desc())
             .offset((page - 1) * page_size)
             .limit(page_size)
         ).all()
 
-        return ServiceRequestListResponse(
-            items=[ServiceRequestListItem(
+        request_ids = [record.id for record, _, _, _ in rows]
+        owner_directory = _account_directory(
+            session,
+            current_user.tenant_id,
+            [record.owner_account_id for record, _, _, _ in rows],
+        )
+        orders_by_request: dict[UUID, list[WorkOrder]] = {}
+        rework_wo_ids: set[UUID] = set()
+        now = utc_now()
+        if request_ids:
+            wo_query = select(WorkOrder).where(
+                *current_user.scope_conditions(WorkOrder),
+                WorkOrder.service_request_id.in_(request_ids),
+            )
+            if "technician" in current_user.roles and not set(current_user.roles).intersection(
+                REQUEST_SITE_WIDE_ROLES | REQUEST_BUILDING_ROLES,
+            ):
+                wo_query = wo_query.where(WorkOrder.assigned_to_id == current_user.account_id)
+            page_orders = session.scalars(wo_query.order_by(WorkOrder.created_at.desc(), WorkOrder.id.desc())).all()
+            in_progress_ids = [order.id for order in page_orders if order.status == "IN_PROGRESS"]
+            if in_progress_ids:
+                rework_events = session.execute(select(
+                    AuditEvent.resource_id, AuditEvent.event_type,
+                ).where(
+                    AuditEvent.resource_type == "WorkOrder",
+                    AuditEvent.resource_id.in_(in_progress_ids),
+                    *current_user.scope_conditions(AuditEvent),
+                    AuditEvent.event_type.in_(("WorkOrderReworkRequested", "WorkOrderReopened")),
+                ).order_by(
+                    AuditEvent.resource_id,
+                    AuditEvent.after_data["version"].as_integer().desc().nulls_last(),
+                    AuditEvent.created_at.desc(),
+                    AuditEvent.id.desc(),
+                )).all()
+                seen_wo: set[UUID] = set()
+                for wo_id, event_type in rework_events:
+                    if wo_id in seen_wo:
+                        continue
+                    seen_wo.add(wo_id)
+                    if event_type == "WorkOrderReworkRequested":
+                        rework_wo_ids.add(wo_id)
+            for order in page_orders:
+                if order.service_request_id is not None:
+                    orders_by_request.setdefault(order.service_request_id, []).append(order)
+
+        items = []
+        for record, building, unit, category in rows:
+            req_orders = orders_by_request.get(record.id, [])
+            primary_order = None
+            primary_offer = {"assignment_pending": False, "assignment_needs_redispatch": False}
+            if req_orders:
+                scored = []
+                for order in req_orders:
+                    offer = (
+                        work_order_offer_fields(session, order, now)
+                        if order.status in ("DRAFT", "ASSIGNED")
+                        else {"assignment_pending": False, "assignment_needs_redispatch": False}
+                    )
+                    has_rework = order.id in rework_wo_ids
+                    rank = WORK_ORDER_PRIORITY_RANK.get(order.status, 9)
+                    if has_rework or offer.get("assignment_needs_redispatch"):
+                        rank = -1
+                    scored.append((rank, order, offer))
+                scored.sort(key=lambda item: item[0])
+                _, primary_order, primary_offer = scored[0]
+            routing = extract_routing(record)
+            items.append(ServiceRequestListItem(
                 id=record.id,
                 code=record.code,
                 title=record.title,
@@ -332,11 +607,32 @@ def list_service_requests(
                 status=record.status,
                 priority=record.priority,
                 sla_deadline=sla_deadline(record),
+                sla_paused=sla_is_paused(record),
                 created_at=record.created_at,
-            ) for record, building, unit in rows],
+                category_code=category.code if category is not None else None,
+                category_name=category.name if category is not None else None,
+                owner_name=_visible_owner_name(record, owner_directory),
+                work_order_count=len(req_orders),
+                active_work_order_status=primary_order.status if primary_order is not None else None,
+                active_work_order_assignment_pending=bool(primary_offer.get("assignment_pending")),
+                active_work_order_needs_redispatch=bool(primary_offer.get("assignment_needs_redispatch")),
+                active_work_order_has_rework=primary_order.id in rework_wo_ids if primary_order is not None else False,
+                routing_department=routing["routing_department"],
+                routing_status=routing["routing_status"],
+                routing_assignee_name=routing["routing_assignee_name"],
+                is_routing_assignee=routing["routing_assignee_id"] == current_user.account_id,
+                routing_note=routing["routing_note"],
+                routing_result_summary=routing["routing_result_summary"],
+                routing_rework_reason=routing["routing_rework_reason"],
+                version=record.version,
+            ))
+
+        return ServiceRequestListResponse(
+            items=items,
             page=page,
             page_size=page_size,
             total=total,
+            status_counts=status_counts,
         )
 
 
@@ -377,10 +673,7 @@ def get_service_request_form_options(
         if building is None:
             raise scope_not_found()
         categories = session.scalars(select(ServiceCategory).where(
-            *current_user.scope_conditions(ServiceCategory),
-            ServiceCategory.is_active.is_(True),
-            (ServiceCategory.building_id.is_(None)
-             | (ServiceCategory.building_id == building.id)),
+            *category_scope(current_user, building.id),
         ).order_by(ServiceCategory.name, ServiceCategory.id)).all()
         units = session.scalars(select(Unit).where(
             Unit.building_id == building.id,
@@ -428,9 +721,13 @@ def create_service_request(
         )) is None:
             raise scope_not_found()
         if body.linked_request_id is not None:
-            linked = scoped_service_request(session, current_user, body.linked_request_id)
+            linked = scoped_service_request(session, current_user, body.linked_request_id,
+                                            lock=body.link_type == "DUPLICATE")
             if linked.building_id != body.building_id:
                 raise scope_not_found()
+            if body.link_type == "DUPLICATE" and (linked.linked_request_id is not None
+                                                  or linked.status not in OPEN_REQUEST_STATES):
+                raise AppError("ERR-DUPLICATE-TARGET-STATE", "Chọn phản ánh gốc còn đang mở.", 409)
         now = utc_now()
         record = ServiceRequest(
             tenant_id=current_user.tenant_id,
@@ -477,12 +774,121 @@ def get_service_request(request: Request, request_id: UUID,
         category = session.scalar(select(ServiceCategory).where(
             ServiceCategory.id == record.category_id, *current_user.scope_conditions(ServiceCategory),
         ))
-        result = _request_view(record, category)
-        if current_user.matching_grants(frozenset({"cskh"}), record.building_id):
+        building = session.scalar(select(Building).where(
+            Building.id == record.building_id, Building.site_id == record.site_id,
+        ))
+        unit = session.scalar(select(Unit).where(
+            Unit.id == record.unit_id, Unit.building_id == record.building_id,
+        )) if record.unit_id is not None else None
+        directory = _account_directory(session, record.tenant_id, (record.owner_account_id, record.created_by_id))
+        result = _request_view(
+            record,
+            category,
+            owner_name=_visible_owner_name(record, directory),
+            created_by_name=_visible_creator_name(record, directory, _can_read_resident_identity(current_user)),
+            building_name=building.name if building is not None else None,
+            unit_number=unit.unit_number if unit is not None else None,
+            workflow_events=_request_workflow_events(session, current_user, record),
+        )
+        can_manage = current_user.matching_grants(frozenset({"cskh"}), record.building_id)
+        if record.linked_request_id and current_user.matching_grants(
+            frozenset({"cskh", "technical_lead"}), record.building_id,
+        ):
+            linked = session.scalar(select(ServiceRequest).where(
+                ServiceRequest.id == record.linked_request_id, *current_user.scope_conditions(ServiceRequest),
+                ServiceRequest.building_id == record.building_id,
+            ))
+            if linked is not None:
+                result.linked_request_code = linked.code
+                if record.link_type == "DUPLICATE":
+                    result.linked_request_status = linked.status
+                    if can_manage:
+                        result.linked_request_version = linked.version
+                        published = published_request_result(session, current_user, linked)
+                        result.linked_request_result = published["summary"] if published else None
+        if can_manage:
+            result.has_cleaning_evidence = bool(session.scalar(select(cleaning_request_photos(record).exists())))
+            result.copilot_enabled = request.app.state.settings.assistant_copilot_enabled
             result.resident_recheck = resident_recheck_view(session, current_user, record)
             result.complaint_open = bool(session.scalar(select(open_request_complaints(record).exists())))
+            scope = (*current_user.scope_conditions(ServiceRequest), ServiceRequest.id == record.id)
+            result.attention_signals = next(
+                (signals for _, _, signals in request_attention_rows(session, scope, utc_now())), [],
+            )
             if result.resident_recheck:
                 result.request_location = _request_location(session, record)
+        return result
+
+
+@router.get("/service-requests/{request_id}/duplicate-suggestions", response_model=DuplicateSuggestions)
+def get_duplicate_suggestions(
+    request: Request, response: Response, request_id: UUID,
+    current_user: UserContext = Depends(get_current_user_context),
+):
+    current_user.assert_role("cskh")
+    response.headers["Cache-Control"] = "private, no-store"
+    with request.app.state.database.get_session() as session:
+        record = scoped_service_request(session, current_user, request_id)
+        current_user.assert_building_role(record.building_id, "cskh")
+        return DuplicateSuggestions(request_version=record.version,
+                                    items=ranked_suggestions(session, current_user, record, utc_now()))
+
+
+def _lock_request_records(session, context, building_id, ids):
+    # Use one lock order for both linking and closing duplicate reports.
+    locked = {record.id: record for record in session.scalars(select(ServiceRequest).where(
+        ServiceRequest.id.in_(ids), *context.scope_conditions(ServiceRequest),
+        ServiceRequest.building_id == building_id,
+    ).order_by(ServiceRequest.id).with_for_update().execution_options(populate_existing=True))}
+    if len(locked) != len(ids):
+        raise scope_not_found()
+    return locked
+
+
+@router.put("/service-requests/{request_id}/duplicate-link", response_model=ServiceRequestView)
+def set_duplicate_link(
+    request: Request, request_id: UUID, body: DuplicateLinkCommand,
+    current_user: UserContext = Depends(get_current_user_context),
+):
+    current_user.assert_role("cskh")
+    with request.app.state.database.get_session() as session:
+        visible = scoped_service_request(session, current_user, request_id)
+        current_user.assert_building_role(visible.building_id, "cskh")
+        if body.linked_request_id == request_id:
+            raise AppError("ERR-DUPLICATE-SELF", "Không thể liên kết một phản ánh với chính nó.", 422)
+        ids = [request_id, body.linked_request_id] if body.linked_request_id else [request_id]
+        locked = _lock_request_records(session, current_user, visible.building_id, ids)
+        source = locked[request_id]
+        require_version(source.version, body.expected_version)
+        if not can_mark_as_duplicate(session, source):
+            raise AppError("ERR-DUPLICATE-SOURCE-STATE", "Chỉ chỉnh liên kết trước khi lập phiếu giao việc.", 409)
+        before = {"linked_request_id": str(source.linked_request_id) if source.linked_request_id else None,
+                  "link_type": source.link_type, "link_reason": source.link_reason}
+        target = locked.get(body.linked_request_id)
+        if target:
+            require_version(target.version, body.expected_linked_version)
+            if not compatible_duplicate_routes(source, target):
+                raise AppError("ERR-DUPLICATE-ROUTING", "Hai phản ánh đang do hai bộ phận khác nhau xử lý.", 409)
+            if source.linked_request_id or target.linked_request_id or target.status not in OPEN_REQUEST_STATES:
+                raise AppError("ERR-DUPLICATE-TARGET-STATE", "Chọn phản ánh gốc còn mở và chưa được liên kết.", 409)
+            if has_duplicate_children(session, current_user, source):
+                raise AppError("ERR-DUPLICATE-SOURCE-STATE", "Phản ánh này đang là hồ sơ gốc của phản ánh khác.", 409)
+            source.linked_request_id, source.link_type, source.link_reason = target.id, "DUPLICATE", body.reason
+        else:
+            if source.link_type != "DUPLICATE":
+                raise AppError("ERR-DUPLICATE-SOURCE-STATE", "Phản ánh chưa có liên kết trùng để gỡ.", 409)
+            source.linked_request_id = source.link_type = source.link_reason = None
+        source.updated_by_id = current_user.account_id
+        source.version += 1
+        audit(session, current_user, request, event_type="ServiceRequestDuplicateLinkChanged",
+              action="link" if target else "unlink", resource_type="ServiceRequest",
+              resource_id=source.id, building_id=source.building_id, before=before,
+              after={"linked_request_id": str(source.linked_request_id) if source.linked_request_id else None,
+                     "link_type": source.link_type, "link_reason": source.link_reason, "version": source.version},
+              reason=body.reason)
+        session.commit()
+        result = _request_view(source)
+        result.linked_request_code = target.code if target else None
         return result
 
 
@@ -532,6 +938,10 @@ def list_request_work_orders(
     with request.app.state.database.get_session() as session:
         service_request = scoped_service_request(session, current_user, request_id)
         _assert_request_view(session, current_user, service_request)
+        if extract_routing(service_request)["routing_department"] in NON_TECHNICAL_DEPARTMENTS and not current_user.matching_grants(
+            frozenset({"admin", "director", "accountant", "cskh"}), service_request.building_id,
+        ):
+            return []
         statement = select(WorkOrder).where(
             WorkOrder.service_request_id == service_request.id,
             WorkOrder.tenant_id == current_user.tenant_id,
@@ -551,13 +961,20 @@ def list_request_work_orders(
 def list_service_request_assignees(
     request: Request,
     request_id: UUID,
-    purpose: str = Query(..., pattern="^(triage|work_order)$"),
+    purpose: str = Query(..., pattern="^(triage|work_order|cleaning|security)$"),
     current_user: UserContext = Depends(get_current_user_context),
 ):
     with request.app.state.database.get_session() as session:
         service_request = scoped_service_request(session, current_user, request_id)
-        roles = ("cskh", "technical_lead") if purpose == "triage" else ("technician",)
-        required_actor = "cskh" if purpose == "triage" else "technical_lead"
+        if purpose == "triage":
+            roles = ("cskh", "technical_lead")
+            required_actor = "cskh"
+        elif purpose == "work_order":
+            roles = ("technician",)
+            required_actor = "technical_lead"
+        else:
+            roles = (purpose,)
+            required_actor = "cskh"
         current_user.assert_building_role(service_request.building_id, required_actor)
         statement = (
             select(Account.id, Account.full_name, AccountRole.role)
@@ -570,9 +987,13 @@ def list_service_request_assignees(
             )
             .order_by(Account.full_name, Account.id, AccountRole.role)
         )
-        if purpose == "triage":
+        if purpose in {"triage", "security"}:
             statement = statement.where(AccountRole.building_id == service_request.building_id)
-        records = session.execute(statement).all()
+        elif purpose == "cleaning":
+            statement = statement.where(
+                or_(AccountRole.building_id.is_(None), AccountRole.building_id == service_request.building_id),
+            )
+        records = session.execute(statement.distinct()).all()
         return [WorkOrderAssigneeView(id=record.id, full_name=record.full_name, role=record.role) for record in records]
 
 
@@ -581,33 +1002,236 @@ def triage_service_request(request: Request, request_id: UUID, body: TriageReque
                            current_user: UserContext = Depends(get_current_user_context)):
     current_user.assert_role("cskh")
     with request.app.state.database.get_session() as session:
-        record = scoped_service_request(session, current_user, request_id, lock=True)
-        current_user.assert_building_role(record.building_id, "cskh")
+        visible = scoped_service_request(session, current_user, request_id)
+        current_user.assert_building_role(visible.building_id, "cskh")
+        related = visible.linked_request_id if visible.link_type == "DUPLICATE" else None
+        locked = _lock_request_records(session, current_user, visible.building_id, {request_id, related} if related else {request_id})
+        record = locked[request_id]
         require_version(record.version, body.expected_version)
         if record.status not in {"NEW", "TRIAGED"}:
             raise AppError("ERR-STATE-TRANSITION", "Yêu cầu không còn ở trạng thái có thể phân loại.", 409)
+        existing_handoff = dict(record.handoff) if isinstance(record.handoff, dict) else {}
+        previous_department = extract_routing(record)["routing_department"]
+        target_department = body.routing_department or previous_department or "TECHNICAL"
+        if target_department != previous_department:
+            linked = locked.get(related)
+            linked_department = extract_routing(linked)["routing_department"] if linked is not None else None
+            other_department = routing_department_expr().in_(ROUTING_DEPARTMENTS - {target_department})
+            conflicting_child = session.scalar(select(ServiceRequest.id).where(
+                *current_user.scope_conditions(ServiceRequest), ServiceRequest.building_id == record.building_id,
+                ServiceRequest.link_type == "DUPLICATE", ServiceRequest.linked_request_id == record.id, other_department,
+            ).limit(1))
+            if (linked_department and linked_department != target_department) or conflicting_child is not None:
+                raise AppError("ERR-DUPLICATE-ROUTING", "Gỡ liên kết trùng khác bộ phận trước khi đổi bộ phận xử lý.", 409)
+        owner_roles = ("cskh",) if target_department in NON_TECHNICAL_DEPARTMENTS else ("cskh", "technical_lead")
         owner = session.scalar(select(Account).join(AccountRole).where(
             Account.id == body.owner_account_id,
             Account.tenant_id == current_user.tenant_id,
             Account.is_active.is_(True),
             AccountRole.site_id == current_user.assert_active_site(),
-            AccountRole.effective_at(), AccountRole.role.in_(("cskh", "technical_lead")),
+            AccountRole.effective_at(), AccountRole.role.in_(owner_roles),
             AccountRole.building_id == record.building_id,
         ))
         if owner is None:
             raise scope_not_found()
-        before = {"status": record.status, "priority": record.priority, "owner_account_id": str(record.owner_account_id)}
+        if target_department in NON_TECHNICAL_DEPARTMENTS:
+            active_wo = session.scalar(select(WorkOrder.id).where(
+                WorkOrder.service_request_id == record.id,
+                *current_user.scope_conditions(WorkOrder),
+                WorkOrder.status != "CANCELLED",
+            ).limit(1))
+            if active_wo is not None:
+                raise AppError(
+                    "ERR-ROUTING-WORK-ORDER-ACTIVE",
+                    "Yêu cầu đã có phiếu công việc kỹ thuật đang mở; không thể chuyển sang luồng phi kỹ thuật.",
+                    409,
+                )
+        routing_assignee_id = None
+        routing_assignee_name = None
+        if target_department in {"CLEANING", "SECURITY"} and body.routing_assignee_id is not None:
+            dept_role = "cleaning" if target_department == "CLEANING" else "security"
+            building_filter = (
+                or_(AccountRole.building_id.is_(None), AccountRole.building_id == record.building_id)
+                if dept_role == "cleaning"
+                else AccountRole.building_id == record.building_id
+            )
+            assignee = session.scalar(select(Account).join(AccountRole).where(
+                Account.id == body.routing_assignee_id,
+                Account.tenant_id == current_user.tenant_id,
+                Account.is_active.is_(True),
+                AccountRole.site_id == current_user.assert_active_site(),
+                AccountRole.effective_at(),
+                AccountRole.role == dept_role,
+                building_filter,
+            ))
+            if assignee is None:
+                raise scope_not_found()
+            routing_assignee_id = str(assignee.id)
+            routing_assignee_name = assignee.full_name
+        before = {
+            "status": record.status,
+            "priority": record.priority,
+            "owner_account_id": str(record.owner_account_id),
+            "routing_department": existing_handoff.get("routing_department"),
+        }
+        if body.category_id is not None:
+            category_id = session.scalar(select(ServiceCategory.id).where(
+                ServiceCategory.id == body.category_id, *category_scope(current_user, record.building_id),
+            ).with_for_update(read=True))
+            if category_id is None:
+                raise scope_not_found()
+            before["category_id"] = str(record.category_id)
+            record.category_id = category_id
         record.status = "TRIAGED"
         record.priority = body.priority
         record.owner_account_id = owner.id
+        updated_handoff = {
+            **existing_handoff,
+            "routing_department": target_department,
+            "routing_status": "ROUTED",
+            "routing_assignee_id": routing_assignee_id,
+            "routing_assignee_name": routing_assignee_name,
+            "routing_note": ((body.routing_note or "").strip() or None) if body.routing_note is not None
+                            else existing_handoff.get("routing_note") if target_department == previous_department else None,
+            "routing_rework_reason": None,
+        }
+        if target_department != previous_department:
+            updated_handoff["routing_started_at"] = None
+            updated_handoff["routing_resolved_at"] = None
+            updated_handoff["routing_result_summary"] = None
+            updated_handoff["routing_resolved_by_id"] = None
+            updated_handoff["routing_resolved_by_name"] = None
+        record.handoff = updated_handoff
         record.updated_by_id = current_user.account_id
         record.version += 1
+        after = {
+            "status": record.status,
+            "priority": record.priority,
+            "owner_account_id": str(owner.id),
+            "routing_department": target_department,
+        }
+        if body.category_id is not None:
+            after["category_id"] = str(record.category_id)
         audit(session, current_user, request, event_type="ServiceRequestTriaged", action="triage",
               resource_type="ServiceRequest", resource_id=record.id, building_id=record.building_id,
-              before=before, after={"status": record.status, "priority": record.priority,
-                                    "owner_account_id": str(record.owner_account_id)})
+              before=before, after=after)
         session.commit()
-        return _request_view(record)
+        return _request_view(record, owner_name=owner.full_name)
+
+
+@router.post("/service-requests/{request_id}/department-action", response_model=ServiceRequestView)
+def perform_service_request_department_action(
+    request: Request,
+    request_id: UUID,
+    body: DepartmentActionRequest,
+    current_user: UserContext = Depends(get_current_user_context),
+):
+    with request.app.state.database.get_session() as session:
+        record = scoped_service_request(session, current_user, request_id, lock=True)
+        routing = extract_routing(record)
+        dept = routing["routing_department"]
+        if dept not in NON_TECHNICAL_DEPARTMENTS:
+            raise AppError(
+                "ERR-ROUTING-DEPARTMENT",
+                "Thao tác này chỉ áp dụng cho yêu cầu CSKH xử lý trực tiếp hoặc đã chuyển sang Vệ sinh / An ninh.",
+                409,
+            )
+        if body.action == "REQUEST_REWORK":
+            current_user.assert_building_role(record.building_id, "cskh")
+            if dept not in {"CLEANING", "SECURITY"} or record.status != "RESOLVED":
+                raise AppError("ERR-STATE-TRANSITION", "Chỉ yêu cầu bộ phận làm lại khi đã có kết quả chờ kiểm tra.", 409)
+        else:
+            allowed_roles = DEPARTMENT_EXECUTION_ROLES[dept]
+            current_user.assert_building_role(record.building_id, *allowed_roles)
+            if record.link_type == "DUPLICATE":
+                raise AppError("ERR-DUPLICATE-RESOLVE", "Phản ánh trùng được xử lý theo phản ánh gốc.", 409)
+            if body.action == "START":
+                if dept not in {"CLEANING", "SECURITY"}:
+                    raise AppError("ERR-STATE-TRANSITION", "Yêu cầu CSKH xử lý trực tiếp không cần bước bắt đầu riêng.", 409)
+                if record.status not in {"TRIAGED", "IN_PROGRESS"} or routing["routing_status"] not in {"ROUTED", "REWORK", None}:
+                    raise AppError("ERR-STATE-TRANSITION", "Yêu cầu không ở trạng thái chờ bộ phận bắt đầu xử lý.", 409)
+            elif body.action == "RESOLVE":
+                if record.status not in {"TRIAGED", "IN_PROGRESS", "WAITING_INFO"}:
+                    raise AppError("ERR-STATE-TRANSITION", "Yêu cầu không còn ở trạng thái có thể ghi nhận kết quả.", 409)
+
+        require_version(record.version, body.expected_version)
+        now = utc_now()
+        existing_handoff = dict(record.handoff) if isinstance(record.handoff, dict) else {}
+        before = {"status": record.status, "routing_status": existing_handoff.get("routing_status")}
+
+        if body.action == "START":
+            record.status = "IN_PROGRESS"
+            updated_handoff = {
+                **existing_handoff,
+                "routing_status": "IN_PROGRESS",
+                "routing_started_at": now.isoformat(),
+                "routing_rework_reason": None,
+                "routing_assignee_id": existing_handoff.get("routing_assignee_id") or str(current_user.account_id),
+                "routing_assignee_name": existing_handoff.get("routing_assignee_name") or current_user.full_name,
+            }
+            event_type = "ServiceRequestDepartmentStarted"
+            action_name = "department_start"
+            audit_reason = None
+        elif body.action == "RESOLVE":
+            record.status = "RESOLVED"
+            record.resolved_at = now
+            end_sla_pauses(record, now)
+            updated_handoff = {
+                **existing_handoff,
+                "routing_status": "RESOLVED",
+                "routing_resolved_at": now.isoformat(),
+                "routing_result_summary": body.result_summary.strip(),
+                "routing_resolved_by_id": str(current_user.account_id),
+                "routing_resolved_by_name": current_user.full_name,
+                "routing_rework_reason": None,
+                "routing_assignee_id": existing_handoff.get("routing_assignee_id") or str(current_user.account_id),
+                "routing_assignee_name": existing_handoff.get("routing_assignee_name") or current_user.full_name,
+            }
+            event_type = "ServiceRequestDirectResolved" if dept == "CSKH_DIRECT" else "ServiceRequestDepartmentResolved"
+            action_name = "direct_resolve" if dept == "CSKH_DIRECT" else "department_resolve"
+            audit_reason = None
+        else:
+            reopen_service_request(session, current_user, request, record)
+            updated_handoff = reset_routed_result(existing_handoff, body.reason.strip())
+            event_type = "ServiceRequestDepartmentReworkRequested"
+            action_name = "department_rework"
+            audit_reason = body.reason.strip()
+
+        record.handoff = updated_handoff
+        record.updated_by_id = current_user.account_id
+        record.version += 1
+        audit(
+            session, current_user, request,
+            event_type=event_type,
+            action=action_name,
+            resource_type="ServiceRequest",
+            resource_id=record.id,
+            building_id=record.building_id,
+            before=before,
+            after={"status": record.status, "routing_department": dept, "routing_status": updated_handoff["routing_status"]},
+            reason=audit_reason,
+            occurred_at=now if body.action == "REQUEST_REWORK" else None,
+        )
+        session.commit()
+        category = session.scalar(select(ServiceCategory).where(
+            ServiceCategory.id == record.category_id, *current_user.scope_conditions(ServiceCategory),
+        ))
+        building = session.scalar(select(Building).where(
+            Building.id == record.building_id, Building.site_id == record.site_id,
+        ))
+        unit = session.scalar(select(Unit).where(
+            Unit.id == record.unit_id, Unit.building_id == record.building_id,
+        )) if record.unit_id is not None else None
+        directory = _account_directory(session, record.tenant_id, (record.owner_account_id, record.created_by_id))
+        return _request_view(
+            record,
+            category,
+            owner_name=_visible_owner_name(record, directory),
+            created_by_name=_visible_creator_name(record, directory, _can_read_resident_identity(current_user)),
+            building_name=building.name if building is not None else None,
+            unit_number=unit.unit_number if unit is not None else None,
+            workflow_events=_request_workflow_events(session, current_user, record),
+        )
 
 
 @router.post("/service-requests/{request_id}/work-orders", response_model=WorkOrderView, status_code=201)
@@ -625,12 +1249,27 @@ def create_work_order(
         current_user.assert_building_role(service_request.building_id, "cskh", "technical_lead")
         if body.recheck_id:
             current_user.assert_building_role(service_request.building_id, "cskh")
+        if not current_user.matching_grants(frozenset({"cskh"}), service_request.building_id):
+            if not can_technical_lead_view_request(session, current_user, service_request):
+                raise scope_not_found()
         replay = idempotency_replay(session, current_user, operation="work-order.create",
                                     key=idempotency_key, payload=payload)
         if replay:
             record = scoped_work_order(session, current_user, replay.resource_id)
             _assert_work_order_view(current_user, record)
             return _work_order_view(session, record)
+        routing_dept = extract_routing(service_request)["routing_department"]
+        if routing_dept in NON_TECHNICAL_DEPARTMENTS:
+            raise AppError(
+                "ERR-NON-TECHNICAL-ROUTING",
+                "Yêu cầu này đang chuyển bộ phận khác hoặc CSKH xử lý trực tiếp. Hãy đổi phân loại sang Kỹ thuật trước khi lập phiếu kỹ thuật.",
+                409,
+            )
+        if service_request.link_type == "DUPLICATE" and not body.recheck_id:
+            raise AppError("ERR-DUPLICATE-WORK-ORDER", "Lập phiếu giao việc trên phản ánh gốc đã liên kết.", 409)
+        if routing_dept is None:
+            existing_handoff = dict(service_request.handoff) if isinstance(service_request.handoff, dict) else {}
+            service_request.handoff = {**existing_handoff, "routing_department": "TECHNICAL", "routing_status": "ROUTED"}
         recheck = None
         description = body.description
         if body.recheck_id:
@@ -666,10 +1305,10 @@ def create_work_order(
             label=item.label.strip(),
             is_required=item.required,
         ) for position, item in enumerate(body.checklist, 1))
-        service_request.status = "IN_PROGRESS"
         if recheck:
-            service_request.resolved_at = None
-            service_request.closed_at = None
+            reopen_service_request(session, current_user, request, service_request)
+        else:
+            service_request.status = "IN_PROGRESS"
         service_request.updated_by_id = current_user.account_id
         service_request.version += 1
         source = {}
@@ -744,55 +1383,101 @@ def get_technical_offer(request: Request, work_order_id: UUID, assignment_id: UU
         assignment_candidate(session, current_user, row, lock=False)
         return {"id": row.id, "version": row.version, "code": order.code,
                 "title": order.title, "description": order.description,
-                "shift_ends_at": roster.data["ends_at"]}
+                "shift_ends_at": roster.data["ends_at"],
+                "assignment_skill_requirement": row.data.get(SKILL_SNAPSHOT)}
+
+
+def work_order_candidates(session, context, record, checked_at, *, include_eligibility):
+    statement = select(Account.id, Account.full_name).join(AccountRole, AccountRole.account_id == Account.id).where(
+        Account.tenant_id == context.tenant_id, Account.is_active.is_(True),
+        AccountRole.site_id == context.assert_active_site(),
+        AccountRole.effective_at(), AccountRole.role == "technician",
+    ).distinct().order_by(Account.full_name, Account.id)
+    if include_eligibility:
+        if record.status not in {"DRAFT", "ASSIGNED"}:
+            raise AppError("ERR-STATE-TRANSITION", "Công việc không thể phân công ở trạng thái hiện tại.", 409)
+        statement = statement.where(AccountRole.building_id == record.building_id)
+    candidates = []
+    for person in session.execute(statement).all():
+        identity = {"id": person.id, "full_name": person.full_name, "role": "technician"}
+        if not include_eligibility:
+            candidates.append(WorkOrderAssigneeView(**identity))
+            continue
+        try:
+            _, roster = prepare_direct_assignment(session, context, record, person.id, "WORK_ORDER", as_of=checked_at)
+        except AppError as error:
+            reason = error.message if error.status_code == 409 else "Hồ sơ hoặc quyền tại tòa nhà đã thay đổi."
+            candidates.append(WorkOrderAssigneeView(**identity, eligible=False, reason=reason))
+        else:
+            candidates.append(WorkOrderAssigneeView(**identity, eligible=True, shift_ends_at=roster.data["ends_at"]))
+    return candidates
+
+
+def is_unassigned_for_dispatch(session, record):
+    return record.status == "DRAFT" and record.assigned_to_id is None and not session.scalar(
+        select(work_order_assignment_pending()).select_from(WorkOrder).where(WorkOrder.id == record.id),
+    )
 
 
 @router.get("/work-orders/{work_order_id}/assignees", response_model=list[WorkOrderAssigneeView],
             response_model_exclude_unset=True)
 def list_work_order_assignees(
-    request: Request,
-    response: Response,
-    work_order_id: UUID,
-    include_eligibility: bool = False,
+    request: Request, response: Response, work_order_id: UUID, include_eligibility: bool = False,
     current_user: UserContext = Depends(get_current_user_context),
 ):
     response.headers["Cache-Control"] = "private, no-store"
     with request.app.state.database.get_session() as session:
         record = scoped_work_order(session, current_user, work_order_id)
         current_user.assert_building_role(record.building_id, "technical_lead")
-        statement = (
-            select(Account.id, Account.full_name)
-            .join(AccountRole, AccountRole.account_id == Account.id)
-            .where(
-                Account.tenant_id == current_user.tenant_id,
-                Account.is_active.is_(True),
-                AccountRole.site_id == current_user.assert_active_site(),
-                AccountRole.effective_at(), AccountRole.role == "technician",
-            )
-            .distinct()
-            .order_by(Account.full_name, Account.id)
-        )
-        if include_eligibility:
-            if record.status not in {"DRAFT", "ASSIGNED"}:
-                raise AppError("ERR-STATE-TRANSITION", "Công việc không thể phân công ở trạng thái hiện tại.", 409)
-            statement = statement.where(AccountRole.building_id == record.building_id)
         checked_at = utc_now()
-        people = session.execute(statement).all()
-        candidates = []
-        for person in people:
-            identity = {"id": person.id, "full_name": person.full_name, "role": "technician"}
-            if not include_eligibility:
-                candidates.append(WorkOrderAssigneeView(**identity))
-                continue
-            try:
-                _, roster = prepare_direct_assignment(session, current_user, record, person.id, "WORK_ORDER",
-                                                      as_of=checked_at)
-            except AppError as error:
-                reason = error.message if error.status_code == 409 else "Hồ sơ hoặc quyền tại tòa nhà đã thay đổi."
-                candidates.append(WorkOrderAssigneeView(**identity, eligible=False, reason=reason))
-            else:
-                candidates.append(WorkOrderAssigneeView(**identity, eligible=True, shift_ends_at=roster.data["ends_at"]))
+        candidates = work_order_candidates(session, current_user, record, checked_at, include_eligibility=include_eligibility)
+        if include_eligibility and request.app.state.settings.ai_dispatch_enabled and is_unassigned_for_dispatch(session, record):
+            add_dispatch_recommendations(session, current_user, record, candidates, checked_at)
+            token = make_dispatch_preview(current_user, record, candidates, request.app.state.settings.auth_secret())
+            if token:
+                next(person for person in candidates if person.recommendation is not None
+                     and person.recommendation.rank == 1).dispatch_preview = token
         return candidates
+
+
+@router.post("/ai/work-orders/{work_order_id}/recommend-assignees")
+def recommend_assignees(
+    request: Request, response: Response, work_order_id: UUID,
+    current_user: UserContext = Depends(get_current_user_context),
+):
+    response.headers["Cache-Control"] = "private, no-store"
+    with request.app.state.database.get_session() as session:
+        record = scoped_work_order(session, current_user, work_order_id)
+        current_user.assert_building_role(record.building_id, "technical_lead", "director", "admin")
+        now = utc_now()
+        target_context = session.execute(work_order_context_query().where(WorkOrder.id == record.id)).one()
+        deadline = work_deadline(target_context, now)
+        enabled = request.app.state.settings.ai_dispatch_enabled
+        candidates = []
+        if enabled and is_unassigned_for_dispatch(session, record):
+            candidates = work_order_candidates(session, current_user, record, now, include_eligibility=True)
+            add_dispatch_recommendations(session, current_user, record, candidates, now, target_context=target_context)
+        ranked = sorted((person for person in candidates if person.recommendation), key=lambda person: person.recommendation.rank)
+        return {"work_order_id": record.id, "enabled": enabled,
+                "sla_remaining_minutes": int((deadline - now).total_seconds() // 60) if deadline else None,
+                "dispatch_preview": make_dispatch_preview(current_user, record, ranked, request.app.state.settings.auth_secret()),
+                "recommendations": [{
+                    "account_id": person.id, "full_name": person.full_name, "shift_ends_at": person.shift_ends_at,
+                    **person.recommendation.model_dump(),
+                } for person in ranked]}
+
+
+@router.get("/ai/work-orders/dispatch-metrics")
+def get_dispatch_metrics(
+    request: Request, response: Response, building_id: UUID, period_days: int = Query(30, ge=1, le=90),
+    current_user: UserContext = Depends(get_current_user_context),
+):
+    from app.services.operational_control import building_scope
+
+    response.headers["Cache-Control"] = "private, no-store"
+    with request.app.state.database.get_session() as session:
+        building_scope(session, current_user, building_id, ("admin", "director", "technical_lead"))
+        return dispatch_metrics(session, current_user, building_id, utc_now(), period_days)
 
 
 @router.get("/work-orders/{work_order_id}/evidence", response_model=list[AttachmentView])
@@ -861,19 +1546,7 @@ def work_order_photo_check(
             Attachment.is_quarantined.is_(False), Attachment.mime_type.in_(tuple(IMAGE_FORMATS)),
             Attachment.size_bytes.between(1, MAX_EVIDENCE_BYTES),
         )
-        attachment = session.scalar(photo_query.where(Attachment.id == attachment_id))
-        if attachment is None:
-            raise scope_not_found()
-        previous = session.scalars(photo_query.where(
-            tuple_(Attachment.created_at, Attachment.id) < (attachment.created_at, attachment.id),
-        ).order_by(
-            (Attachment.sha256 == attachment.sha256).desc(), Attachment.created_at.desc(), Attachment.id.desc(),
-        ).limit(NEAR_DUPLICATE_LOOKBACK)).all()
-
-        def photo_source(row):
-            return ImageSource(row.id, row.version, row.storage_key, row.mime_type, row.size_bytes, row.sha256)
-
-        return photo_source(attachment), tuple(map(photo_source, previous))
+        return evidence_photo_snapshot(session, photo_query, attachment_id)
 
     with database.get_session() as session:
         snapshot = load_source(session, current_user)
@@ -914,6 +1587,11 @@ def assign_work_order(request: Request, work_order_id: UUID, body: WorkOrderAssi
         require_version(record.version, body.expected_version)
         if record.status not in {"DRAFT", "ASSIGNED"}:
             raise AppError("ERR-STATE-TRANSITION", "Công việc không thể phân công ở trạng thái hiện tại.", 409)
+        if body.expected_skill_rule_version is not None:
+            required, source = current_work_order_skill(session, record)
+            require_version(required.version if required else 0, body.expected_skill_rule_version)
+            if "expected_skill_source" in body.model_fields_set and source != body.expected_skill_source:
+                raise AppError("ERR-CONFLICT", "Loại thiết bị của phiếu đã thay đổi. Hãy tải lại rồi thử lại.", 409)
         assignee = session.scalar(select(Account).join(AccountRole).where(
             Account.id == body.assignee_id,
             Account.tenant_id == current_user.tenant_id,
@@ -923,6 +1601,15 @@ def assign_work_order(request: Request, work_order_id: UUID, body: WorkOrderAssi
         ))
         if assignee is None:
             raise scope_not_found()
+        evaluation = None
+        if is_unassigned_for_dispatch(session, record):
+            now = utc_now()
+            enabled = request.app.state.settings.ai_dispatch_enabled
+            candidates = work_order_candidates(session, current_user, record, now, include_eligibility=True)
+            workloads = add_dispatch_recommendations(session, current_user, record, candidates, now, rank_enabled=False)
+            ids = displayed_recommendations(current_user, record, body.dispatch_preview,
+                                             request.app.state.settings.auth_secret()) if enabled else []
+            evaluation = dispatch_decision_evidence(record, ids, workloads, assignee.id, now, enabled)
         from app.services.sad_work import queue_direct_assignment
         assignment = queue_direct_assignment(session, current_user, record, assignee.id, 'WORK_ORDER')
         before = {"status": record.status, "assigned_to_id": str(record.assigned_to_id) if record.assigned_to_id else None}
@@ -932,7 +1619,11 @@ def assign_work_order(request: Request, work_order_id: UUID, body: WorkOrderAssi
         assignment.data = {**assignment.data, 'target_version': record.version}
         audit(session, current_user, request, event_type="WorkOrderAssigned", action="assign",
               resource_type="WorkOrder", resource_id=record.id, building_id=record.building_id,
-              before=before, after={"status": record.status, "assigned_to_id": before['assigned_to_id'], "pending_assignee_id": str(assignee.id)})
+              before=before, after={"status": record.status, "assigned_to_id": before['assigned_to_id'],
+                                    "pending_assignee_id": str(assignee.id),
+                                    SKILL_SNAPSHOT: assignment.data.get(SKILL_SNAPSHOT),
+                                    SKILL_SOURCE: assignment.data.get(SKILL_SOURCE),
+                                    "dispatch_evaluation": evaluation})
         emit(session, current_user, request, event_type="WorkOrderAssigned",
              resource_type="WorkOrder", resource_id=record.id,
              payload={"pending_assignee_id": str(assignee.id), "acceptance_status": "PENDING"})
@@ -1393,7 +2084,7 @@ def accept_work_order(request: Request, work_order_id: UUID, body: WorkOrderAcce
         record.updated_by_id = current_user.account_id
         record.version += 1
         if parent is not None:
-            recalculate_request_state(session, parent, current_user)
+            recalculate_request_state(session, parent, current_user, request)
         else:
             from app.models.maintenance import MaintenanceOccurrence
             occurrence = session.scalar(select(MaintenanceOccurrence).where(
@@ -1476,7 +2167,7 @@ def cancel_work_order(request: Request, work_order_id: UUID, body: ReasonCommand
         record.updated_by_id = current_user.account_id
         record.version += 1
         if parent is not None:
-            recalculate_request_state(session, parent, current_user)
+            recalculate_request_state(session, parent, current_user, request)
         audit(session, current_user, request, event_type="WorkOrderCancelled", action="cancel",
               resource_type="WorkOrder", resource_id=record.id, building_id=record.building_id,
               before={"status": before}, after={"status": record.status},
@@ -1518,7 +2209,7 @@ def reopen_work_order(request: Request, work_order_id: UUID, body: ReasonCommand
         record.updated_by_id = current_user.account_id
         record.version += 1
         if parent is not None:
-            recalculate_request_state(session, parent, current_user)
+            recalculate_request_state(session, parent, current_user, request)
         audit(session, current_user, request, event_type="WorkOrderReopened", action="reopen",
               resource_type="WorkOrder", resource_id=record.id, building_id=record.building_id,
               before={"status": before}, after={"status": record.status, "version": record.version},
@@ -1541,7 +2232,7 @@ def close_work_order(request: Request, work_order_id: UUID, body: WorkOrderClose
         record.updated_by_id = current_user.account_id
         record.version += 1
         if parent is not None:
-            recalculate_request_state(session, parent, current_user)
+            recalculate_request_state(session, parent, current_user, request)
             if body.csat_score is not None:
                 parent.csat_score = body.csat_score
         audit(session, current_user, request, event_type="WorkOrderClosed", action="close",
@@ -1551,36 +2242,76 @@ def close_work_order(request: Request, work_order_id: UUID, body: WorkOrderClose
         return _work_order_view(session, record)
 
 
+def _duplicate_close_records(session, context, request_id, body):
+    visible = scoped_service_request(session, context, request_id)
+    context.assert_building_role(visible.building_id, "cskh")
+    linked_id = visible.linked_request_id
+    ids = {request_id, linked_id} if linked_id else {request_id}
+    locked = _lock_request_records(session, context, visible.building_id, ids)
+    record = locked[request_id]
+    require_version(record.version, body.expected_version)
+    linked = locked.get(linked_id)
+    if (record.link_type != "DUPLICATE" or linked is None or linked.id == record.id
+            or record.linked_request_id != linked.id or linked.linked_request_id is not None
+            or not can_mark_as_duplicate(session, record)):
+        raise AppError("ERR-DUPLICATE-CLOSE-STATE", "Phản ánh này không còn đủ điều kiện để đóng theo liên kết trùng.", 409)
+    require_version(linked.version, body.expected_linked_version)
+    if linked.status != "CLOSED":
+        raise AppError("ERR-DUPLICATE-ROOT-OPEN", "Chỉ được đóng phản ánh trùng sau khi phản ánh gốc đã đóng.", 409)
+    if session.scalar(select(open_request_complaints(record).exists())):
+        raise AppError("ERR-DUPLICATE-CLOSE-STATE", "Cần giải quyết khiếu nại trước khi đóng phản ánh trùng.", 409)
+    return record, linked
+
+
 @router.post("/service-requests/{request_id}/close", response_model=ServiceRequestView)
 def close_service_request(request: Request, request_id: UUID, body: ServiceRequestClose,
                           current_user: UserContext = Depends(get_current_user_context)):
     current_user.assert_role("cskh")
     with request.app.state.database.get_session() as session:
-        record = scoped_service_request(session, current_user, request_id, lock=True)
-        current_user.assert_building_role(record.building_id, "cskh")
-        require_version(record.version, body.expected_version)
-        if record.status != "RESOLVED":
-            raise AppError("ERR-STATE-TRANSITION", "Chỉ yêu cầu đã giải quyết mới được đóng.", 409)
+        linked = None
+        if body.expected_linked_version is not None:
+            record, linked = _duplicate_close_records(session, current_user, request_id, body)
+        else:
+            record = scoped_service_request(session, current_user, request_id, lock=True)
+            current_user.assert_building_role(record.building_id, "cskh")
+            require_version(record.version, body.expected_version)
+            if record.status != "RESOLVED":
+                raise AppError("ERR-STATE-TRANSITION", "Chỉ yêu cầu đã giải quyết mới được đóng.", 409)
         ensure_no_pending_recheck(session, current_user, record)
         summary = (body.resident_result or "").strip()
+        if linked is not None and record.unit_id is not None and len(summary) < 3:
+            raise AppError("ERR-DUPLICATE-RESULT", "Nhập kết quả riêng gửi cư dân của phản ánh trùng.", 422)
         recheck = resident_recheck_view(session, current_user, record)
         if recheck and recheck.state == "REDISPATCH":
             raise AppError("ERR-RECHECK-REDISPATCH", "Chuyển phiếu thay thế trước khi công bố kết quả.", 409)
-        if recheck and recheck.state == "ACCEPTED" and (not recheck.work_order_id or len(summary) < 3):
-            raise AppError("ERR-RECHECK-RESULT", "Cần nghiệm thu phiếu kiểm tra lại và nhập kết quả gửi cư dân.", 422)
-        if body.resident_photo_id is not None and (record.unit_id is None or not result_photo(session, current_user, record, body.resident_photo_id)):
-            raise AppError('ERR-RESULT-PHOTO', 'Chọn ảnh hợp lệ từ công việc đã nghiệm thu của yêu cầu này.', 422)
+        if recheck and recheck.state == "ACCEPTED":
+            routing = extract_routing(record)
+            routed_result = routing["routing_department"] in NON_TECHNICAL_DEPARTMENTS
+            ready = routing["routing_status"] == "RESOLVED" if routed_result else bool(recheck.work_order_id)
+            if not ready or len(summary) < 3:
+                raise AppError("ERR-RECHECK-RESULT", "Cần kết quả kiểm tra lại và nội dung công bố cho cư dân.", 422)
+        if body.resident_photo_id is not None:
+            photo = result_photo(session, current_user, record, body.resident_photo_id) if record.unit_id else None
+            if photo is None or (photo.cleaning_request_id is not None and verified_private_path(
+                request.app.state.settings.private_storage_path, photo.storage_key, photo.sha256, photo.size_bytes,
+            ) is None):
+                raise AppError('ERR-RESULT-PHOTO', 'Chọn ảnh hợp lệ thuộc kết quả hiện tại của yêu cầu này.', 422)
+        previous_status = record.status
         record.status = "CLOSED"
         record.closed_at = utc_now()
+        end_sla_pauses(record, record.closed_at)
+        if linked is not None:
+            record.resolved_at = record.resolved_at or record.closed_at
         record.csat_score = body.csat_score
         record.updated_by_id = current_user.account_id
         record.version += 1
         audit(session, current_user, request, event_type="ServiceRequestClosed", action="close",
               resource_type="ServiceRequest", resource_id=record.id, building_id=record.building_id,
-              before={"status": "RESOLVED"}, after={"status": record.status,
+              before={"status": previous_status}, after={"status": record.status,
                   "csat_score": record.csat_score, "closed_at": record.closed_at.isoformat(),
                   "resident_result": summary or None,
-                  "resident_photo_id": str(body.resident_photo_id) if body.resident_photo_id else None})
+                     "resident_photo_id": str(body.resident_photo_id) if body.resident_photo_id else None}
+              | ({"linked_request_id": str(linked.id), "linked_request_version": linked.version} if linked else {}))
         notify_request_followup(session, current_user, request, record, RESULT_NOTICE)
         session.commit()
         return _request_view(record)

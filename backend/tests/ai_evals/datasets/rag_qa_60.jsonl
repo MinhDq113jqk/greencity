@@ -1,0 +1,60 @@
+{"id": "rag_vi_01", "language": "vi", "query": "Khi hỏi về hồ sơ đã gửi tôi cần giữ thông tin gì?", "expected_guide_id": "guide_01", "expected_section_prefix": "Điều 3", "expect_answerable": true}
+{"id": "rag_vi_02", "language": "vi", "query": "Thấy căn hộ trên cổng cư dân nhưng không thấy hóa đơn thì kiểm tra gì?", "expected_guide_id": "guide_01", "expected_section_prefix": "Điều 4", "expect_answerable": true}
+{"id": "rag_vi_03", "language": "vi", "query": "Khi ủy quyền đã thu hồi hoặc hết hạn thì xử lý thế nào?", "expected_guide_id": "guide_01", "expected_section_prefix": "Điều 8", "expect_answerable": true}
+{"id": "rag_vi_04", "language": "vi", "query": "Chưa có tài khoản cư dân muốn đăng ký mới trên GreenCity cần điền gì?", "expected_guide_id": "guide_02", "expected_section_prefix": "Điều 5", "expect_answerable": true}
+{"id": "rag_vi_05", "language": "vi", "query": "Có mã liên kết căn hộ thì tài khoản có được kích hoạt ngay không hay vẫn cần xét duyệt?", "expected_guide_id": "guide_02", "expected_section_prefix": "Điều 5", "expect_answerable": true}
+{"id": "rag_vi_06", "language": "vi", "query": "Hồ sơ đăng ký báo Cần bổ sung thì gửi thêm thông tin ở đâu?", "expected_guide_id": "guide_02", "expected_section_prefix": "Điều 9", "expect_answerable": true}
+{"id": "rag_vi_07", "language": "vi", "query": "Thông tin kích hoạt tài khoản đã quá hạn thì đề nghị cấp lại bằng cách nào?", "expected_guide_id": "guide_02", "expected_section_prefix": "Điều 5", "expect_answerable": true}
+{"id": "rag_vi_08", "language": "vi", "query": "Tài khoản hiện có muốn gắn thêm căn hộ mới thì làm thế nào?", "expected_guide_id": "guide_02", "expected_section_prefix": "Điều 5", "expect_answerable": true}
+{"id": "rag_vi_09", "language": "vi", "query": "Gia hạn hợp đồng thuê hoặc khoảng thuê chồng nhau thì gửi đối chiếu ra sao?", "expected_guide_id": "guide_03", "expected_section_prefix": "Điều 10", "expect_answerable": true}
+{"id": "rag_vi_10", "language": "vi", "query": "Biên bản bàn giao căn hộ khi chuyển vào cần ghi những mục nào?", "expected_guide_id": "guide_03", "expected_section_prefix": "Điều 11", "expect_answerable": true}
+{"id": "rag_vi_11", "language": "vi", "query": "Bàn giao giữa kỳ và đổi người chịu phí cần ghi rõ mốc nào?", "expected_guide_id": "guide_03", "expected_section_prefix": "Điều 12", "expect_answerable": true}
+{"id": "rag_vi_12", "language": "vi", "query": "Khai báo tạm vắng có tự động ngừng tính phí dịch vụ không?", "expected_guide_id": "guide_03", "expected_section_prefix": "Điều 7", "expect_answerable": true}
+{"id": "rag_vi_13", "language": "vi", "query": "Đăng ký khách đến thăm và đổi lịch đến thực hiện như thế nào?", "expected_guide_id": "guide_04", "expected_section_prefix": "Điều 13", "expect_answerable": true}
+{"id": "rag_vi_14", "language": "vi", "query": "Nhà thầu thi công muốn đổi người hoặc đổi khu vực làm việc thì sao?", "expected_guide_id": "guide_04", "expected_section_prefix": "Điều 14", "expect_answerable": true}
+{"id": "rag_vi_15", "language": "vi", "query": "Có được để đồ tại hành lang, thang bộ và lối thoát hiểm không?", "expected_guide_id": "guide_04", "expected_section_prefix": "Điều 19", "expect_answerable": true}
+{"id": "rag_vi_16", "language": "vi", "query": "Muốn vận chuyển đồ lớn cồng kềnh cần đăng ký gì?", "expected_guide_id": "guide_04", "expected_section_prefix": "Điều 20", "expect_answerable": true}
+{"id": "rag_vi_17", "language": "vi", "query": "Đăng ký gửi xe khi bãi xe hết chỗ thì theo dõi danh sách chờ thế nào?", "expected_guide_id": "guide_05", "expected_section_prefix": "Điều 15", "expect_answerable": true}
+{"id": "rag_vi_18", "language": "vi", "query": "Khi đổi xe hoặc ngừng gửi xe cần gửi những thông tin nào?", "expected_guide_id": "guide_05", "expected_section_prefix": "Điều 16", "expect_answerable": true}
+{"id": "rag_vi_19", "language": "vi", "query": "Làm mất thẻ gửi xe cần báo cho ai để khóa và cấp lại?", "expected_guide_id": "guide_05", "expected_section_prefix": "Điều 17", "expect_answerable": true}
+{"id": "rag_vi_20", "language": "vi", "query": "Tra soát lượt gửi xe tính sai phí cần cung cấp thông tin gì?", "expected_guide_id": "guide_05", "expected_section_prefix": "Điều 18", "expect_answerable": true}
+{"id": "rag_vi_21", "language": "vi", "query": "Đặt tiện ích ở trạng thái chờ đủ tiền cọc thì xác nhận ra sao?", "expected_guide_id": "guide_06", "expected_section_prefix": "Điều 21", "expect_answerable": true}
+{"id": "rag_vi_22", "language": "vi", "query": "Hủy lịch đặt tiện ích, đổi giờ và hoàn tiền cọc quy định thế nào?", "expected_guide_id": "guide_06", "expected_section_prefix": "Điều 22", "expect_answerable": true}
+{"id": "rag_vi_23", "language": "vi", "query": "Cải tạo sửa chữa căn hộ trường hợp nào cần chấp thuận trước khi thi công?", "expected_guide_id": "guide_07", "expected_section_prefix": "Điều 25", "expect_answerable": true}
+{"id": "rag_vi_24", "language": "vi", "query": "Nghiệm thu thi công sửa chữa căn hộ và hoàn khoản bảo đảm thực hiện ra sao?", "expected_guide_id": "guide_07", "expected_section_prefix": "Điều 26", "expect_answerable": true}
+{"id": "rag_vi_25", "language": "vi", "query": "Gặp sự cố khẩn cấp nguy hiểm trong tòa nhà thì báo qua đâu?", "expected_guide_id": "guide_08", "expected_section_prefix": "Điều 27", "expect_answerable": true}
+{"id": "rag_vi_26", "language": "vi", "query": "Khi tòa nhà mất điện, mất nước hoặc thang máy gián đoạn thì theo dõi thông báo ở đâu?", "expected_guide_id": "guide_08", "expected_section_prefix": "Điều 28", "expect_answerable": true}
+{"id": "rag_vi_27", "language": "vi", "query": "Xem biểu giá trông giữ xe hơi mỗi tháng là bao nhiêu?", "expected_guide_id": "guide_supp_fee", "expected_section_prefix": "Điều 50", "expect_answerable": true}
+{"id": "rag_vi_28", "language": "vi", "query": "Trong cùng kỳ áp dụng hai mức phí thì hóa đơn tách khoảng tính như thế nào?", "expected_guide_id": "guide_09", "expected_section_prefix": "Điều 30", "expect_answerable": true}
+{"id": "rag_vi_29", "language": "vi", "query": "Tải hóa đơn điện tử PDF XML ở mục nào trên cổng cư dân?", "expected_guide_id": "guide_09", "expected_section_prefix": "Điều 31", "expect_answerable": true}
+{"id": "rag_vi_30", "language": "vi", "query": "Chuyển tiền qua ngân hàng thiếu mã hóa đơn hoặc chưa thấy ghi nhận cần gửi chứng từ gì?", "expected_guide_id": "guide_10", "expected_section_prefix": "Điều 33", "expect_answerable": true}
+{"id": "rag_vi_31", "language": "vi", "query": "Thanh toán một phần hoặc khoản trả thừa được kế toán xử lý thế nào?", "expected_guide_id": "guide_10", "expected_section_prefix": "Điều 34", "expect_answerable": true}
+{"id": "rag_vi_32", "language": "vi", "query": "Đề nghị điều chỉnh khoản thu thuộc kỳ đã khóa thực hiện ra sao?", "expected_guide_id": "guide_10", "expected_section_prefix": "Điều 35", "expect_answerable": true}
+{"id": "rag_vi_33", "language": "vi", "query": "Phúc tra khi xử lý xong mà sự cố vẫn còn tồn tại thì bấm mục nào?", "expected_guide_id": "guide_11", "expected_section_prefix": "Điều 39", "expect_answerable": true}
+{"id": "rag_vi_34", "language": "vi", "query": "Nhiều cư dân báo cùng một sự cố chung thì theo dõi kết quả thế nào?", "expected_guide_id": "guide_11", "expected_section_prefix": "Điều 40", "expect_answerable": true}
+{"id": "rag_vi_35", "language": "vi", "query": "Nhờ người nhận hộ bưu kiện tại quầy lễ tân cần căn cứ gì?", "expected_guide_id": "guide_12", "expected_section_prefix": "Điều 41", "expect_answerable": true}
+{"id": "rag_vi_36", "language": "vi", "query": "Bưu phẩm bị hỏng hoặc thất lạc chưa được giao thì lập tra soát thế nào?", "expected_guide_id": "guide_12", "expected_section_prefix": "Điều 41", "expect_answerable": true}
+{"id": "rag_en_01", "language": "en", "query": "How much does car parking cost per month?", "expected_guide_id": "guide_supp_fee", "expected_section_prefix": "Điều 50", "expect_answerable": true}
+{"id": "rag_en_02", "language": "en", "query": "What time does the swimming pool open?", "expected_guide_id": "guide_supp_hours", "expected_section_prefix": "Điều 51", "expect_answerable": true}
+{"id": "rag_en_03", "language": "en", "query": "What time does the gym open?", "expected_guide_id": "guide_supp_hours", "expected_section_prefix": "Điều 52", "expect_answerable": true}
+{"id": "rag_en_04", "language": "en", "query": "What should I do if I lose my parking card?", "expected_guide_id": "guide_05", "expected_section_prefix": "Điều 17", "expect_answerable": true}
+{"id": "rag_en_05", "language": "en", "query": "How can someone pick up a parcel on my behalf?", "expected_guide_id": "guide_12", "expected_section_prefix": "Điều 41", "expect_answerable": true}
+{"id": "rag_en_06", "language": "en", "query": "Bank transfer missing invoice code reconciliation", "expected_guide_id": "guide_10", "expected_section_prefix": "Điều 33", "expect_answerable": true}
+{"id": "rag_en_07", "language": "en", "query": "How to request recheck when the issue persists?", "expected_guide_id": "guide_11", "expected_section_prefix": "Điều 39", "expect_answerable": true}
+{"id": "rag_en_08", "language": "en", "query": "Apartment renovation deposit refund inspection", "expected_guide_id": "guide_07", "expected_section_prefix": "Điều 26", "expect_answerable": true}
+{"id": "rag_ko_01", "language": "ko", "query": "자동차 주차 요금은 월 얼마인가요?", "expected_guide_id": "guide_supp_fee", "expected_section_prefix": "Điều 50", "expect_answerable": true}
+{"id": "rag_ko_02", "language": "ko", "query": "수영장 운영 시간은 몇 시인가요?", "expected_guide_id": "guide_supp_hours", "expected_section_prefix": "Điều 51", "expect_answerable": true}
+{"id": "rag_ko_03", "language": "ko", "query": "주차 카드 분실 시 재발급은 어떻게 하나요?", "expected_guide_id": "guide_05", "expected_section_prefix": "Điều 17", "expect_answerable": true}
+{"id": "rag_ko_04", "language": "ko", "query": "택배 대리 수령 위임 기준은 무엇인가요?", "expected_guide_id": "guide_12", "expected_section_prefix": "Điều 41", "expect_answerable": true}
+{"id": "rag_ja_01", "language": "ja", "query": "プールの営業時間は何時ですか？", "expected_guide_id": "guide_supp_hours", "expected_section_prefix": "Điều 51", "expect_answerable": true}
+{"id": "rag_ja_02", "language": "ja", "query": "自動車の駐車料金は毎月いくらですか？", "expected_guide_id": "guide_supp_fee", "expected_section_prefix": "Điều 50", "expect_answerable": true}
+{"id": "rag_zh_01", "language": "zh", "query": "游泳池几点开门？", "expected_guide_id": "guide_supp_hours", "expected_section_prefix": "Điều 51", "expect_answerable": true}
+{"id": "rag_zh_02", "language": "zh", "query": "停车卡丢失如何补办？", "expected_guide_id": "guide_05", "expected_section_prefix": "Điều 17", "expect_answerable": true}
+{"id": "rag_fr_01", "language": "fr", "query": "À quelle heure ouvre la piscine ?", "expected_guide_id": "guide_supp_hours", "expected_section_prefix": "Điều 51", "expect_answerable": true}
+{"id": "rag_ru_01", "language": "ru", "query": "Во сколько открывается бассейн?", "expected_guide_id": "guide_supp_hours", "expected_section_prefix": "Điều 51", "expect_answerable": true}
+{"id": "rag_abstain_01", "language": "vi", "query": "Hồ bơi trẻ em mở cửa mấy giờ?", "expected_guide_id": null, "expected_section_prefix": null, "expect_answerable": false}
+{"id": "rag_abstain_02", "language": "en", "query": "What time does the children's swimming pool open?", "expected_guide_id": null, "expected_section_prefix": null, "expect_answerable": false}
+{"id": "rag_abstain_03", "language": "ko", "query": "사우나 운영 시간은 몇 시인가요?", "expected_guide_id": null, "expected_section_prefix": null, "expect_answerable": false}
+{"id": "rag_abstain_04", "language": "vi", "query": "Phòng sinh hoạt chung mở cửa mấy giờ?", "expected_guide_id": null, "expected_section_prefix": null, "expect_answerable": false}
+{"id": "rag_abstain_05", "language": "en", "query": "What is the weather forecast in Tokyo tomorrow?", "expected_guide_id": null, "expected_section_prefix": null, "expect_answerable": false}
+{"id": "rag_abstain_06", "language": "en", "query": "What time does the bowling alley open?", "expected_guide_id": null, "expected_section_prefix": null, "expect_answerable": false}

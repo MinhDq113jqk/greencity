@@ -6,7 +6,7 @@ import sys
 from app.core.config import Settings
 
 
-EXPECTED_SCHEMA_REVISION = "0034_utility_alerts"
+EXPECTED_SCHEMA_REVISION = "0042"
 
 
 def validate_runtime(settings: Settings | None = None) -> dict[str, object]:

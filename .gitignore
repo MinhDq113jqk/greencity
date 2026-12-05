@@ -4,6 +4,9 @@ documents/*
 !documents/greencity-project/
 !documents/greencity-project/**
 documents/greencity-project/~$*
+!documents/MASTER_DOCUMENT_REPOSITORY_KHU_DO_THI/
+!documents/MASTER_DOCUMENT_REPOSITORY_KHU_DO_THI/**
+documents/MASTER_DOCUMENT_REPOSITORY_KHU_DO_THI/**/~$*
 
 # Microsoft Office temporary files
 ~$*
@@ -69,3 +72,4 @@ documents/greencity-project/DATA_SOURCE_MANIFEST.json
 
 # Local work files and submission-data reports may contain row-level metadata.
 .local/
+backend/tests/ai_evals/reports/

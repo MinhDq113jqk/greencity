@@ -103,6 +103,19 @@ class CleaningTaskListResponse(BaseModel):
     items: list[CleaningTaskView]
 
 
+class CleaningEvidenceView(ApiModel):
+    id: UUID
+    original_name: str
+    mime_type: Literal["image/jpeg", "image/png"]
+    size_bytes: int
+
+
+class CleaningEvidenceList(BaseModel):
+    items: list[CleaningEvidenceView]
+    can_upload: bool
+    can_check: bool
+
+
 class CleaningShiftView(ApiModel):
     id: UUID
     route_id: UUID
@@ -337,3 +350,4 @@ class SecurityDashboardView(BaseModel):
     shifts: list[SecurityShiftView]
     exceptions: list[PatrolWindowView]
     incidents: list[SecurityIncidentView]
+    handoff_draft_enabled: bool = False

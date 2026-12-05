@@ -37,6 +37,10 @@ class ImportRun(IdentityTimestampMixin, Base):
             ondelete="CASCADE",
         ),
         CheckConstraint(
+            "target_kind IN ('UNITS','RESIDENTS')",
+            name="target_kind_allowed",
+        ),
+        CheckConstraint(
             "mode IN ('PARTIAL','ALL_OR_NOTHING')",
             name="mode_allowed",
         ),
@@ -55,6 +59,7 @@ class ImportRun(IdentityTimestampMixin, Base):
         ),
         CheckConstraint("version >= 1", name="version_positive"),
         Index("ix_import_runs_scope_status", "tenant_id", "site_id", "building_id", "status"),
+        Index("ix_import_runs_scope_kind", "tenant_id", "site_id", "building_id", "target_kind", "status"),
         Index("ix_import_runs_source_sha256", "tenant_id", "site_id", "building_id", "source_sha256"),
         Index("ix_import_runs_created_by_id", "created_by_id"),
     )
@@ -67,6 +72,7 @@ class ImportRun(IdentityTimestampMixin, Base):
     created_by_id: Mapped[UUID] = mapped_column(
         ForeignKey("greencity.accounts.id", ondelete="RESTRICT"), nullable=False,
     )
+    target_kind: Mapped[str] = mapped_column(String(24), nullable=False, default="UNITS", server_default="UNITS")
     mode: Mapped[str] = mapped_column(String(20), nullable=False)
     status: Mapped[str] = mapped_column(String(20), nullable=False, default="UPLOADED")
     source_filename: Mapped[str] = mapped_column(String(255), nullable=False)

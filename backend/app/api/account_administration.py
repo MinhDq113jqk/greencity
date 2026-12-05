@@ -1,11 +1,12 @@
 """Invitations have a separate purpose, expiry, verification and one-time use."""
+from collections import defaultdict
 import hashlib
 import hmac
 import secrets
 from datetime import datetime, timedelta
 from uuid import UUID
-from fastapi import APIRouter, Depends, Header, Request
-from sqlalchemy import delete, select, update
+from fastapi import APIRouter, Depends, Header, Query, Request
+from sqlalchemy import delete, func, or_, select, update
 from app.core.exceptions import AppError
 from app.core.policy import UserContext, get_current_user_context, scope_not_found
 from app.core.security import hash_password
@@ -29,12 +30,56 @@ def tenant_admin(session, context):
 
 
 @router.get('/control/accounts')
-def accounts(request: Request, context: UserContext = Depends(get_current_user_context)):
+def accounts(
+    request: Request,
+    q: str | None = Query(default=None, max_length=120),
+    page: int = Query(default=1, ge=1, le=10000),
+    page_size: int = Query(default=50, ge=1, le=200),
+    context: UserContext = Depends(get_current_user_context),
+):
     with request.app.state.database.get_session() as session:
         tenant_admin(session, context)
-        rows = session.scalars(select(Account).where(Account.tenant_id == context.tenant_id).order_by(Account.username).limit(200)).all()
-        return {'items': [{'id': r.id, 'username': r.username, 'full_name': r.full_name, 'is_active': r.is_active, 'session_version': r.session_version, 'person_id': r.person_id,
-            'roles': [{'role': x.role, 'site_id': x.site_id, 'building_id': x.building_id, 'valid_from': x.valid_from, 'valid_to': x.valid_to} for x in session.scalars(select(AccountRole).where(AccountRole.account_id == r.id))]} for r in rows]}
+        query = select(Account).where(Account.tenant_id == context.tenant_id)
+        if q and q.strip():
+            needle = q.strip().replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
+            query = query.where(or_(
+                Account.username.ilike(f"%{needle}%", escape="\\"),
+                Account.full_name.ilike(f"%{needle}%", escape="\\"),
+            ))
+        total = session.scalar(select(func.count()).select_from(query.subquery())) or 0
+        rows = session.scalars(
+            query.order_by(Account.username, Account.id)
+            .offset((page - 1) * page_size)
+            .limit(page_size)
+        ).all()
+        account_ids = [r.id for r in rows]
+        roles_by_account: dict[UUID, list[dict]] = defaultdict(list)
+        if account_ids:
+            for role_row in session.scalars(
+                select(AccountRole).where(AccountRole.account_id.in_(account_ids)).order_by(AccountRole.account_id, AccountRole.role)
+            ):
+                roles_by_account[role_row.account_id].append({
+                    'role': role_row.role,
+                    'site_id': role_row.site_id,
+                    'building_id': role_row.building_id,
+                    'valid_from': role_row.valid_from,
+                    'valid_to': role_row.valid_to,
+                })
+        return {
+            'items': [{
+                'id': r.id,
+                'username': r.username,
+                'full_name': r.full_name,
+                'is_active': r.is_active,
+                'session_version': r.session_version,
+                'person_id': r.person_id,
+                'roles': roles_by_account.get(r.id, []),
+            } for r in rows],
+            'page': page,
+            'page_size': page_size,
+            'total': total,
+            'has_more': page * page_size < total,
+        }
 
 
 @router.get('/control/invitations')

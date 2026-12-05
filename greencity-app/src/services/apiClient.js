@@ -49,8 +49,11 @@ function assertUserInfo(user, correlationId = '') {
 }
 
 function assertServiceRequestList(payload, correlationId = '') {
+  const validStatusCounts = payload?.status_counts === undefined || payload?.status_counts === null
+    || (typeof payload.status_counts === 'object' && !Array.isArray(payload.status_counts)
+      && Object.values(payload.status_counts).every(value => Number.isInteger(value) && value >= 0));
   if (!payload || !Array.isArray(payload.items) || !Number.isInteger(payload.page)
-    || !Number.isInteger(payload.page_size) || !Number.isInteger(payload.total)) {
+    || !Number.isInteger(payload.page_size) || !Number.isInteger(payload.total) || !validStatusCounts) {
     throw new ApiError('Phản hồi danh sách yêu cầu không đúng định dạng.', {
       code: 'ERR-INVALID-RESPONSE', correlationId,
     });
@@ -120,9 +123,15 @@ function assertWorkOrder(payload, correlationId = '') {
 }
 
 function assertWorkOrderAssignees(payload, correlationId = '', includeEligibility = false) {
-  const roles = new Set(['cskh', 'technical_lead', 'technician']);
+  const roles = new Set(['cskh', 'technical_lead', 'technician', 'cleaning', 'security']);
+  const validRecommendation = item => {
+    const info = item.recommendation;
+    return info == null || (item.eligible === true && [1, 2, 3].includes(info.rank)
+      && Number.isInteger(info.active_orders) && info.active_orders >= 0
+      && Number.isInteger(info.pending_offers) && info.pending_offers >= 0);
+  };
   if (!Array.isArray(payload) || !payload.every(item => item && typeof item.id === 'string'
-    && typeof item.full_name === 'string' && roles.has(item.role)
+    && typeof item.full_name === 'string' && roles.has(item.role) && validRecommendation(item)
     && (!includeEligibility || (typeof item.eligible === 'boolean' && (item.eligible
       ? typeof item.shift_ends_at === 'string' && Number.isFinite(Date.parse(item.shift_ends_at))
       : typeof item.reason === 'string' && item.reason.trim().length > 0))))) {
@@ -520,6 +529,20 @@ function assertCleaningChecklist(item, correlationId = '') {
   return item;
 }
 
+function assertPhotoAssessment(payload, correlationId) {
+  const codes = ['UNREADABLE', 'TOO_DARK', 'LOW_DETAIL', 'EXACT_DUPLICATE', 'POSSIBLE_DUPLICATE'];
+  if (!Array.isArray(payload?.issues) || !payload.issues.every(issue => codes.includes(issue))
+    || (payload.compared_photo_id !== null && typeof payload.compared_photo_id !== 'string')) {
+    throw new ApiError('Máy chủ trả về kết quả kiểm tra ảnh không hợp lệ.', { code: 'ERR-INVALID-RESPONSE', correlationId });
+  }
+  return payload;
+}
+
+const isEvidencePhoto = item => typeof item?.id === 'string' && typeof item.original_name === 'string'
+  && ['image/jpeg', 'image/png'].includes(item.mime_type) && Number.isInteger(item.size_bytes) && item.size_bytes > 0;
+const isCleaningRequestPhoto = item => isEvidencePhoto(item) && typeof item.round_started_at === 'string'
+  && Number.isFinite(Date.parse(item.round_started_at)) && typeof item.current_round === 'boolean';
+
 function assertCleaningTask(payload, correlationId = '') {
   const statuses = new Set(['PLANNED', 'ASSIGNED', 'IN_PROGRESS', 'SUBMITTED', 'ACCEPTED', 'MISSED', 'REWORK_REQUIRED', 'CANCELLED']);
   const requiredStrings = ['id', 'shift_id', 'route_id', 'route_code', 'route_name', 'area_id', 'area_code', 'area_name', 'tenant_id', 'site_id', 'building_id', 'status', 'scheduled_start_at', 'scheduled_end_at'];
@@ -771,9 +794,14 @@ function assertDashboardView(payload, correlationId = '') {
   return payload;
 }
 
+const briefSnapshotMetrics = ['sla_overdue', 'maintenance_due', 'open_incidents', 'ar_debt'];
+const briefWeeklyMetrics = ['weekly_cleaning_task_rework', 'weekly_cleaning_request_rework'];
+const briefAdditionalMetrics = ['sla_overdue_rate', 'weekly_request_increase', 'weekly_debt_recovery', 'weekly_high_incidents'];
+const briefRateMetrics = new Set(['sla_overdue_rate', 'weekly_debt_recovery']);
+const dashboardSourceMetrics = new Set([...briefSnapshotMetrics, ...briefWeeklyMetrics, ...briefAdditionalMetrics, 'cleaning_rework']);
+
 function assertDashboardDrillDownItem(item, correlationId = '') {
-  const metrics = new Set(['sla_overdue', 'maintenance_due', 'cleaning_rework', 'open_incidents', 'ar_debt']);
-  if (!item || typeof item.metric !== 'string' || !metrics.has(item.metric)
+  if (!item || !dashboardSourceMetrics.has(item.metric)
     || typeof item.resource_type !== 'string' || typeof item.resource_id !== 'string'
     || typeof item.building_id !== 'string' || typeof item.reference !== 'string'
     || typeof item.title !== 'string' || typeof item.occurred_at !== 'string'
@@ -784,8 +812,9 @@ function assertDashboardDrillDownItem(item, correlationId = '') {
 }
 
 function assertDashboardDrillDownResponse(payload, correlationId = '') {
-  const metrics = new Set(['sla_overdue', 'maintenance_due', 'cleaning_rework', 'open_incidents', 'ar_debt']);
-  if (!payload || typeof payload.as_of !== 'string' || !metrics.has(payload.metric) || !Array.isArray(payload.items)) {
+  if (!payload || typeof payload.as_of !== 'string' || !dashboardSourceMetrics.has(payload.metric) || !Array.isArray(payload.items)
+    || (briefRateMetrics.has(payload.metric) && ![payload.numerator, payload.denominator]
+      .every(value => typeof value === 'string' && /^\d+$/.test(value)))) {
     throw new ApiError('Phản hồi danh sách Drill-down không đúng định dạng.', { code: 'ERR-INVALID-RESPONSE', correlationId });
   }
   payload.items.forEach(item => assertDashboardDrillDownItem(item, correlationId));
@@ -967,12 +996,51 @@ export function createApiClient({
     async downloadDocumentBundle(documentIds, unitId, { signal } = {}) {
       return downloadFile('/portal/control/documents/bundle', { signal, fallbackFilename: 'ho-so.zip', body: { document_ids: documentIds, unit_id: unitId || null } });
     },
+    async summarizeCommunitySurvey(contentId, buildingId, { signal } = {}) {
+      const query = buildingId ? `?${new URLSearchParams({ building_id: buildingId })}` : '';
+      const { payload, correlationId } = await request(`/ai/community/${encodeURIComponent(contentId)}/summarize-responses${query}`,
+        { method: 'POST', signal });
+      if (!['MODEL', 'RULES', 'INSUFFICIENT'].includes(payload?.mode) || !Number.isInteger(payload.responses)
+        || !Number.isInteger(payload.comments) || !Array.isArray(payload.options) || !Array.isArray(payload.topics)
+        || !Array.isArray(payload.representatives) || !payload.tones) {
+        throw new ApiError('Không đọc được bản tổng hợp khảo sát.', { code: 'ERR-INVALID-RESPONSE', correlationId });
+      }
+      return payload;
+    },
+
     async portalGet(path, params = {}, { signal } = {}) {
       if (!/^\/[a-z0-9/_-]+$/.test(path)) throw new TypeError('Invalid portal path');
       const query = new URLSearchParams(Object.entries(params).filter(([, value]) => value !== undefined && value !== null && value !== '').map(([key, value]) => [key, String(value)]));
       const result = await request(`/portal${path}${query.size ? `?${query}` : ''}`, { signal });
       if (!result.payload || typeof result.payload !== 'object') throw new ApiError('Không đọc được dữ liệu cổng cư dân.', { code: 'ERR-INVALID-RESPONSE', correlationId: result.correlationId });
       return result.payload;
+    },
+
+    async getLeaseCheckOptions(dossierId, { signal } = {}) {
+      const { payload, correlationId } = await request(`/ai/dossiers/${encodeURIComponent(dossierId)}/preflight-check`, { signal });
+      if (typeof payload?.enabled !== 'boolean' || !Array.isArray(payload.documents)
+        || !payload.documents.every(item => typeof item?.id === 'string' && typeof item.title === 'string'
+          && Number.isInteger(item.content_version) && item.content_version > 0)) {
+        throw new ApiError('Không đọc được danh sách ảnh hợp đồng.', { code: 'ERR-INVALID-RESPONSE', correlationId });
+      }
+      return payload;
+    },
+
+    async checkLeaseDocument(dossierId, documentId, expectedVersion, { signal } = {}) {
+      const { payload, correlationId } = await request(`/ai/dossiers/${encodeURIComponent(dossierId)}/preflight-check`, {
+        method: 'POST', body: { document_id: documentId, expected_dossier_version: expectedVersion }, signal,
+      });
+      const fields = ['valid_from', 'valid_to'];
+      const validDate = value => value === null || (typeof value === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(value));
+      if (payload?.dossier_id !== dossierId || payload.document_id !== documentId || payload.dossier_version !== expectedVersion
+        || ![null, 'IMAGE_UNREADABLE', 'DOCUMENT_NOT_CONFIRMED', 'INVALID_DATES'].includes(payload.reason)
+        || !Array.isArray(payload.checks) || payload.checks.length !== fields.length
+        || !fields.every(field => payload.checks.some(check => check?.field === field
+          && ['MATCH', 'MISMATCH', 'MISSING', 'UNREADABLE'].includes(check.status)
+          && validDate(check.declared) && validDate(check.observed)))) {
+        throw new ApiError('Không đọc được kết quả kiểm tra hợp đồng.', { code: 'ERR-INVALID-RESPONSE', correlationId });
+      }
+      return payload;
     },
 
     async lookupPerson(body, { signal } = {}) {
@@ -991,11 +1059,20 @@ export function createApiClient({
       return result.payload;
     },
 
-    async lookupUnits({ code, building_id, building_code }, { signal } = {}) {
-      const query = new URLSearchParams({ code });
+    async lookupUnits({ code, building_id, building_code, status, floor, has_owner, include_summary, prefix, page, page_size } = {}, { signal } = {}) {
+      const query = new URLSearchParams();
+      if (code) query.set('code', code);
       if (building_id) query.set('building_id', building_id);
       if (building_code) query.set('building_code', building_code);
-      const result = await request('/units/search?' + query.toString(), { signal });
+      if (status) query.set('status', status);
+      if (floor !== undefined && floor !== null && floor !== '') query.set('floor', String(floor));
+      if (has_owner === true || has_owner === false) query.set('has_owner', String(has_owner));
+      if (include_summary) query.set('include_summary', 'true');
+      if (prefix) query.set('prefix', 'true');
+      if (page) query.set('page', String(page));
+      if (page_size) query.set('page_size', String(page_size));
+      const qs = query.toString();
+      const result = await request('/units/search' + (qs ? `?${qs}` : ''), { signal });
       if (!Array.isArray(result.payload?.items)) {
         throw new ApiError('Không đọc được kết quả tra cứu căn hộ.', { code: 'ERR-INVALID-RESPONSE', correlationId: result.correlationId });
       }
@@ -1051,6 +1128,133 @@ export function createApiClient({
 
     async supportAssistant(values, { signal, idempotencyKey } = {}) {
       const result = await request('/portal/assistant/support', { method: 'POST', body: values, signal, idempotencyKey });
+      return result.payload;
+    },
+
+    async converseAssistantWorkflow(values, { signal } = {}) {
+      const queryText = typeof values?.query === 'string' ? values.query.trim() : '';
+      if (!queryText) throw new TypeError('query must be a non-empty string');
+      const result = await request('/portal/assistant/workflow', {
+        method: 'POST',
+        body: { ...values, query: queryText },
+        signal,
+      });
+      if (!result.payload || typeof result.payload.reply !== 'string' || !Array.isArray(result.payload.citations)) {
+        throw new ApiError('Backend trả về phản hồi không hợp lệ.', {
+          code: 'ERR-INVALID-RESPONSE',
+          correlationId: result.correlationId,
+        });
+      }
+      return result.payload;
+    },
+
+    async streamAssistantWorkflow(values, { signal, onEvent } = {}) {
+      const queryText = typeof values?.query === 'string' ? values.query.trim() : '';
+      if (!queryText) throw new TypeError('query must be a non-empty string');
+      const requestCorrelationId = correlationIdFactory?.() || '';
+      const requestRevision = sessionRevision;
+      const requestToken = accessToken;
+      const headers = {
+        Accept: 'text/event-stream',
+        'Content-Type': 'application/json',
+      };
+      if (requestCorrelationId) headers['X-Correlation-ID'] = requestCorrelationId;
+      if (requestToken) headers.Authorization = `Bearer ${requestToken}`;
+
+      let response;
+      try {
+        response = await fetchImpl(`${apiBaseUrl}/portal/assistant/workflow/stream`, {
+          method: 'POST',
+          headers,
+          signal,
+          body: JSON.stringify({ ...values, query: queryText }),
+        });
+      } catch (cause) {
+        if (requestRevision !== sessionRevision) throw staleSessionError();
+        if (cause?.name === 'AbortError') throw cause;
+        throw new ApiError('Không thể kết nối máy chủ. Kiểm tra mạng rồi thử lại.', {
+          code: 'ERR-NETWORK', correlationId: requestCorrelationId, cause,
+        });
+      }
+
+      if (requestRevision !== sessionRevision) throw staleSessionError();
+      const responseCorrelationId = response.headers?.get?.('X-Correlation-ID') || requestCorrelationId;
+      if (!response.ok) {
+        const payload = await readPayload(response);
+        const error = errorFromResponse(response, payload, responseCorrelationId);
+        if (response.status === 401 && requestRevision === sessionRevision && requestToken === accessToken && requestToken) {
+          clearSession();
+          onUnauthorized(error);
+        }
+        throw error;
+      }
+
+      let finishPayload = null;
+      const processBlock = block => {
+        const trimmed = block.trim();
+        if (!trimmed) return;
+        let eventName = 'message';
+        const dataLines = [];
+        for (const line of trimmed.split('\n')) {
+          if (line.startsWith('event:')) eventName = line.slice(6).trim();
+          else if (line.startsWith('data:')) dataLines.push(line.slice(5).trimStart());
+        }
+        if (!dataLines.length) return;
+        const parsed = JSON.parse(dataLines.join('\n'));
+        if (eventName === 'finish') finishPayload = parsed;
+        if (typeof onEvent === 'function') onEvent({ event: eventName, data: parsed });
+      };
+
+      if (typeof response.body?.getReader === 'function') {
+        const reader = response.body.getReader();
+        const decoder = new TextDecoder();
+        let buffer = '';
+        while (true) {
+          const { value, done } = await reader.read();
+          if (done) break;
+          buffer += decoder.decode(value, { stream: true }).replace(/\r\n/g, '\n');
+          let boundary = buffer.indexOf('\n\n');
+          while (boundary !== -1) {
+            const frame = buffer.slice(0, boundary);
+            buffer = buffer.slice(boundary + 2);
+            processBlock(frame);
+            boundary = buffer.indexOf('\n\n');
+          }
+        }
+        buffer += decoder.decode().replace(/\r\n/g, '\n');
+        if (buffer.trim()) {
+          for (const frame of buffer.split('\n\n')) processBlock(frame);
+        }
+      } else if (typeof response.text === 'function') {
+        const fullText = (await response.text()).replace(/\r\n/g, '\n');
+        for (const frame of fullText.split('\n\n')) processBlock(frame);
+      }
+
+      if (requestRevision !== sessionRevision) throw staleSessionError();
+      if (!finishPayload || typeof finishPayload.reply !== 'string' || !Array.isArray(finishPayload.citations)) {
+        throw new ApiError('Luồng phản hồi trực tuyến kết thúc không hợp lệ.', {
+          code: 'ERR-INVALID-RESPONSE', correlationId: responseCorrelationId,
+        });
+      }
+      return finishPayload;
+    },
+
+    async resumeAssistantWorkflow(values, { signal, idempotencyKey } = {}) {
+      if (!values?.conversation_id || !values?.checkpoint_id || !['APPROVE', 'CANCEL'].includes(values?.decision)) {
+        throw new TypeError('conversation_id, checkpoint_id, and decision are required');
+      }
+      const key = idempotencyKey || `wf-resume-${crypto.randomUUID()}`;
+      const result = await request('/portal/assistant/workflow/resume', {
+        method: 'POST',
+        body: values,
+        signal,
+        idempotencyKey: key,
+      });
+      if (!result.payload || typeof result.payload.reply !== 'string' || typeof result.payload.checkpoint?.status !== 'string') {
+        throw new ApiError('Phản hồi xác nhận đề xuất không hợp lệ.', {
+          code: 'ERR-INVALID-RESPONSE', correlationId: result.correlationId,
+        });
+      }
       return result.payload;
     },
 
@@ -1142,6 +1346,32 @@ export function createApiClient({
       if (buildingId) query.set('building_id', buildingId);
       const result = await request(`/parcels?${query}`, { signal });
       return assertParcelList(result.payload, result.correlationId);
+    },
+
+    async getParcelLabelOptions({ signal } = {}) {
+      const { payload, correlationId } = await request('/ai/parcels/extract-label', { signal });
+      if (typeof payload?.enabled !== 'boolean' || !Array.isArray(payload.buildings)
+        || !payload.buildings.every(item => ['id', 'code', 'name'].every(field => typeof item?.[field] === 'string'))) {
+        throw new ApiError('Không thể đọc danh sách tòa nhà để quét tem.', { code: 'ERR-INVALID-RESPONSE', correlationId });
+      }
+      return payload;
+    },
+
+    async extractParcelLabel(buildingId, file, { signal } = {}) {
+      if (!buildingId || !file) throw new TypeError('buildingId and an image are required');
+      const query = new URLSearchParams({ building_id: buildingId });
+      const { payload, correlationId } = await request(`/ai/parcels/extract-label?${query}`, {
+        method: 'POST', rawBody: file, contentType: file.type, signal,
+      });
+      const isNullableText = value => value === null || typeof value === 'string';
+      if (!payload?.label || !['carrier_name', 'carrier_reference', 'recipient_name', 'phone_digits', 'unit_hint']
+        .every(field => isNullableText(payload.label[field])) || !Array.isArray(payload.candidates) || payload.candidates.length > 3
+        || !payload.candidates.every(item => item && typeof item.unit_id === 'string' && typeof item.unit_number === 'string'
+          && isNullableText(item.recipient_person_id) && isNullableText(item.recipient_name) && Array.isArray(item.reasons)
+          && item.reasons.every(reason => ['UNIT_CODE', 'PHONE', 'PHONE_SUFFIX', 'NAME'].includes(reason)))) {
+        throw new ApiError('Kết quả đọc tem không đúng định dạng.', { code: 'ERR-INVALID-RESPONSE', correlationId });
+      }
+      return payload;
     },
 
     async createParcel(values, { idempotencyKey, signal } = {}) {
@@ -1325,18 +1555,22 @@ export function createApiClient({
       return assertParcelTimeline(result.payload, result.correlationId);
     },
 
-    async listServiceRequests({ status, buildingId, unitId, page = 1, page_size = 20, signal } = {}) {
+    async listServiceRequests({ status, buildingId, unitId, department, page = 1, page_size = 20, signal } = {}) {
       const query = new URLSearchParams();
       if (status) query.set('status', status);
       if (buildingId) query.set('building_id', buildingId);
       if (unitId) query.set('unit_id', unitId);
+      if (department) query.set('department', department);
       query.set('page', String(page));
       query.set('page_size', String(page_size));
       const result = await request(`/service-requests?${query}`, { signal });
       return assertServiceRequestList(result.payload, result.correlationId);
     },
 
-    async downloadUnitImportTemplate({ signal } = {}) {
+    async downloadUnitImportTemplate({ targetKind = 'UNITS', signal } = {}) {
+      if (targetKind === 'RESIDENTS') {
+        return downloadFile('/import-runs/template?target_kind=RESIDENTS', { signal, fallbackFilename: 'resident-import-template.csv' });
+      }
       return downloadFile('/import-runs/template', { signal, fallbackFilename: 'unit-import-template.csv' });
     },
 
@@ -1347,16 +1581,18 @@ export function createApiClient({
       });
     },
 
-    async uploadUnitCsvImport(file, { buildingCode, mode = 'PARTIAL', idempotencyKey, signal } = {}) {
+    async uploadUnitCsvImport(file, { buildingCode, mode = 'PARTIAL', targetKind = 'UNITS', idempotencyKey, signal } = {}) {
       if (!file || typeof file.arrayBuffer !== 'function') throw new TypeError('A CSV File is required');
       if (typeof buildingCode !== 'string' || !buildingCode.trim()) throw new TypeError('buildingCode is required');
       if (!['PARTIAL', 'ALL_OR_NOTHING'].includes(mode)) throw new TypeError('mode is invalid');
+      if (!['UNITS', 'RESIDENTS'].includes(targetKind)) throw new TypeError('targetKind is invalid');
       if (typeof idempotencyKey !== 'string' || !idempotencyKey.trim()) throw new TypeError('idempotencyKey is required');
       const query = new URLSearchParams({ building_code: buildingCode.trim(), mode });
+      if (targetKind === 'RESIDENTS') query.set('target_kind', 'RESIDENTS');
       const result = await request(`/import-runs?${query}`, {
         method: 'POST', signal, idempotencyKey: idempotencyKey.trim(),
         rawBody: await file.arrayBuffer(), contentType: file.type || 'text/csv; charset=utf-8',
-        extraHeaders: { 'X-File-Name': file.name || 'units.csv' },
+        extraHeaders: { 'X-File-Name': file.name || (targetKind === 'RESIDENTS' ? 'residents.csv' : 'units.csv') },
       });
       return assertImportRun(result.payload, result.correlationId);
     },
@@ -1406,6 +1642,33 @@ export function createApiClient({
       return assertServiceRequest(result.payload, result.correlationId);
     },
 
+    async listDuplicateRequestSuggestions(requestId, { signal } = {}) {
+      if (!requestId) throw new TypeError('requestId is required');
+      const { payload, correlationId } = await request(
+        `/service-requests/${encodeURIComponent(requestId)}/duplicate-suggestions`, { signal });
+      if (!Number.isInteger(payload?.request_version) || !Array.isArray(payload.items) || payload.items.length > 5
+        || !payload.items.every(item => item && typeof item.id === 'string' && typeof item.code === 'string'
+          && typeof item.title === 'string' && Number.isInteger(item.version) && typeof item.status === 'string'
+          && typeof item.created_at === 'string' && Number.isFinite(Date.parse(item.created_at))
+          && Array.isArray(item.reason_codes))) {
+        throw new ApiError('Không đọc được gợi ý phản ánh trùng.', { code: 'ERR-INVALID-RESPONSE', correlationId });
+      }
+      return payload;
+    },
+
+    async setServiceRequestDuplicateLink(requestId, values, { signal } = {}) {
+      if (!requestId) throw new TypeError('requestId is required');
+      const result = await request(`/service-requests/${encodeURIComponent(requestId)}/duplicate-link`, {
+        method: 'PUT', signal, body: {
+          linked_request_id: values.linked_request_id,
+          expected_version: values.expected_version,
+          expected_linked_version: values.expected_linked_version,
+          reason: values.reason,
+        },
+      });
+      return assertServiceRequest(result.payload, result.correlationId);
+    },
+
     async listServiceRequestWorkOrders(requestId, { signal } = {}) {
       if (!requestId) throw new TypeError('requestId is required');
       const result = await request(`/service-requests/${encodeURIComponent(requestId)}/work-orders`, { signal });
@@ -1439,7 +1702,7 @@ export function createApiClient({
     },
 
     async listServiceRequestAssignees(requestId, purpose, { signal } = {}) {
-      if (!requestId || !['triage', 'work_order'].includes(purpose)) throw new TypeError('requestId and a valid purpose are required');
+      if (!requestId || !['triage', 'work_order', 'cleaning', 'security'].includes(purpose)) throw new TypeError('requestId and a valid purpose are required');
       const result = await request(`/service-requests/${encodeURIComponent(requestId)}/assignees?purpose=${encodeURIComponent(purpose)}`, { signal });
       return assertWorkOrderAssignees(result.payload, result.correlationId);
     },
@@ -1452,8 +1715,92 @@ export function createApiClient({
       if (typeof payload?.summary !== 'string' || !payload.summary.trim()
         || (payload.priority !== null && !['LOW', 'MEDIUM', 'HIGH', 'URGENT'].includes(payload.priority))
         || (payload.evidence != null && (typeof payload.evidence !== 'string' || !payload.evidence.trim()))
-        || (payload.follow_up_question !== null && typeof payload.follow_up_question !== 'string')) {
+        || (payload.follow_up_question !== null && typeof payload.follow_up_question !== 'string')
+        || (payload.visual_status != null && !['ANALYZED', 'NO_CLEAR_FINDINGS', 'NO_USABLE_IMAGES', 'UNAVAILABLE'].includes(payload.visual_status))
+        || (payload.visual_findings != null && (!Array.isArray(payload.visual_findings) || payload.visual_findings.length > 4
+          || !payload.visual_findings.every(item => [1, 2].includes(item?.image_number) && typeof item?.observation === 'string')))
+        || (payload.suggested_category != null && (typeof payload.suggested_category.id !== 'string'
+          || typeof payload.suggested_category.name !== 'string'))
+        || (payload.suggested_routing_department != null
+          && !['TECHNICAL', 'CSKH_DIRECT', 'CLEANING', 'SECURITY'].includes(payload.suggested_routing_department))
+        || [payload.suggested_checklist, payload.suggested_materials].some(items => items != null
+          && (!Array.isArray(items) || items.length > 5 || !items.every(item => typeof item === 'string')))) {
         throw new ApiError('Phản hồi gợi ý phân loại không đúng định dạng.', { code: 'ERR-INVALID-RESPONSE', correlationId });
+      }
+      return payload;
+    },
+
+    async suggestResidentReply(requestId, version, { signal } = {}) {
+      const { payload, correlationId } = await request(`/assistant/service-requests/${encodeURIComponent(requestId)}/cskh-copilot`, {
+        method: 'POST', signal, body: { expected_version: version },
+      });
+      if (payload?.request_version !== version || typeof payload.draft_reply !== 'string'
+        || !Array.isArray(payload.summary) || !Array.isArray(payload.sources)) {
+        throw new ApiError('Không thể đọc phản hồi từ máy chủ.', { code: 'ERR-INVALID-RESPONSE', correlationId });
+      }
+      return payload;
+    },
+
+    async getTranslationOptions({ signal } = {}) {
+      const validCodes = new Set(['vi', 'en', 'ko', 'ja', 'zh', 'ru', 'fr']);
+      const { payload, correlationId } = await request('/ai/translate/options', { signal });
+      if (typeof payload?.enabled !== 'boolean' || !validCodes.has(payload.preferred_language)
+        || !Array.isArray(payload.supported_languages) || payload.supported_languages.length === 0
+        || !payload.supported_languages.every(item => validCodes.has(item?.code) && typeof item?.label === 'string' && item.label.trim())) {
+        throw new ApiError('Không đọc được cấu hình dịch tự động.', { code: 'ERR-INVALID-RESPONSE', correlationId });
+      }
+      return payload;
+    },
+
+    async updatePreferredLanguage(preferredLanguage, { signal } = {}) {
+      const validCodes = new Set(['vi', 'en', 'ko', 'ja', 'zh', 'ru', 'fr']);
+      if (!validCodes.has(preferredLanguage)) throw new TypeError('preferredLanguage must be a supported language code');
+      const { payload, correlationId } = await request('/portal/account-profile/language', {
+        method: 'POST', signal, body: { preferred_language: preferredLanguage },
+      });
+      if (payload?.preferred_language !== preferredLanguage || typeof payload?.id !== 'string') {
+        throw new ApiError('Không lưu được ngôn ngữ ưu tiên.', { code: 'ERR-INVALID-RESPONSE', correlationId });
+      }
+      return payload;
+    },
+
+    async translateRecord({ resourceType, resourceId, targetLanguage, unitId, signal } = {}) {
+      const validTypes = new Set(['SERVICE_REQUEST', 'REQUEST_MESSAGE', 'PORTAL_CONTENT']);
+      const validLangs = new Set(['vi', 'en', 'ko', 'ja', 'zh', 'ru', 'fr']);
+      const validDetected = new Set(['vi', 'en', 'ko', 'ja', 'zh', 'ru', 'fr', 'other']);
+      if (!validTypes.has(resourceType) || !resourceId) throw new TypeError('resourceType and resourceId are required');
+      if (targetLanguage != null && !validLangs.has(targetLanguage)) throw new TypeError('Unsupported targetLanguage');
+      const body = {
+        resource_type: resourceType,
+        resource_id: resourceId,
+        ...(targetLanguage ? { target_language: targetLanguage } : {}),
+        ...(unitId ? { unit_id: unitId } : {}),
+      };
+      const { payload, correlationId } = await request('/ai/translate/record', { method: 'POST', signal, body });
+      if (payload?.resource_type !== resourceType || payload?.resource_id !== resourceId
+        || !Number.isInteger(payload.source_version) || !validDetected.has(payload.detected_language)
+        || !validLangs.has(payload.target_language) || typeof payload.is_translated !== 'boolean'
+        || typeof payload.cached !== 'boolean' || typeof payload.disclaimer !== 'string'
+        || !payload.fields || typeof payload.fields !== 'object' || Array.isArray(payload.fields)
+        || !Object.values(payload.fields).every(val => typeof val === 'string')) {
+        throw new ApiError('Phản hồi dịch nội dung không đúng định dạng.', { code: 'ERR-INVALID-RESPONSE', correlationId });
+      }
+      return payload;
+    },
+
+    async previewTranslation({ text, targetLanguage, signal } = {}) {
+      const validLangs = new Set(['vi', 'en', 'ko', 'ja', 'zh', 'ru', 'fr']);
+      const validDetected = new Set(['vi', 'en', 'ko', 'ja', 'zh', 'ru', 'fr', 'other']);
+      if (typeof text !== 'string' || !text.trim() || !validLangs.has(targetLanguage)) {
+        throw new TypeError('text and a supported targetLanguage are required');
+      }
+      const { payload, correlationId } = await request('/ai/translate/preview', {
+        method: 'POST', signal, body: { text: text.trim(), target_language: targetLanguage },
+      });
+      if (!validDetected.has(payload?.detected_language) || payload?.target_language !== targetLanguage
+        || typeof payload.is_translated !== 'boolean' || typeof payload.translated_text !== 'string'
+        || !payload.translated_text.trim() || typeof payload.disclaimer !== 'string') {
+        throw new ApiError('Phản hồi xem trước bản dịch không đúng định dạng.', { code: 'ERR-INVALID-RESPONSE', correlationId });
       }
       return payload;
     },
@@ -1465,6 +1812,25 @@ export function createApiClient({
           owner_account_id: values.owner_account_id,
           priority: values.priority,
           expected_version: values.expected_version,
+          ...(values.category_id ? { category_id: values.category_id } : {}),
+          ...(values.routing_department ? { routing_department: values.routing_department } : {}),
+          ...(values.routing_assignee_id ? { routing_assignee_id: values.routing_assignee_id } : {}),
+          ...(values.routing_note ? { routing_note: values.routing_note } : {}),
+        },
+      });
+      return assertServiceRequest(result.payload, result.correlationId);
+    },
+
+    async performServiceRequestDepartmentAction(requestId, values, { signal } = {}) {
+      if (!requestId || !Number.isInteger(values?.expected_version) || !['START', 'RESOLVE', 'REQUEST_REWORK'].includes(values?.action)) {
+        throw new TypeError('requestId, expected_version and a valid action are required');
+      }
+      const result = await request(`/service-requests/${encodeURIComponent(requestId)}/department-action`, {
+        method: 'POST', signal, body: {
+          expected_version: values.expected_version,
+          action: values.action,
+          ...(values.result_summary ? { result_summary: values.result_summary } : {}),
+          ...(values.reason ? { reason: values.reason } : {}),
         },
       });
       return assertServiceRequest(result.payload, result.correlationId);
@@ -1487,7 +1853,14 @@ export function createApiClient({
     async assignWorkOrder(workOrderId, values, { signal } = {}) {
       if (!workOrderId || !values?.assignee_id || !Number.isInteger(values?.expected_version)) throw new TypeError('workOrderId, assignee_id and expected_version are required');
       const result = await request(`/work-orders/${encodeURIComponent(workOrderId)}/assign`, {
-        method: 'POST', signal, body: { assignee_id: values.assignee_id, expected_version: values.expected_version },
+        method: 'POST', signal, body: {
+          assignee_id: values.assignee_id, expected_version: values.expected_version,
+          ...(values.expected_skill_rule_version != null && {
+            expected_skill_rule_version: values.expected_skill_rule_version,
+          }),
+          ...(values.expected_skill_source !== undefined && { expected_skill_source: values.expected_skill_source }),
+          ...(values.dispatch_preview && { dispatch_preview: values.dispatch_preview }),
+        },
       });
       return assertWorkOrder(result.payload, result.correlationId);
     },
@@ -1560,12 +1933,7 @@ export function createApiClient({
         `/work-orders/${encodeURIComponent(workOrderId)}/evidence/${encodeURIComponent(photoId)}/quality`,
         { method: 'POST', body: { expected_version: expectedVersion }, signal },
       );
-      const codes = ['UNREADABLE', 'TOO_DARK', 'LOW_DETAIL', 'EXACT_DUPLICATE', 'POSSIBLE_DUPLICATE'];
-      if (!Array.isArray(payload?.issues) || !payload.issues.every(issue => codes.includes(issue))
-        || (payload.compared_photo_id !== null && typeof payload.compared_photo_id !== 'string')) {
-        throw new ApiError('Máy chủ trả về kết quả kiểm tra ảnh không hợp lệ.', { code: 'ERR-INVALID-RESPONSE', correlationId });
-      }
-      return payload;
+      return assertPhotoAssessment(payload, correlationId);
     },
 
     async createWorkOrderCostLine(workOrderId, values, { idempotencyKey, signal } = {}) {
@@ -1640,6 +2008,7 @@ export function createApiClient({
     async closeServiceRequest(requestId, values, { signal } = {}) {
       if (!requestId || !Number.isInteger(values?.expected_version)) throw new TypeError('requestId and expected_version are required');
       const body = { expected_version: values.expected_version };
+      if (values.expected_linked_version != null) body.expected_linked_version = values.expected_linked_version;
       if (values.csat_score !== undefined && values.csat_score !== null) body.csat_score = values.csat_score;
       if (values.resident_result) body.resident_result = values.resident_result;
       if (values.resident_photo_id) body.resident_photo_id = values.resident_photo_id;
@@ -1647,9 +2016,63 @@ export function createApiClient({
       return assertServiceRequest(result.payload, result.correlationId);
     },
 
+    async listCleaningRequestEvidence(requestId, { signal } = {}) {
+      const { payload, correlationId } = await request(`/service-requests/${encodeURIComponent(requestId)}/cleaning-evidence`, { signal });
+      if (!Array.isArray(payload?.items) || !payload.items.every(isCleaningRequestPhoto)
+        || typeof payload.can_upload !== 'boolean' || typeof payload.can_check !== 'boolean'
+        || typeof payload.can_publish !== 'boolean') {
+        throw new ApiError('Máy chủ trả về danh sách ảnh không hợp lệ.', { code: 'ERR-INVALID-RESPONSE', correlationId });
+      }
+      return payload;
+    },
+
+    async uploadCleaningRequestEvidence(requestId, version, file, { idempotencyKey, signal } = {}) {
+      const { payload, correlationId } = await request(
+        `/service-requests/${encodeURIComponent(requestId)}/cleaning-evidence?expected_version=${encodeURIComponent(version)}`, {
+          method: 'POST', rawBody: file, contentType: file.type, idempotencyKey, signal,
+          extraHeaders: { 'X-File-Name': encodeURIComponent(file.name) },
+        },
+      );
+      if (!isCleaningRequestPhoto(payload)) {
+        throw new ApiError('Máy chủ trả về ảnh không hợp lệ.', { code: 'ERR-INVALID-RESPONSE', correlationId });
+      }
+      return payload;
+    },
+
+    async downloadCleaningRequestEvidence(requestId, photoId, { signal } = {}) {
+      return downloadFile(`/service-requests/${encodeURIComponent(requestId)}/cleaning-evidence/${encodeURIComponent(photoId)}/content`,
+        { signal, fallbackFilename: 'anh-xu-ly-ve-sinh' });
+    },
+
+    async checkCleaningRequestPhoto(requestId, photoId, version, { signal } = {}) {
+      const { payload, correlationId } = await request(
+        `/service-requests/${encodeURIComponent(requestId)}/cleaning-evidence/${encodeURIComponent(photoId)}/quality`, {
+          method: 'POST', body: { expected_version: version }, signal,
+        },
+      );
+      return assertPhotoAssessment(payload, correlationId);
+    },
+
     async listMaintenanceBuildings({ signal } = {}) {
       const result = await request('/maintenance/buildings', { signal });
       return assertMaintenanceBuildings(result.payload, result.correlationId);
+    },
+
+    async getMaintenanceRisk({ buildingId, assetId, page = 1, signal }) {
+      const query = new URLSearchParams({ page: String(page) });
+      let path = '/ai/maintenance/risk-insights';
+      if (assetId) path += `/${encodeURIComponent(assetId)}/incidents`;
+      else query.set('building_id', buildingId);
+      const result = await request(`${path}?${query}`, { signal });
+      const data = result.payload;
+      if (!Array.isArray(data?.items) || !Number.isInteger(data.total) || data.total < 0
+        || !Number.isInteger(data.page) || data.page < 1
+        || !Number.isInteger(data.page_size) || data.page_size < 1) {
+        throw new ApiError('Không đọc được dữ liệu cảnh báo bảo trì.', {
+          code: 'ERR-INVALID-RESPONSE', correlationId: result.correlationId,
+        });
+      }
+      return data;
     },
 
     async readMeterPhoto({ meterId, buildingId, unitId, meterVersion, readOn, file, signal }) {
@@ -2113,6 +2536,46 @@ export function createApiClient({
       return assertCleaningTaskList(result.payload, result.correlationId);
     },
 
+    async getCleaningTask(taskId, { signal } = {}) {
+      const result = await request(`/cleaning/tasks/${encodeURIComponent(taskId)}`, { signal });
+      return assertCleaningTask(result.payload, result.correlationId);
+    },
+
+    async listCleaningEvidence(taskId, { signal } = {}) {
+      const { payload, correlationId } = await request(`/cleaning/tasks/${encodeURIComponent(taskId)}/evidence`, { signal });
+      if (!Array.isArray(payload?.items) || !payload.items.every(isEvidencePhoto)
+        || typeof payload.can_upload !== 'boolean' || typeof payload.can_check !== 'boolean') {
+        throw new ApiError('Máy chủ trả về danh sách ảnh không hợp lệ.', { code: 'ERR-INVALID-RESPONSE', correlationId });
+      }
+      return payload;
+    },
+
+    async uploadCleaningEvidence(taskId, version, file, { idempotencyKey, signal } = {}) {
+      const { payload, correlationId } = await request(
+        `/cleaning/tasks/${encodeURIComponent(taskId)}/evidence?expected_version=${encodeURIComponent(version)}`, {
+          method: 'POST', rawBody: file, contentType: file.type, idempotencyKey, signal,
+          extraHeaders: { 'X-File-Name': encodeURIComponent(file.name) },
+        },
+      );
+      if (!isEvidencePhoto(payload)) {
+        throw new ApiError('Máy chủ trả về ảnh không hợp lệ.', { code: 'ERR-INVALID-RESPONSE', correlationId });
+      }
+      return payload;
+    },
+
+    async downloadCleaningEvidence(taskId, photoId, { signal } = {}) {
+      return downloadFile(`/cleaning/tasks/${encodeURIComponent(taskId)}/evidence/${encodeURIComponent(photoId)}/content`,
+        { signal, fallbackFilename: 'anh-ve-sinh' });
+    },
+
+    async checkCleaningPhoto(taskId, photoId, version, { signal } = {}) {
+      const { payload, correlationId } = await request(
+        `/cleaning/tasks/${encodeURIComponent(taskId)}/evidence/${encodeURIComponent(photoId)}/quality`,
+        { method: 'POST', body: { expected_version: version }, signal },
+      );
+      return assertPhotoAssessment(payload, correlationId);
+    },
+
     async listCleaningRoutes({ signal } = {}) {
       const result = await request('/cleaning/routes', { signal });
       return assertCleaningRoutes(result.payload, result.correlationId);
@@ -2207,9 +2670,28 @@ export function createApiClient({
       return assertSecurityPoints(result.payload, result.correlationId);
     },
 
-    async listSecurityAssignees(buildingId, { signal } = {}) {
-      const result = await request(`/security/assignees?building_id=${encodeURIComponent(buildingId)}`, { signal });
+    async listSecurityAssignees(buildingId, { shiftId, signal } = {}) {
+      const query = new URLSearchParams({ building_id: buildingId });
+      if (shiftId) query.set('shift_id', shiftId);
+      const result = await request(`/security/assignees?${query}`, { signal });
       return assertCleaningAssignees(result.payload, result.correlationId);
+    },
+
+    async generateSecurityHandoffDraft(shiftId, expectedVersion, { signal } = {}) {
+      const { payload, correlationId } = await request('/ai/security/shift-handoff-summary', {
+        method: 'POST', body: { shift_id: shiftId, expected_version: expectedVersion }, signal,
+      });
+      const validSources = Array.isArray(payload?.sources) && payload.sources.length === 3
+        && ['patrol', 'visitor', 'incident'].every(kind => payload.sources.some(group => group?.kind === kind
+          && Number.isInteger(group.count) && group.count >= 0 && Array.isArray(group.items)
+          && group.items.length <= group.count && group.items.every(item => typeof item?.id === 'string'
+            && typeof item.reference === 'string' && Number.isFinite(Date.parse(item.occurred_at)))));
+      if (payload?.shift_id !== shiftId || payload.shift_version !== expectedVersion
+        || !Number.isFinite(Date.parse(payload.as_of)) || !['MODEL', 'RULES'].includes(payload.mode)
+        || typeof payload.summary !== 'string' || !payload.summary.trim() || payload.summary.length > 4000 || !validSources) {
+        throw new ApiError('Không đọc được bản nháp bàn giao.', { code: 'ERR-INVALID-RESPONSE', correlationId });
+      }
+      return payload;
     },
 
     async createSecurityShift(values, { idempotencyKey, signal } = {}) {
@@ -2388,17 +2870,65 @@ export function createApiClient({
       return payload;
     },
 
+    async getStaffRecommendedQueue(role, { signal } = {}) {
+      const { payload, correlationId } = await request(`/ai/staff/recommended-queue?${new URLSearchParams({ role })}`,
+        { signal });
+      if (payload?.role !== role || typeof payload.enabled !== 'boolean' || !Number.isInteger(payload.total)
+        || !Array.isArray(payload.items) || !payload.items.every(item => typeof item.id === 'string'
+          && typeof item.target_id === 'string' && typeof item.title === 'string' && Array.isArray(item.reason_codes)
+          && (item.target_kind == null || (item.target_kind === 'service_request' && role !== 'technician')))) {
+        throw new ApiError('Không đọc được gợi ý công việc trong ca.', { code: 'ERR-INVALID-RESPONSE', correlationId });
+      }
+      return payload;
+    },
+
     async getDashboard({ asOf, signal } = {}) {
       if (!asOf) throw new TypeError('asOf is required');
       const result = await request(`/dashboard?as_of=${encodeURIComponent(asOf)}`, { signal });
       return assertDashboardView(result.payload, result.correlationId);
     },
 
-    async getDashboardDrillDown(metric, { asOf, signal } = {}) {
+    async getDashboardDrillDown(metric, { asOf, buildingId, categoryId, signal } = {}) {
       if (!metric) throw new TypeError('metric is required');
       if (!asOf) throw new TypeError('asOf is required');
-      const result = await request(`/dashboard/drill-down/${encodeURIComponent(metric)}?as_of=${encodeURIComponent(asOf)}`, { signal });
+      const params = new URLSearchParams({ as_of: asOf });
+      if (buildingId) params.set('building_id', buildingId);
+      if (categoryId) params.set('category_id', categoryId);
+      const result = await request(`/dashboard/drill-down/${encodeURIComponent(metric)}?${params}`, { signal });
       return assertDashboardDrillDownResponse(result.payload, result.correlationId);
+    },
+
+    async getExecutiveBriefOptions({ signal } = {}) {
+      const { payload, correlationId } = await request('/ai/reports/executive-briefing', { signal });
+      if (typeof payload?.enabled !== 'boolean' || typeof payload.current_week_start !== 'string'
+        || !Array.isArray(payload.buildings) || !payload.buildings.every(item =>
+          ['id', 'code', 'name'].every(key => typeof item?.[key] === 'string'))) {
+        throw new ApiError('Không đọc được cấu hình bản tin điều hành.', { code: 'ERR-INVALID-RESPONSE', correlationId });
+      }
+      return payload;
+    },
+
+    async generateExecutiveBrief({ buildingId, weekStart, signal }) {
+      const { payload, correlationId } = await request('/ai/reports/executive-briefing', {
+        method: 'POST', body: { building_id: buildingId, week_start: weekStart }, signal,
+      });
+      const metrics = [...briefSnapshotMetrics];
+      if (payload?.facts?.length >= 6) metrics.push(...briefWeeklyMetrics);
+      if (payload?.facts?.length >= 10) metrics.push(...briefAdditionalMetrics);
+      const validFacts = Array.isArray(payload?.facts) && payload.facts.length === metrics.length
+        && metrics.every(key => payload.facts.some(fact => fact?.metric === key
+          && ['current', 'previous'].every(field => typeof fact[field] === 'string'
+            && (/^\d+$/.test(fact[field]) || (briefRateMetrics.has(key) && fact[field] === '—')))
+          && (!fact.category_id || (key === 'weekly_request_increase' && typeof fact.category_id === 'string'
+            && typeof fact.category_name === 'string'))));
+      if (payload?.building?.id !== buildingId || payload.week_start !== weekStart
+        || !['week_end', 'as_of', 'previous_as_of'].every(key => typeof payload[key] === 'string')
+        || !validFacts || !Array.isArray(payload.priorities) || payload.priorities.length > 3
+        || !payload.priorities.every(metric => metrics.includes(metric))
+        || !['MODEL', 'RULES', 'NO_OPEN_ITEMS'].includes(payload.mode)) {
+        throw new ApiError('Không đọc được bản tin điều hành.', { code: 'ERR-INVALID-RESPONSE', correlationId });
+      }
+      return payload;
     },
 
     async listAuditEvents({ correlationId: corrId, resourceType, resourceId, asOf, limit = 50, offset = 0, signal } = {}) {
