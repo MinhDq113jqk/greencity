@@ -25,7 +25,7 @@ export function OverviewProductivity({ outcomes, days, previous, period, onPerio
     buckets.push({ label, counts, total: counts.reduce((value, count) => value + count, 0) });
   }
   const scale = Math.max(1, ...buckets.map(bucket => bucket.total));
-  const range = phrase('{0}–{1} · Giờ Việt Nam', shortDate(days[0].date), shortDate(days.at(-1).date));
+  const range = phrase('Kỳ thống kê · {0}–{1} · Giờ Việt Nam (GMT+7)', shortDate(days[0].date), shortDate(days.at(-1).date));
   const change = previousTotal == null ? null : total - previousTotal;
   return <section className="surface overview-productivity" aria-labelledby="overview-productivity-heading" aria-busy={loading}>
     <div className="overview-section-heading overview-productivity-heading">
@@ -47,6 +47,9 @@ export function OverviewProductivity({ outcomes, days, previous, period, onPerio
           : phrase('{0} kết quả so với cùng khoảng thời gian trước', change > 0 ? `+${change}` : change)}
       </span>}
     </div>
+    <p className="overview-muted overview-chart-note">
+      {copyText('Thống kê theo từng loại thao tác cá nhân bên dưới để tự theo dõi khối lượng; không thay thế chỉ số đúng hạn hay chất lượng xử lý.')}
+    </p>
     <ul className="overview-outcomes" aria-label={copyText('Lọc biểu đồ theo nhóm kết quả')}>
       {summaries.map(item => <li key={item.key}>
         <button type="button" aria-pressed={selectedGroup === item.key} onClick={() => setSelectedGroup(selectedGroup === item.key ? null : item.key)}>

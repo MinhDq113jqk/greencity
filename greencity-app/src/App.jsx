@@ -38,6 +38,8 @@ const PortalManagementView = React.lazy(() => import('./components/PortalManagem
 const FinanceWorkspace = React.lazy(() => import('./components/FinanceWorkspace').then(module => ({ default: module.FinanceWorkspace })));
 const GroundedAssistantWorkspace = React.lazy(() => import('./components/SadExtensionPanels').then(module => ({ default: module.GroundedAssistantWorkspace })));
 const ResidentPortalView = React.lazy(() => import('./components/ResidentPortalView').then(module => ({ default: module.ResidentPortalView })));
+const MerchantPortalView = React.lazy(() => import('./components/MerchantPortalView').then(module => ({ default: module.MerchantPortalView })));
+const CommercialDesktopView = React.lazy(() => import('./components/CommercialDesktopView').then(module => ({ default: module.CommercialDesktopView })));
 const SettingsPanel = React.lazy(() => import('./components/PortalExtraPanels').then(module => ({ default: module.SettingsPanel })));
 
 const routeFromLocation = () => {
@@ -187,8 +189,11 @@ export default function App() {
     onLogout={logout} error={passwordChangeError} isLoading={isChangingPassword} />;
   if (account.isResident) return <React.Suspense fallback={<p role="status">{copyText("Đang mở cổng cư dân…")}</p>}><ResidentPortalView key={`${account.workspaceKey}:${workspaceReset}`} onChangePassword={changePassword} passwordChangeError={passwordChangeError} onLogoutAll={() => { clearAccountAssistantHistory(); setAccount(null); setSessionNotice([["Đã thu hồi tất cả phiên. Hãy đăng nhập lại."]]); }} account={account} client={clientRef.current}
     onLogout={logout} onSwitchSite={switchSite} isSwitchingSite={isSwitchingSite} siteSwitchError={siteSwitchError} /></React.Suspense>;
-  return <StaffWorkspace onChangePassword={changePassword} passwordChangeError={passwordChangeError} onLogoutAll={() => { clearAccountAssistantHistory(); setAccount(null); setSessionNotice([["Phiên đã được thu hồi. Hãy đăng nhập lại."]]); }} key={`${account.workspaceKey}:${workspaceReset}`} account={account} client={clientRef.current}
+  if (account.isMerchant) return <React.Suspense fallback={<p role="status">{copyText("Đang mở cổng đơn vị kinh doanh…")}</p>}><MerchantPortalView key={`${account.workspaceKey}:${workspaceReset}`} onChangePassword={changePassword} passwordChangeError={passwordChangeError} onLogoutAll={() => { clearAccountAssistantHistory(); setAccount(null); setSessionNotice([["Đã thu hồi tất cả phiên. Hãy đăng nhập lại."]]); }} account={account} client={clientRef.current}
+    onLogout={logout} onSwitchSite={switchSite} isSwitchingSite={isSwitchingSite} siteSwitchError={siteSwitchError} /></React.Suspense>;
+  if (account.isStaff) return <StaffWorkspace onChangePassword={changePassword} passwordChangeError={passwordChangeError} onLogoutAll={() => { clearAccountAssistantHistory(); setAccount(null); setSessionNotice([["Phiên đã được thu hồi. Hãy đăng nhập lại."]]); }} key={`${account.workspaceKey}:${workspaceReset}`} account={account} client={clientRef.current}
     onLogout={logout} onSwitchSite={switchSite} isSwitchingSite={isSwitchingSite} siteSwitchError={siteSwitchError} />;
+  return <main className="desktop-page" role="alert"><section className="surface empty-state"><ShieldCheck size={38} aria-hidden="true" /><h1>{copyText("Tài khoản chưa có phạm vi cổng hợp lệ")}</h1><p>{copyText("Liên hệ Ban quản lý để kiểm tra lại phân quyền tài khoản của bạn.")}</p><button type="button" className="button-primary" onClick={logout}>{copyText("Đăng xuất")}</button></section></main>;
 }
 
 function StaffWorkspace({ account, client, onLogout, onSwitchSite, isSwitchingSite, siteSwitchError, onChangePassword, onLogoutAll, passwordChangeError }) {
@@ -207,7 +212,14 @@ function StaffWorkspace({ account, client, onLogout, onSwitchSite, isSwitchingSi
   const [page, setPage] = useState(1);
   const pageSize = 20;
   const [retryKey, setRetryKey] = useState(0);
-  const [requestState, setRequestState] = useState({ items: [], total: 0, statusCounts: {}, loading: account.canViewServiceRequests, error: null });
+  const shouldLoadRequests = account.canViewServiceRequests && (currentTab === 'tasks' || searchOpen);
+  const [requestState, setRequestState] = useState(() => ({
+    items: [],
+    total: 0,
+    statusCounts: {},
+    loading: Boolean(account.canViewServiceRequests && currentTab === 'tasks'),
+    error: null,
+  }));
   const [unreadCount, setUnreadCount] = useState(0);
   const [dashboardAsOf, setDashboardAsOf] = useState(() => new Date().toISOString());
   const [logoutOpen, setLogoutOpen] = useState(false);
@@ -230,6 +242,7 @@ function StaffWorkspace({ account, client, onLogout, onSwitchSite, isSwitchingSi
       setRequestState({ items: [], total: 0, statusCounts: {}, loading: false, error: null });
       return undefined;
     }
+    if (!shouldLoadRequests) return undefined;
     const controller = new AbortController();
     setRequestState(previous => ({ ...previous, loading: true, error: null }));
     client.listServiceRequests({
@@ -252,7 +265,7 @@ function StaffWorkspace({ account, client, onLogout, onSwitchSite, isSwitchingSi
       if (error?.name !== 'AbortError') setRequestState(previous => ({ ...previous, loading: false, error }));
     });
     return () => controller.abort();
-  }, [account.canViewServiceRequests, client, filters.status, filters.department, page, retryKey]);
+  }, [account.canViewServiceRequests, shouldLoadRequests, client, filters.status, filters.department, page, retryKey]);
 
   useEffect(() => {
     if (!toast.message) return undefined;
@@ -361,10 +374,11 @@ function StaffWorkspace({ account, client, onLogout, onSwitchSite, isSwitchingSi
             {currentTab === 'schedule' && <StaffCalendar key={account.workspaceKey} client={client}
               onOpenWorkOrder={setCalendarOrder} workRevision={calendarRevision} />}
             {currentTab === 'tasks' && <TasksDesktopView tasks={tasks} filters={filters} onFiltersChange={updateFilters} onSelectTask={setSelectedTask} loading={requestState.loading} error={requestState.error} onRetry={() => setRetryKey(value => value + 1)} pagination={{ page, pageSize, total: requestState.total }} statusCounts={requestState.statusCounts} onPageChange={setPage} canCreate={account.canCreateServiceRequests} onCreate={() => setCreateRequestOpen(true)} client={client} workflowRevision={workflowRevision} showDepartmentFilter={account.roles.some(role => ['director', 'cskh'].includes(role))} />}
-            {currentTab === 'maintenance' && <React.Suspense fallback={<div className="desktop-page" role="status">{copyText("Đang mở không gian bảo trì…")}</div>}><MaintenanceDesktopView account={account} client={client} /></React.Suspense>}
+            {currentTab === 'maintenance' && <React.Suspense fallback={<div className="desktop-page" role="status">{copyText("Đang mở không gian bảo trì…")}</div>}><MaintenanceDesktopView key={entrySection} initialRecordId={entrySection} account={account} client={client} /></React.Suspense>}
             {currentTab === 'cleaning' && <CleaningDesktopView key={entrySection} account={account} client={client} onToast={showToast} initialRecordId={entrySection} />}
             {currentTab === 'security' && <SecurityDesktopView key={entrySection} account={account} client={client} onToast={showToast} initialRecordId={entrySection} />}
-            {currentTab === 'parcels' && <ParcelDeskView account={account} client={client} onToast={showToast} />}
+            {currentTab === 'parcels' && <ParcelDeskView key={entrySection} initialRecordId={entrySection} account={account} client={client} onToast={showToast} />}
+            {currentTab === 'commercial' && <React.Suspense fallback={<div className="desktop-page" role="status">{copyText("Đang mở phân hệ kinh doanh…")}</div>}><CommercialDesktopView key={entrySection} initialSection={entrySection} account={account} client={client} onToast={showToast} /></React.Suspense>}
             {currentTab === 'finance' && <React.Suspense fallback={<p role="status">{copyText("Đang mở tài chính và công nợ…")}</p>}><FinanceWorkspace key={entrySection} initialSection={entrySection} account={account} client={client} onToast={showToast} onNavigate={changeTab} /></React.Suspense>}
             {currentTab === 'imports' && <React.Suspense fallback={<div className="desktop-page" role="status">{copyText("Đang mở màn nhập dữ liệu…")}</div>}><ImportRunsView account={account} client={client} /></React.Suspense>}
             {currentTab === 'portal' && <React.Suspense fallback={<p role="status">{copyText("Đang mở dịch vụ cư dân…")}</p>}><PortalManagementView key={entrySection} initialSection={entrySection} account={account} client={client} /></React.Suspense>}

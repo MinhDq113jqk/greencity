@@ -2,7 +2,7 @@
 from datetime import datetime, time, UTC, timezone, timedelta
 from uuid import UUID
 from fastapi.encoders import jsonable_encoder
-from sqlalchemy import select, func
+from sqlalchemy import or_, select, func
 from app.core.exceptions import AppError
 from app.models.sad_completion import CommunityTask, JobEffect
 from app.models.operational_control import JobRun, OperationsRecord
@@ -10,13 +10,20 @@ from app.models.resident_portal import (ResidentDocument,PortalContent,PortalPay
 from app.models.property import LeaseContract,UnitProfileEpisode
 from app.models.maintenance import Asset, MaintenancePlan
 from app.models.service import ServiceRequest
+from app.models.commercial_business import (
+    CommercialBusiness,
+    CommercialBusinessLicense,
+    CommercialComplianceTask,
+    CommercialDocument,
+    CommercialStaffCard,
+)
 from app.services.resident_portal import pending_profile_dossier_conditions, scope_values
 from app.services.operational_control import event
 from app.services.sad_completion import fingerprint
 from app.services.r2 import utc_now
 
-KINDS = ('LIFECYCLE','DOCUMENT_EXPIRY','MAINTENANCE','SLA_SCAN','ASSET_DEADLINE','SOP_ACK','COMMUNITY_DECISION','CONTRACT_MILESTONE')
-MODELS = {m.__tablename__:m for m in (ResidentDocument,MaintenancePlan,ServiceRequest,Asset,OperationsRecord,CommunityTask,PortalContent,PortalPaymentIntent,ResidentCredential,VehicleRegistration,FacilityBooking,ServiceEnrollment,PortalDossier,LeaseContract,UnitProfileEpisode)}
+KINDS = ('LIFECYCLE','DOCUMENT_EXPIRY','MAINTENANCE','SLA_SCAN','ASSET_DEADLINE','SOP_ACK','COMMUNITY_DECISION','CONTRACT_MILESTONE','BUSINESS_LICENSE_EXPIRY')
+MODELS = {m.__tablename__:m for m in (ResidentDocument,MaintenancePlan,ServiceRequest,Asset,OperationsRecord,CommunityTask,PortalContent,PortalPaymentIntent,ResidentCredential,VehicleRegistration,FacilityBooking,ServiceEnrollment,PortalDossier,LeaseContract,UnitProfileEpisode,CommercialBusiness,CommercialBusinessLicense,CommercialStaffCard)}
 
 
 def candidates(session, context, schedule, cutoff):
@@ -28,7 +35,6 @@ def candidates(session, context, schedule, cutoff):
         out.append({'source_type':row.__tablename__,'source_id':str(row.id),'version':row.version,
             'moment':str(moment),'subtype':subtype,'effect_key':fingerprint((schedule.kind,str(row.id),str(moment),subtype))})
     if schedule.kind=='LIFECYCLE':
-        from sqlalchemy import or_
         specs=((LeaseContract,(LeaseContract.status=='ACTIVE',LeaseContract.valid_to<=day)),
             (UnitProfileEpisode,(UnitProfileEpisode.valid_from<=day,or_(UnitProfileEpisode.valid_to.is_(None),UnitProfileEpisode.valid_to>day))),
             (PortalDossier,pending_profile_dossier_conditions(day)),
@@ -58,6 +64,92 @@ def candidates(session, context, schedule, cutoff):
         for r in rows(OperationsRecord,OperationsRecord.kind==('TRAINING' if schedule.kind=='SOP_ACK' else 'CONTRACT_MILESTONE'),OperationsRecord.status.in_(('APPROVED','IN_PROGRESS'))):
             value=r.data.get('scheduled_at') if schedule.kind=='SOP_ACK' else r.data.get('due_on')
             if value and (datetime.fromisoformat(value)<=cutoff if schedule.kind=='SOP_ACK' else str(value)<=str(day)):add(r,value)
+    elif schedule.kind=='BUSINESS_LICENSE_EXPIRY':
+        from app.services.commercial_business import business_currently_compliant
+        d7 = day + timedelta(days=7)
+        d30 = day + timedelta(days=30)
+        for lic in rows(
+            CommercialBusinessLicense,
+            CommercialBusinessLicense.verification_status == 'VERIFIED',
+            CommercialBusinessLicense.revoked_at.is_(None),
+            CommercialBusinessLicense.expires_on.is_not(None),
+            CommercialBusinessLicense.expires_on >= day,
+            CommercialBusinessLicense.expires_on <= d30,
+        ):
+            # Suppress expiry reminders ONLY when a verified, non-revoked successor with clean backing document
+            # provides contiguous coverage starting no later than (lic.expires_on + 1 day) and extends beyond lic.expires_on.
+            next_day = lic.expires_on + timedelta(days=1)
+            successor_pairs = session.execute(
+                select(CommercialBusinessLicense, CommercialDocument)
+                .outerjoin(
+                    CommercialDocument,
+                    CommercialDocument.id == CommercialBusinessLicense.commercial_document_id,
+                )
+                .where(
+                    CommercialBusinessLicense.business_id == lic.business_id,
+                    CommercialBusinessLicense.license_type == lic.license_type,
+                    CommercialBusinessLicense.replaces_license_id == lic.id,
+                    CommercialBusinessLicense.verification_status == 'VERIFIED',
+                    CommercialBusinessLicense.revoked_at.is_(None),
+                    CommercialBusinessLicense.effective_from <= next_day,
+                    or_(
+                        CommercialBusinessLicense.expires_on.is_(None),
+                        CommercialBusinessLicense.expires_on > lic.expires_on,
+                    ),
+                )
+            ).all()
+            has_contiguous_successor = any(
+                succ.commercial_document_id is not None
+                and succ_doc is not None
+                and not succ_doc.quarantined
+                and succ_doc.revoked_at is None
+                for succ, succ_doc in successor_pairs
+            )
+            if has_contiguous_successor:
+                continue
+            if lic.expires_on <= d7 and lic.expiry_7d_notified_at is None:
+                add(lic, lic.expires_on, 'EXPIRING_7D')
+            elif lic.expires_on > d7 and lic.expiry_30d_notified_at is None:
+                add(lic, lic.expires_on, 'EXPIRING_30D')
+
+        for card in rows(
+            CommercialStaffCard,
+            CommercialStaffCard.status.in_(('PENDING', 'ACTIVE', 'SUSPENDED')),
+            CommercialStaffCard.valid_to <= d7,
+        ):
+            if card.valid_to < day:
+                add(card, card.valid_to, 'CARD_EXPIRED')
+            elif card.status == 'ACTIVE' and card.expiry_7d_notified_at is None:
+                add(card, card.valid_to, 'CARD_EXPIRING_7D')
+
+        overdue_biz_ids = set(
+            session.scalars(
+                select(CommercialBusinessLicense.business_id).where(
+                    *context.scope_conditions(CommercialBusinessLicense),
+                    CommercialBusinessLicense.building_id == schedule.building_id,
+                    CommercialBusinessLicense.verification_status == 'VERIFIED',
+                    CommercialBusinessLicense.revoked_at.is_(None),
+                    CommercialBusinessLicense.expires_on.is_not(None),
+                    CommercialBusinessLicense.expires_on < day,
+                )
+            ).all()
+        )
+        open_task_biz_ids = set(
+            session.scalars(
+                select(CommercialComplianceTask.business_id).where(
+                    *context.scope_conditions(CommercialComplianceTask),
+                    CommercialComplianceTask.building_id == schedule.building_id,
+                    CommercialComplianceTask.status == 'OPEN',
+                )
+            ).all()
+        )
+        for biz in rows(CommercialBusiness, CommercialBusiness.status.not_in(('REJECTED', 'CLOSED'))):
+            if biz.id in overdue_biz_ids or (
+                biz.status == 'ACTIVE' and not business_currently_compliant(session, biz, today=day)
+            ) or (
+                biz.status == 'ACTIVE' and biz.id in open_task_biz_ids and business_currently_compliant(session, biz, today=day)
+            ):
+                add(biz, day, 'PERMIT_EXPIRY_SWEEP')
     if len(out)>5000:raise AppError('ERR-JOB-SIZE','Lượt chạy vượt 5000 đối tượng; cần thu hẹp lịch theo tòa.',422)
     return out
 
@@ -88,6 +180,152 @@ def perform(session,context,request,schedule,run,item):
     elif schedule.kind=='SLA_SCAN':
         from app.services.sad_completion import scan_sla
         result={'breached':[str(i) for i in scan_sla(session,context,request,run.scheduled_at,building_id=schedule.building_id,identifier=row.id)]}
+    elif schedule.kind=='BUSINESS_LICENSE_EXPIRY':
+        from app.models.account import Account, AccountRole
+        from app.services.outbox import enqueue_notification
+        from app.services.commercial_business import (
+            auto_resolve_compliance_tasks_if_renewed,
+            business_currently_compliant,
+            ensure_open_compliance_task,
+        )
+
+        day = run.scheduled_at.astimezone(timezone(timedelta(hours=7))).date()
+        subtype = item.get('subtype', '')
+
+        def _role_recipients(roles: tuple[str, ...], extra_account_id: UUID | None = None) -> set[UUID]:
+            ids = set(
+                session.scalars(
+                    select(Account.id)
+                    .join(AccountRole, AccountRole.account_id == Account.id)
+                    .where(
+                        Account.tenant_id == context.tenant_id,
+                        Account.is_active.is_(True),
+                        AccountRole.site_id == schedule.site_id,
+                        or_(AccountRole.building_id.is_(None), AccountRole.building_id == schedule.building_id),
+                        AccountRole.role.in_(roles),
+                        AccountRole.effective_at(),
+                    )
+                ).all()
+            )
+            if extra_account_id:
+                acc = session.get(Account, extra_account_id)
+                if acc and acc.is_active:
+                    ids.add(acc.id)
+            if not ids:
+                ids.add(schedule.account_id)
+            return ids
+
+        if subtype in ('EXPIRING_30D', 'EXPIRING_7D'):
+            biz = session.get(CommercialBusiness, row.business_id)
+            now_ts = utc_now()
+            if subtype == 'EXPIRING_7D':
+                row.expiry_7d_notified_at = now_ts
+                if row.expiry_30d_notified_at is None:
+                    row.expiry_30d_notified_at = now_ts
+                target_roles = ('commercial_manager', 'director')
+                label = 'Cảnh báo giấy phép hết hạn trong 7 ngày'
+            else:
+                row.expiry_30d_notified_at = now_ts
+                target_roles = ('commercial_manager',)
+                label = 'Nhắc gia hạn giấy phép trước 30 ngày'
+            row.version += 1
+            recips = _role_recipients(target_roles, biz.owner_account_id if biz else None)
+            for rid in recips:
+                enqueue_notification(
+                    session, context, request,
+                    event_type='CommercialPermitExpiryReminder',
+                    resource_type='CommercialBusinessLicense',
+                    resource_id=row.id,
+                    recipient_account_id=rid,
+                    template_code='PORTAL_UPDATE',
+                    template_snapshot={
+                        'title': f'{label}: {biz.code if biz else ""}',
+                        'body': f'{row.license_type} ({row.license_number}) hết hạn ngày {row.expires_on}',
+                    },
+                )
+            result = {'subtype': subtype, 'license_id': str(row.id), 'notifications_queued': len(recips)}
+        elif subtype == 'CARD_EXPIRING_7D':
+            biz = session.get(CommercialBusiness, row.business_id)
+            row.expiry_7d_notified_at = utc_now()
+            row.version += 1
+            recips = _role_recipients(('commercial_manager',), biz.owner_account_id if biz else None)
+            for rid in recips:
+                enqueue_notification(
+                    session, context, request,
+                    event_type='CommercialCardExpiryReminder',
+                    resource_type='CommercialStaffCard',
+                    resource_id=row.id,
+                    recipient_account_id=rid,
+                    template_code='PORTAL_UPDATE',
+                    template_snapshot={
+                        'title': f'Thẻ nhân sự {row.card_code} sắp hết hạn',
+                        'body': f'{row.staff_full_name} · hết hạn ngày {row.valid_to}',
+                    },
+                )
+            result = {'subtype': subtype, 'card_id': str(row.id), 'notifications_queued': len(recips)}
+        elif subtype == 'CARD_EXPIRED':
+            row.status = 'EXPIRED'
+            row.version += 1
+            result = {'subtype': subtype, 'card_id': str(row.id), 'expired': True}
+        elif subtype == 'PERMIT_EXPIRY_SWEEP':
+            overdue_lics = session.scalars(
+                select(CommercialBusinessLicense)
+                .where(
+                    CommercialBusinessLicense.business_id == row.id,
+                    CommercialBusinessLicense.verification_status == 'VERIFIED',
+                    CommercialBusinessLicense.revoked_at.is_(None),
+                    CommercialBusinessLicense.expires_on.is_not(None),
+                    CommercialBusinessLicense.expires_on < day,
+                )
+                .with_for_update()
+            ).all()
+            expired_ids: list[str] = []
+            for lic in overdue_lics:
+                lic.verification_status = 'EXPIRED'
+                lic.version += 1
+                expired_ids.append(str(lic.id))
+
+            compliant_now = business_currently_compliant(session, row, today=day)
+            task_id_str = None
+            notified_count = 0
+            resolved_task_ids: list[str] = []
+            if row.status == 'ACTIVE' and compliant_now:
+                resolved = auto_resolve_compliance_tasks_if_renewed(session, context, row, today=day)
+                resolved_task_ids = [str(t.id) for t in resolved]
+            elif row.status == 'ACTIVE' and not compliant_now:
+                row.compliance_status = 'EXPIRED_PERMIT_PENDING_SUSPENSION'
+                row.version += 1
+                task = ensure_open_compliance_task(
+                    session,
+                    business=row,
+                    kind='SUSPEND_EXPIRED_PERMIT',
+                    trigger_date=day,
+                    trigger_license_ids=expired_ids,
+                    now=run.scheduled_at,
+                )
+                task_id_str = str(task.id)
+                recips = _role_recipients(('director', 'commercial_manager'), row.owner_account_id)
+                for rid in recips:
+                    enqueue_notification(
+                        session, context, request,
+                        event_type='CommercialPermitExpiredPendingSuspension',
+                        resource_type='CommercialBusiness',
+                        resource_id=row.id,
+                        recipient_account_id=rid,
+                        template_code='PORTAL_UPDATE',
+                        template_snapshot={
+                            'title': f'Giấy phép hết hạn — chờ duyệt đình chỉ {row.code}',
+                            'body': f'Cơ sở {row.brand_name} ({row.code}) đã tự động ẩn khỏi danh bạ cư dân và tạo việc xử lý đình chỉ.',
+                        },
+                    )
+                notified_count = len(recips)
+            result = {
+                'subtype': subtype,
+                'expired_license_ids': expired_ids,
+                'compliance_task_id': task_id_str,
+                'resolved_compliance_task_ids': resolved_task_ids,
+                'notifications_queued': notified_count,
+            }
     else:
         from app.services.outbox import enqueue_notification
         recipients=[getattr(row,'owner_id',None) or getattr(row,'account_id',None) or schedule.account_id]

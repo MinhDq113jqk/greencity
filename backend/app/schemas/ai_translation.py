@@ -5,8 +5,24 @@ from pydantic import BaseModel, ConfigDict, Field, StringConstraints, field_vali
 
 SupportedLanguage = Literal["vi", "en", "ko", "ja", "zh", "ru", "fr"]
 DetectedLanguage = Literal["vi", "en", "ko", "ja", "zh", "ru", "fr", "other"]
-TranslatableResourceType = Literal["SERVICE_REQUEST", "REQUEST_MESSAGE", "PORTAL_CONTENT"]
-TranslatableFieldName = Literal["title", "description", "resident_result", "message", "body", "text"]
+TranslatableResourceType = Literal[
+    "SERVICE_REQUEST",
+    "REQUEST_MESSAGE",
+    "PORTAL_CONTENT",
+    "COMMERCIAL_BUSINESS",
+    "AMENITY_PROPOSAL",
+]
+TranslatableFieldName = Literal[
+    "title",
+    "description",
+    "resident_result",
+    "message",
+    "body",
+    "text",
+    "resident_perk",
+    "wayfinding_note",
+    "staff_response_note",
+]
 
 
 class LanguageOption(BaseModel):
@@ -75,4 +91,4 @@ class TranslationDraft(BaseModel):
     model_config = ConfigDict(extra="forbid", strict=True)
 
     detected_language: DetectedLanguage
-    items: list[TranslatedFieldDraft] = Field(min_length=1, max_length=4)
+    items: list[TranslatedFieldDraft] = Field(min_length=1, max_length=6)

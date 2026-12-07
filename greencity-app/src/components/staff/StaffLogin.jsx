@@ -4,7 +4,7 @@ import React, { useEffect, useState } from 'react';
 import { AlertCircle, ArrowRight, Building2, Eye, EyeOff, ShieldCheck, LockKeyhole, LoaderCircle, Monitor, Info } from 'lucide-react';
 import { GreenCityMark } from '../GreenCityLogo';
 import { clearApartmentLink, initialApartmentLink, initialRegistrationActivation, ResidentRegistrationActivation, ResidentRegistrationForm, ResidentRegistrationTracking } from '../ResidentRegistration';
-import { initialStaffActivation, StaffInvitationActivation } from '../StaffProvisioningPanel';
+import { initialStaffActivation, StaffInvitationActivation, initialMerchantActivation, MerchantInvitationActivation } from '../StaffProvisioningPanel';
 import './staff.css';
 const RecoveryForm = React.lazy(() => import('../PortalExtraPanels').then(module => ({ default: module.RecoveryForm })));
 const InvitationActivationForm = React.lazy(() => import('../OperationalWorkspacePanel').then(module => ({ default: module.InvitationActivationForm })));
@@ -16,12 +16,23 @@ export function StaffLogin({ client, onLogin, notice = '', error = null, isLoadi
   const [help, setHelp] = useState(false);
   const [activation, setActivation] = useState(initialRegistrationActivation);
   const [staffActivation, setStaffActivation] = useState(initialStaffActivation);
+  const [merchantActivation, setMerchantActivation] = useState(initialMerchantActivation);
   const [apartmentCode, setApartmentCode] = useState(initialApartmentLink);
-  const [screen, setScreen] = useState(staffActivation ? 'staff-activate' : activation ? 'activate' : apartmentCode ? 'register' : 'login');
+  const [screen, setScreen] = useState(
+    merchantActivation ? 'merchant-activate'
+      : staffActivation ? 'staff-activate'
+        : activation ? 'activate'
+          : apartmentCode ? 'register'
+            : 'login',
+  );
   useEffect(() => { document.title = copyText('Đăng nhập GreenCity'); });
   useEffect(() => {
     clearApartmentLink();
-    if (window.location.hash.startsWith('#/resident-activation?') || window.location.hash.startsWith('#/staff-activation?')) {
+    if (
+      window.location.hash.startsWith('#/resident-activation?')
+      || window.location.hash.startsWith('#/staff-activation?')
+      || window.location.hash.startsWith('#/merchant-activation?')
+    ) {
       window.history.replaceState(window.history.state, '', window.location.pathname + window.location.search);
     }
     const openApartmentLink = () => {
@@ -39,6 +50,7 @@ export function StaffLogin({ client, onLogin, notice = '', error = null, isLoadi
     ['register', 'Đăng ký cư dân'],
     ['track', 'Theo dõi hồ sơ đăng ký'],
     ['activate', 'Kích hoạt tài khoản cư dân'],
+    ['merchant-activate', 'Kích hoạt tài khoản kinh doanh'],
     ['staff-activate', 'Kích hoạt tài khoản nhân viên'],
   ];
   const title = registrationScreens.find(([id]) => id === screen)?.[1] || 'Đăng nhập GreenCity';
@@ -99,16 +111,18 @@ export function StaffLogin({ client, onLogin, notice = '', error = null, isLoadi
         setActivation({ identifier }); setScreen('activate');
       }} />}
       {screen === 'activate' && <ResidentRegistrationActivation client={client} initial={activation} />}
+      {screen === 'merchant-activate' && <MerchantInvitationActivation client={client} initial={merchantActivation} />}
       {screen === 'staff-activate' && <StaffInvitationActivation client={client} initial={staffActivation} />}
       {client && <nav className="registration-login-actions" aria-label={copyText('Tài khoản cư dân')}>
         {screen !== 'login' && <button type="button" className="button-text" onClick={() => {
           setActivation(null);
           setStaffActivation(null);
+          setMerchantActivation(null);
           setScreen('login');
         }}>{copyText('Quay lại đăng nhập')}</button>}
         {registrationScreens.filter(([id]) => id !== screen).map(([id, label]) => <button key={id} type="button"
           className={screen === 'login' && id === 'register' ? 'button-secondary' : 'button-text'}
-          onClick={() => { setActivation(null); setStaffActivation(null); setScreen(id); }}>{copyText(label)}</button>)}
+          onClick={() => { setActivation(null); setStaffActivation(null); setMerchantActivation(null); setScreen(id); }}>{copyText(label)}</button>)}
       </nav>}
     </div><p className="staff-login-copyright">{copyText("GreenCity · Hệ thống quản lý vận hành khu đô thị")}</p></section>
   </main>;

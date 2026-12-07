@@ -14,13 +14,18 @@ const nowForInput = () => {
 const localDateTimeToIso = value => new Date(value).toISOString();
 const messageFor = error => error?.message || 'Máy chủ chưa thể xử lý yêu cầu.';
 
-export function MaintenanceDesktopView({ account, client }) {
+export function MaintenanceDesktopView({ account, client, initialRecordId = '' }) {
+  const [initialBuildingPart, initialOccurrencePart] = initialRecordId.includes(':')
+    ? initialRecordId.split(':')
+    : ['', initialRecordId];
   const isTechnician = account.roles?.includes('technician');
   const isDirector = account.roles?.includes('director');
   const isLead = account.roles?.includes('technical_lead') || isDirector;
   const commandKeys = useRef(new Map());
   const [buildings, setBuildings] = useState([]);
-  const [buildingId, setBuildingId] = useState('');
+  const [buildingId, setBuildingId] = useState(initialBuildingPart || '');
+  const [focusedOccurrenceId, setFocusedOccurrenceId] = useState(initialOccurrencePart || '');
+  const [focusError, setFocusError] = useState(null);
   const [assets, setAssets] = useState([]);
   const [assetId, setAssetId] = useState('');
   const [plans, setPlans] = useState([]);
@@ -99,8 +104,25 @@ export function MaintenanceDesktopView({ account, client }) {
           const options = await client.listMaintenanceBuildings({ signal: controller.signal });
           if (!active) return;
           setBuildings(options);
-          if (options.length) setBuildingId(current => current || options[0].id);
-          else setLoading(false);
+          if (focusedOccurrenceId && client.getMaintenanceOccurrence) {
+            try {
+              const targetOcc = await client.getMaintenanceOccurrence(focusedOccurrenceId, { signal: controller.signal });
+              if (!active) return;
+              setFocusError(null);
+              setBuildingId(targetOcc.building_id);
+              setAssetId(targetOcc.asset_id);
+            } catch (occErr) {
+              if (occErr?.name !== 'AbortError' && active) {
+                setFocusError(occErr);
+                if (options.length) setBuildingId(current => current || options[0].id);
+                else setLoading(false);
+              }
+            }
+          } else if (options.length) {
+            setBuildingId(current => (options.some(b => b.id === current) ? current : options[0].id));
+          } else {
+            setLoading(false);
+          }
         }
       } catch (caught) {
         if (caught?.name !== 'AbortError' && active) setError(caught);
@@ -200,6 +222,13 @@ export function MaintenanceDesktopView({ account, client }) {
     } catch (caught) { setError(caught); }
   };
 
+  useEffect(() => {
+    if (!focusedOccurrenceId || loading) return;
+    const node = document.getElementById(`maintenance-occurrence-${focusedOccurrenceId}`);
+    node?.focus({ preventScroll: true });
+    node?.scrollIntoView({ block: 'center' });
+  }, [focusedOccurrenceId, loading, occurrences.length]);
+
   const selectedAsset = useMemo(() => assets.find(asset => asset.id === assetId) || null, [assetId, assets]);
 
   if (isTechnician && !isLead) return <div className="desktop-page maintenance-page">
@@ -231,6 +260,13 @@ export function MaintenanceDesktopView({ account, client }) {
       <span>{phrase("Site hiện tại · {0}", account.site)}</span>
     </section>
     {loading && <p role="status">{copyText("Đang tải Asset, kế hoạch và occurrence…")}</p>}
+    {focusError && <div className="maintenance-error" role="alert"><span>{messageFor(focusError)}</span> <button type="button" className="button-secondary" onClick={() => setFocusError(null)}>{copyText("Đóng thông báo")}</button></div>}
+    {focusedOccurrenceId && !focusError && occurrences.some(item => item.id === focusedOccurrenceId) && (
+      <div className="surface" style={{ padding: '10px 16px', display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 12 }} role="status">
+        <span>{copyText('Đang mở trực tiếp hạng mục bảo trì đến hạn từ Tổng quan.')}</span>
+        <button type="button" className="button-secondary" onClick={() => setFocusedOccurrenceId('')}>{copyText('Xem tất cả hạng mục')}</button>
+      </div>
+    )}
     {error && <p className="maintenance-error" role="alert">{messageFor(error)}</p>}
     {!loading && buildings.length === 0 && <section className="surface maintenance-empty"><Wrench size={28} /><h2>{copyText("Chưa có tòa nhà kỹ thuật được cấp")}</h2><p>{copyText("Kiểm tra role và building grant của tài khoản trên máy chủ.")}</p></section>}
     {isLead && buildingId && <MaintenanceRiskPanel key={buildingId} account={account} client={client} buildingId={buildingId} />}
@@ -249,7 +285,7 @@ export function MaintenanceDesktopView({ account, client }) {
 
       <section className="surface maintenance-panel maintenance-occurrences">
         <div className="maintenance-panel-heading"><div><h2>{copyText("Occurrence & Work Order")}</h2><p>{phrase("{0} lịch sử phát sinh trong tòa nhà.", occurrences.length)}</p></div><Activity size={20} /></div>
-        {occurrences.length === 0 ? <p className="maintenance-empty-copy">{copyText("Chưa có occurrence. Tạo plan đến hạn rồi chạy scheduler.")}</p> : <div className="maintenance-occurrence-list">{occurrences.map(item => <div className="maintenance-occurrence-row" key={item.id}>
+        {occurrences.length === 0 ? <p className="maintenance-empty-copy">{copyText("Chưa có occurrence. Tạo plan đến hạn rồi chạy scheduler.")}</p> : <div className="maintenance-occurrence-list">{occurrences.filter(item => !focusedOccurrenceId || item.id === focusedOccurrenceId).map(item => <div className={`maintenance-occurrence-row ${focusedOccurrenceId === item.id ? 'is-selected' : ''}`} id={`maintenance-occurrence-${item.id}`} tabIndex={-1} key={item.id}>
           <div><span className={`maintenance-status maintenance-status-${item.status.toLowerCase()}`}>{copyText(OCCURRENCE_LABELS[item.status]) || codeLabel(item.status)}</span><strong>{copyText("Đến hạn ")}{new Date(item.due_at).toLocaleString(messageLocale())}</strong><small>{copyText("Occurrence ")}{item.id.slice(0, 8)}{copyText(" · Asset ")}{item.asset_id.slice(0, 8)}</small>{item.defer_reason && <small>{phrase("Lý do hoãn: {0}", item.defer_reason)}</small>}</div>
           {item.work_order_id && <button className="button-secondary" type="button" onClick={() => openWorkOrder(item.work_order_id)}>{copyText("Mở Work Order")}</button>}
           {['DUE', 'WO_CREATED'].includes(item.status) && <button className="button-text" type="button" onClick={() => setDeferId(deferId === item.id ? '' : item.id)}>{copyText("Hoãn lịch")}</button>}

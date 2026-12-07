@@ -326,8 +326,10 @@
 @keyframes assistant-spin { to { transform: rotate(360deg); } }
 @keyframes assistant-dot { 0%, 70%, 100% { transform: translateY(0); opacity: .45; } 35% { transform: translateY(-3px); opacity: 1; } }
 @media (max-width: 650px) {
-  .green-assistant { right: 12px; }
-  .assistant-panel { width: min(424px, calc(100vw - 96px)); border-radius: 14px; }
+  .green-assistant { --assistant-bottom: 12px; right: 10px; }
+  .assistant-launcher { padding: 0; }
+  .assistant-launcher > .green-pet { width: 56px; height: 56px; }
+  .assistant-panel { width: min(424px, calc(100vw - 24px)); border-radius: 14px; }
   .assistant-header { padding: 11px 9px; gap: 6px; }
   .assistant-header .assistant-avatar { display: none; }
   .assistant-heading h2 { font-size: 14px; }
@@ -337,6 +339,11 @@
   .assistant-message-user { padding-left: 15px; }
   .assistant-welcome h3 { font-size: 18px; }
   .assistant-input-hint { font-size: 9px; flex-wrap: wrap; }
+}
+@media (max-width: 480px) {
+  .green-assistant { --assistant-bottom: 10px; right: 8px; }
+  .assistant-launcher > .green-pet { width: 48px; height: 48px; }
+  .assistant-unread-dot { top: 6px; right: 2px; width: 10px; height: 10px; }
 }
 @media (max-height: 760px) {
   .assistant-welcome > .green-pet { width: 80px; height: 80px; margin-bottom: 6px; }

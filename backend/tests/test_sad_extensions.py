@@ -758,6 +758,24 @@ def test_lease_renewal_preserves_old_obligations_and_versions(controlled_case):
     assert saved['data']['agreement_history'][0]['agreement']['starts_on']=='2026-09-01'
 
 
+def test_lease_amendment_preserves_lessee_identity_and_blocks_party_swap(controlled_case):
+    c=controlled_case;lease=commercial_lease(c)
+    # Changing legal_reference on LEASE_AMENDMENT must be rejected (409 ERR-LEASE-PARTY)
+    swap_ref={**lease['data']['agreement'],'lease_id':lease['id'],'expected_lease_version':lease['version'],'operation':'AMEND','starts_on':'2026-09-15','ends_on':'2026-10-01','legal_reference':'MST-OTHER-999','obligations_explanation':'Thử đổi MST bên thuê','evidence_reference':'PL-SWAP-REF'}
+    r_ref=post(c,'/operations/records',{'building_id':str(c['building'].id),'kind':'LEASE_AMENDMENT','title':'Đổi MST','data':swap_ref})
+    assert r_ref.status_code==409 and r_ref.json()['error']['code']=='ERR-LEASE-PARTY'
+    # Changing party_kind on LEASE_AMENDMENT must also be rejected (409 ERR-LEASE-PARTY)
+    swap_kind={**lease['data']['agreement'],'lease_id':lease['id'],'expected_lease_version':lease['version'],'operation':'RENEW','starts_on':'2026-10-01','ends_on':'2026-11-01','party_kind':'PERSON','obligations_explanation':'Thử đổi loại pháp nhân','evidence_reference':'PL-SWAP-KIND'}
+    r_kind=post(c,'/operations/records',{'building_id':str(c['building'].id),'kind':'LEASE_AMENDMENT','title':'Đổi loại bên thuê','data':swap_kind})
+    assert r_kind.status_code==409 and r_kind.json()['error']['code']=='ERR-LEASE-PARTY'
+    # Valid amendment with same normalized identity preserves exact canonical legal_reference & party_kind
+    valid={**lease['data']['agreement'],'lease_id':lease['id'],'expected_lease_version':lease['version'],'operation':'RENEW','starts_on':'2026-10-01','ends_on':'2026-11-01','legal_reference':' mst-a ','rent_vnd':5500,'obligations_explanation':'Gia hạn cùng pháp nhân','evidence_reference':'PL-OK-ID'}
+    approve(c,record(c,'LEASE_AMENDMENT',valid))
+    saved=next(r for r in get(c,'/operations/records',kind='COMMERCIAL_LEASE')['items'] if r['id']==lease['id'])
+    assert saved['data']['agreement']['party_kind']=='ORGANIZATION'
+    assert saved['data']['agreement']['legal_reference']=='MST-A'
+
+
 def test_lease_closure_requires_issued_settled_periods_and_return_condition(controlled_case):
     c=controlled_case;lease=commercial_lease(c)
     closure={**lease['data']['agreement'],'lease_id':lease['id'],'expected_lease_version':lease['version'],'operation':'TERMINATE','ends_on':'2026-09-16','obligations_explanation':'Đối chiếu đến ngày trả','return_condition':'Mặt bằng nguyên trạng','evidence_reference':'TL-A'}

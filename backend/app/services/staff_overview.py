@@ -3,16 +3,49 @@ from typing import Literal
 from uuid import UUID
 
 from pydantic import BaseModel, Field
-from sqlalchemy import String, case, cast, false, func, select, true, tuple_
+from sqlalchemy import String, and_, case, cast, false, func, or_, select, true, tuple_
+from sqlalchemy.orm import aliased
 
 from app.core.policy import UserContext, scope_not_found
-from app.models.account import Account
+from app.models.account import Account, AccountRole
+from app.models.account_parking import AccessReview, ParkingDiscrepancy
 from app.models.billing import AccountingPeriod, ArLedgerEntry, Payment, UnmatchedPayment
 from app.models.building import Building
+from app.models.commercial_business import (
+    CommercialAmenityProposal,
+    CommercialBusiness,
+    CommercialBusinessLicense,
+    CommercialCategoryPolicy,
+    CommercialComplianceTask,
+    CommercialFitoutRequest,
+    CommercialStaffCard,
+)
 from app.models.financial_control import BillingReview, FinanceCommand, FinanceEvent
+from app.models.maintenance import MaintenanceOccurrence, MaintenancePlan
 from app.models.operational_control import ControlEvent, OperationsRecord
-from app.models.operations import CleaningArea, CleaningRouteStop, CleaningShift, CleaningTask, PatrolPoint, PatrolWindow, SecurityShift
+from app.models.operations import (
+    CleaningArea,
+    CleaningRouteStop,
+    CleaningShift,
+    CleaningTask,
+    PatrolPoint,
+    PatrolWindow,
+    SecurityIncident,
+    SecurityShift,
+)
+from app.models.parcel import Parcel
 from app.models.platform import AuditEvent
+from app.models.resident_portal import (
+    AccountRecovery,
+    FacilityBooking,
+    PortalContent,
+    PortalDeposit,
+    PortalDossier,
+    PortalPaymentIntent,
+    PortalResource,
+    ServiceEnrollment,
+    VehicleRegistration,
+)
 from app.models.resident_registration import ResidentRegistration
 from app.models.service import ServiceRequest, WorkOrder
 from app.models.unit import Unit
@@ -26,7 +59,7 @@ from app.services.work_order_inbox import ACTIVE_TECHNICAL_ORDERS, own_technical
 
 
 OverviewRole = Literal[
-    "admin", "director", "accountant", "cskh", "technical_lead",
+    "admin", "director", "commercial_manager", "accountant", "cskh", "technical_lead",
     "technician", "cleaning", "security",
 ]
 VIETNAM_TIME = timezone(timedelta(hours=7))
@@ -55,6 +88,30 @@ class OrderPreview(BaseModel):
     title: str
 
 
+class PriorityWorkItem(BaseModel):
+    id: UUID
+    target_id: UUID
+    queue_key: str
+    title: str | None = None
+    reference: str | None = None
+    building: str | None = None
+    building_id: UUID | None = None
+    status: str
+    reason: str
+    urgency: Literal["critical", "high", "normal"] = "normal"
+    since: datetime
+    due_at: datetime | None = None
+    priority: str | None = None
+    kind: str | None = None
+    amount_vnd: int | None = None
+
+
+class OverviewBuildingOption(BaseModel):
+    id: UUID
+    code: str
+    name: str
+
+
 class StaffOverview(BaseModel):
     role: OverviewRole
     queues: dict[str, int]
@@ -62,6 +119,9 @@ class StaffOverview(BaseModel):
     previous_productivity: dict[str, int]
     team: list[TeamWorkload]
     orders: dict[str, list[OrderPreview]]
+    priority_items: list[PriorityWorkItem] = Field(default_factory=list)
+    buildings: list[OverviewBuildingOption] = Field(default_factory=list)
+    building_id: UUID | None = None
     as_of: datetime
 
 
@@ -91,20 +151,52 @@ class StaffQueue(BaseModel):
     page_size: int
 
 
-def building_scope(context, model, role):
+def _allowed_role_buildings(context, role):
     grants = [grant.building_id for grant in context.role_grants if grant.role == role]
-    if None in grants and role in ("admin", "director", "accountant", "technician", "cleaning"):
+    site_wide = None in grants and role in (
+        "admin", "director", "commercial_manager", "accountant", "technician", "cleaning",
+    )
+    explicit = [building for building in grants if building is not None]
+    return site_wide, explicit
+
+
+def _overview_buildings(session, context, role) -> list[OverviewBuildingOption]:
+    site_id = context.assert_active_site()
+    site_wide, explicit = _allowed_role_buildings(context, role)
+    if not site_wide and not explicit:
+        return []
+    stmt = select(Building).where(Building.site_id == site_id)
+    if not site_wide:
+        stmt = stmt.where(Building.id.in_(explicit))
+    rows = session.scalars(stmt.order_by(Building.code, Building.id)).all()
+    return [OverviewBuildingOption(id=row.id, code=row.code, name=row.name) for row in rows]
+
+
+def _validate_overview_building(session, context, role, building_id: UUID | None) -> None:
+    if building_id is None:
+        return
+    allowed_ids = {row.id for row in _overview_buildings(session, context, role)}
+    if building_id not in allowed_ids:
+        raise scope_not_found()
+
+
+def building_scope(context, model, role, building_id: UUID | None = None):
+    site_wide, buildings = _allowed_role_buildings(context, role)
+    if building_id is not None:
+        if site_wide or building_id in buildings:
+            return model.building_id == building_id
+        return false()
+    if site_wide:
         return true()
-    buildings = [building for building in grants if building is not None]
     return model.building_id.in_(buildings) if buildings else false()
 
 
-def queue_definitions(context, role, now):
+def queue_definitions(context, role, now, building_id: UUID | None = None):
     def scoped(model, *conditions, assignee=False):
         visibility = (model.assigned_to_id == context.account_id if assignee
-                      else building_scope(context, model, role))
+                      else building_scope(context, model, role, building_id))
         if assignee or model is SecurityShift:
-            conditions = (*conditions, building_scope(context, model, role))
+            conditions = (*conditions, building_scope(context, model, role, building_id))
         return model, (*context.scope_conditions(model), visibility, *conditions)
 
     def records(kind):
@@ -116,9 +208,73 @@ def queue_definitions(context, role, now):
                       assignee=role == "technician")
 
     resident_review = scoped(ResidentRegistration, ResidentRegistration.status == "SUBMITTED")
+    active_site = context.assert_active_site()
+    has_site_grant = any(grant.role == role and grant.building_id is None for grant in context.role_grants)
+    is_tenant_admin_expr = select(AccountRole.id).where(
+        AccountRole.account_id == context.account_id,
+        AccountRole.role == "admin",
+        AccountRole.effective_at(),
+        AccountRole.site_id.is_(None),
+        AccountRole.building_id.is_(None),
+    ).correlate().exists()
+    target_account = aliased(Account)
+    target_active = select(target_account.id).where(
+        target_account.id == AccountRecovery.account_id,
+        target_account.tenant_id == context.tenant_id,
+        target_account.is_active.is_(True),
+    ).correlate(AccountRecovery).exists()
+    target_has_role = select(AccountRole.id).where(
+        AccountRole.account_id == AccountRecovery.account_id,
+        AccountRole.effective_at(),
+    ).correlate(AccountRecovery).exists()
+    target_is_privileged_or_external = select(AccountRole.id).where(
+        AccountRole.account_id == AccountRecovery.account_id,
+        AccountRole.effective_at(),
+        or_(
+            AccountRole.role.in_(("admin", "director", "accountant")),
+            AccountRole.site_id.is_(None),
+            AccountRole.site_id != active_site,
+        ),
+    ).correlate(AccountRecovery).exists()
+    recovery_authority_expr = (
+        or_(
+            and_(is_tenant_admin_expr, or_(AccountRecovery.site_id == active_site, AccountRecovery.site_id.is_(None))),
+            and_(true() if has_site_grant else false(), AccountRecovery.site_id == active_site, ~target_is_privileged_or_external),
+        )
+        if role == "admin"
+        else and_(true() if has_site_grant else false(), AccountRecovery.site_id == active_site, ~target_is_privileged_or_external)
+    )
+    recovery_queue = (
+        AccountRecovery,
+        (
+            AccountRecovery.tenant_id == context.tenant_id,
+            AccountRecovery.status == "PENDING",
+            AccountRecovery.account_id != context.account_id,
+            target_active,
+            target_has_role,
+            recovery_authority_expr,
+        ),
+    )
+    content_review = scoped(
+        PortalContent,
+        PortalContent.status == "SUBMITTED",
+        PortalContent.account_id != context.account_id,
+    )
     if role == "admin":
-        return {"staff_review": records("STAFF"), "rules_review": records("RULE"),
-                "resident_review": resident_review}
+        return {
+            "staff_review": records("STAFF"),
+            "rules_review": records("RULE"),
+            "resident_review": resident_review,
+            "account_recovery": recovery_queue,
+            "access_reviews": scoped(
+                AccessReview,
+                AccessReview.status == "OPEN",
+                AccessReview.account_id != context.account_id,
+                AccessReview.target_account_id != context.account_id,
+                is_tenant_admin_expr,
+            ),
+            "content_review": content_review,
+        }
     if role == "director":
         return {
             "billing_review": scoped(BillingReview, BillingReview.status == "SUBMITTED",
@@ -126,6 +282,64 @@ def queue_definitions(context, role, now):
             "finance_review": scoped(FinanceCommand, FinanceCommand.status == "SUBMITTED",
                                      FinanceCommand.account_id != context.account_id),
             "fee_publication": records("FEE_PUBLICATION"),
+            "commercial_compliance": scoped(CommercialComplianceTask, CommercialComplianceTask.status == "OPEN"),
+            "commercial_approval": scoped(
+                CommercialBusiness,
+                or_(
+                    CommercialBusiness.status == "TECH_APPROVED",
+                    and_(
+                        CommercialBusiness.status == "UNDER_REVIEW",
+                        CommercialBusiness.technical_review_required.is_(False),
+                        CommercialBusiness.commercial_reviewed_by_id.is_not(None),
+                    ),
+                ),
+                CommercialBusiness.account_id != context.account_id,
+                or_(CommercialBusiness.submitted_by_id.is_(None), CommercialBusiness.submitted_by_id != context.account_id),
+                or_(CommercialBusiness.commercial_reviewed_by_id.is_(None), CommercialBusiness.commercial_reviewed_by_id != context.account_id),
+                or_(CommercialBusiness.technical_reviewed_by_id.is_(None), CommercialBusiness.technical_reviewed_by_id != context.account_id),
+            ),
+            "commercial_fitout_approval": scoped(
+                CommercialFitoutRequest,
+                CommercialFitoutRequest.status.in_(("COMMERCIAL_REVIEWED", "TECH_APPROVED")),
+                CommercialFitoutRequest.commercial_reviewed_by_id.is_not(None),
+                CommercialFitoutRequest.technical_approved_by_id.is_not(None),
+                or_(
+                    CommercialFitoutRequest.deposit_required_vnd == 0,
+                    and_(
+                        CommercialFitoutRequest.deposit_confirmed_by_id.is_not(None),
+                        CommercialFitoutRequest.deposit_paid_vnd >= CommercialFitoutRequest.deposit_required_vnd,
+                    ),
+                ),
+                CommercialFitoutRequest.account_id != context.account_id,
+                CommercialFitoutRequest.commercial_reviewed_by_id != context.account_id,
+                CommercialFitoutRequest.technical_approved_by_id != context.account_id,
+                or_(
+                    CommercialFitoutRequest.deposit_confirmed_by_id.is_(None),
+                    CommercialFitoutRequest.deposit_confirmed_by_id != context.account_id,
+                ),
+            ),
+            "commercial_policy_draft": scoped(
+                CommercialCategoryPolicy,
+                CommercialCategoryPolicy.status == "DRAFT",
+                CommercialCategoryPolicy.account_id != context.account_id,
+            ),
+            "portal_dossiers": scoped(
+                PortalDossier,
+                PortalDossier.status == "SUBMITTED",
+                PortalDossier.account_id != context.account_id,
+            ),
+            "content_review": content_review,
+            "account_recovery": recovery_queue,
+            "security_incidents_open": scoped(SecurityIncident, SecurityIncident.status.in_(("NEW", "TRIAGED", "IN_PROGRESS"))),
+        }
+    if role == "commercial_manager":
+        return {
+            "commercial_submitted": scoped(CommercialBusiness, CommercialBusiness.status.in_(("SUBMITTED", "WAITING_INFO"))),
+            "license_pending": scoped(CommercialBusinessLicense, CommercialBusinessLicense.verification_status == "PENDING"),
+            "fitout_pending": scoped(CommercialFitoutRequest, CommercialFitoutRequest.status == "SUBMITTED"),
+            "staff_cards_pending": scoped(CommercialStaffCard, CommercialStaffCard.status == "PENDING"),
+            "commercial_compliance": scoped(CommercialComplianceTask, CommercialComplianceTask.status == "OPEN"),
+            "amenity_proposals_open": scoped(CommercialAmenityProposal, CommercialAmenityProposal.status == "OPEN"),
         }
     if role == "accountant":
         return {
@@ -135,14 +349,52 @@ def queue_definitions(context, role, now):
             "finance_followup": scoped(FinanceCommand,
                                        FinanceCommand.status.in_(("WAITING_INFO", "APPROVED", "RECONCILIATION")),
                                        FinanceCommand.account_id == context.account_id),
+            "commercial_fitout_deposit": scoped(
+                CommercialFitoutRequest,
+                or_(
+                    and_(
+                        CommercialFitoutRequest.status.in_(("SUBMITTED", "COMMERCIAL_REVIEWED", "TECH_APPROVED")),
+                        CommercialFitoutRequest.deposit_required_vnd > 0,
+                        CommercialFitoutRequest.deposit_confirmed_by_id.is_(None),
+                    ),
+                    and_(
+                        CommercialFitoutRequest.deposit_settled_by_id.is_(None),
+                        or_(
+                            CommercialFitoutRequest.status == "COMPLETED",
+                            and_(
+                                CommercialFitoutRequest.status.in_(("CANCELLED", "REJECTED")),
+                                CommercialFitoutRequest.deposit_paid_vnd > 0,
+                            ),
+                        ),
+                    ),
+                ),
+            ),
+            "portal_deposits": scoped(PortalDeposit, PortalDeposit.status.in_(("AWAITING_FUNDS", "RELEASED"))),
+            "payment_reconciliation": scoped(PortalPaymentIntent, PortalPaymentIntent.status == "RECONCILIATION"),
         }
     if role == "cskh":
-        return {"request_attention": scoped(ServiceRequest, attention_candidates(now)),
-                "request_recheck": scoped(ServiceRequest, recheck_needs_staff()),
-                "request_complaint": scoped(ServiceRequest, open_request_complaints(ServiceRequest).exists()),
-                "new_requests": scoped(ServiceRequest, ServiceRequest.status == "NEW"),
-                "resident_review": resident_review,
-                "request_followup": scoped(ServiceRequest, ServiceRequest.status == "WAITING_INFO")}
+        return {
+            "request_attention": scoped(ServiceRequest, attention_candidates(now)),
+            "request_recheck": scoped(ServiceRequest, recheck_needs_staff()),
+            "request_complaint": scoped(ServiceRequest, open_request_complaints(ServiceRequest).exists()),
+            "new_requests": scoped(ServiceRequest, ServiceRequest.status == "NEW"),
+            "resident_review": resident_review,
+            "request_followup": scoped(ServiceRequest, ServiceRequest.status == "WAITING_INFO"),
+            "portal_dossiers": scoped(
+                PortalDossier,
+                PortalDossier.status.in_(("SUBMITTED", "WAITING_INFO")),
+                PortalDossier.kind != "LIABILITY_CHANGE",
+            ),
+            "vehicle_registrations": scoped(VehicleRegistration, VehicleRegistration.status.in_(("PENDING", "WAITING"))),
+            "facility_bookings": scoped(
+                FacilityBooking,
+                FacilityBooking.status.in_(("WAITING", "AWAITING_DEPOSIT", "CONFIRMED")),
+                FacilityBooking.ends_at >= now,
+            ),
+            "service_enrollments": scoped(ServiceEnrollment, ServiceEnrollment.status == "PENDING"),
+            "parcels_pending": scoped(Parcel, Parcel.status.in_(("RECEIVED", "READY_FOR_PICKUP"))),
+            "parking_discrepancies": scoped(ParkingDiscrepancy, ParkingDiscrepancy.status == "OPEN"),
+        }
     if role == "technical_lead":
         pending = work_order_assignment_pending(now)
         return {
@@ -150,21 +402,48 @@ def queue_definitions(context, role, now):
             "assignments_pending": orders(WorkOrder.status.in_(("DRAFT", "ASSIGNED")), pending),
             "pending_acceptance": orders(WorkOrder.status == "WAITING_ACCEPTANCE"),
             "team_orders": orders(WorkOrder.status.in_(ACTIVE_TECHNICAL_ORDERS)),
+            "commercial_tech_review": scoped(
+                CommercialBusiness,
+                CommercialBusiness.technical_review_required.is_(True),
+                CommercialBusiness.technical_review_status == "PENDING",
+                CommercialBusiness.status.in_(("SUBMITTED", "UNDER_REVIEW")),
+            ),
+            "commercial_fitout_tech": scoped(
+                CommercialFitoutRequest,
+                or_(
+                    and_(
+                        CommercialFitoutRequest.status.in_(("SUBMITTED", "COMMERCIAL_REVIEWED")),
+                        CommercialFitoutRequest.technical_approved_by_id.is_(None),
+                    ),
+                    CommercialFitoutRequest.status.in_(("APPROVED", "IN_PROGRESS")),
+                ),
+            ),
+            "maintenance_due": scoped(
+                MaintenanceOccurrence,
+                MaintenanceOccurrence.status == "DUE",
+                MaintenanceOccurrence.due_at <= now,
+            ),
         }
     if role == "technician":
-        return {"my_pending_offers": (OperationsRecord, (OperationsRecord.id.in_(own_technical_offer_ids(context, now)),)),
+        offer_conds = (
+            (OperationsRecord.id.in_(own_technical_offer_ids(context, now)), OperationsRecord.building_id == building_id)
+            if building_id is not None
+            else (OperationsRecord.id.in_(own_technical_offer_ids(context, now)),)
+        )
+        return {"my_pending_offers": (OperationsRecord, offer_conds),
                 "assigned_orders": orders(WorkOrder.status == "ASSIGNED"),
                 "active_orders": orders(WorkOrder.status.in_(("IN_PROGRESS", "ON_HOLD"))),
                 "submitted_orders": orders(WorkOrder.status == "WAITING_ACCEPTANCE")}
     if role == "cleaning":
         return {
+            "cleaning_rework": scoped(CleaningTask, CleaningTask.status == "REWORK_REQUIRED", assignee=True),
             "cleaning_active": scoped(CleaningTask, CleaningTask.status == "IN_PROGRESS", assignee=True),
             "cleaning_assigned": scoped(CleaningTask, CleaningTask.status == "ASSIGNED", assignee=True),
             "cleaning_submitted": scoped(CleaningTask, CleaningTask.status == "SUBMITTED", assignee=True),
         }
     own_active_shift = select(SecurityShift.id).where(
         SecurityShift.id == PatrolWindow.security_shift_id, *context.scope_conditions(SecurityShift),
-        SecurityShift.building_id == PatrolWindow.building_id, building_scope(context, SecurityShift, role),
+        SecurityShift.building_id == PatrolWindow.building_id, building_scope(context, SecurityShift, role, building_id),
         SecurityShift.assigned_to_id == context.account_id, SecurityShift.status == "IN_PROGRESS",
     ).exists()
     return {
@@ -173,6 +452,9 @@ def queue_definitions(context, role, now):
         "security_active": scoped(SecurityShift, SecurityShift.status == "IN_PROGRESS", assignee=True),
         "security_planned": scoped(SecurityShift, SecurityShift.status == "PLANNED",
                                    SecurityShift.scheduled_end_at > now, assignee=True),
+        "security_incidents_open": scoped(SecurityIncident, SecurityIncident.status.in_(("NEW", "TRIAGED", "IN_PROGRESS"))),
+        "parcels_pending": scoped(Parcel, Parcel.status.in_(("RECEIVED", "READY_FOR_PICKUP"))),
+        "commercial_fitout_active": scoped(CommercialFitoutRequest, CommercialFitoutRequest.status.in_(("APPROVED", "IN_PROGRESS"))),
     }
 
 
@@ -180,8 +462,8 @@ def queue_count(session, model, scope):
     return session.scalar(select(func.count()).select_from(model).where(*scope))
 
 
-def queues_and_team(session, context, role, now):
-    definitions = queue_definitions(context, role, now)
+def queues_and_team(session, context, role, now, building_id: UUID | None = None):
+    definitions = queue_definitions(context, role, now, building_id)
     queues = {
         key: sum(1 for _ in request_attention_rows(session, scope, now))
         if key == "request_attention" else queue_count(session, model, scope)
@@ -192,7 +474,7 @@ def queues_and_team(session, context, role, now):
         ledger = ArLedgerEntry
         balance = func.sum(ledger.debit_vnd - ledger.credit_vnd).label("balance")
         debt = select(balance).where(
-            *context.scope_conditions(ledger), building_scope(context, ledger, role),
+            *context.scope_conditions(ledger), building_scope(context, ledger, role, building_id),
             ledger.effective_at <= now,
         ).group_by(ledger.billing_account_id).having(balance > 0).subquery()
         queues["outstanding_debt"], queues["debtor_accounts"] = session.execute(
@@ -208,7 +490,7 @@ def queues_and_team(session, context, role, now):
                 for identifier, name, total, assigned, progress, paused, waiting in session.execute(
             select(Account.id, Account.full_name, active, *status_totals).select_from(WorkOrder)
             .join(Account, Account.id == WorkOrder.assigned_to_id).where(
-                *context.scope_conditions(WorkOrder), building_scope(context, WorkOrder, role),
+                *context.scope_conditions(WorkOrder), building_scope(context, WorkOrder, role, building_id),
                 WorkOrder.cleaning_task_id.is_(None),
                 WorkOrder.status.in_((*ACTIVE_TECHNICAL_ORDERS, "WAITING_ACCEPTANCE")), Account.tenant_id == context.tenant_id,
             ).group_by(Account.id, Account.full_name).order_by(active.desc(), Account.full_name, Account.id)
@@ -241,18 +523,26 @@ def build_attention_queue(session, scope, page, page_size, now):
     return StaffQueue(key="request_attention", items=items, total=len(rows), page=page, page_size=page_size)
 
 
-def build_staff_queue(session, context, role, key, page, page_size, now):
+def build_staff_queue(session, context, role, key, page, page_size, now, *, building_id: UUID | None = None):
     context.assert_role(role)
     context.assert_active_site()
-    definition = queue_definitions(context, role, now).get(key)
+    _validate_overview_building(session, context, role, building_id)
+    definition = queue_definitions(context, role, now, building_id).get(key)
     if definition is None:
         raise scope_not_found()
     model, scope = definition
     if key == "request_attention":
         return build_attention_queue(session, scope, page, page_size, now)
-    query = select(model, Building.name.label("building")).outerjoin(
-        Building, (Building.id == model.building_id) & (Building.site_id == model.site_id),
-    ).where(*scope)
+    if model is AccountRecovery:
+        query = (
+            select(model, Account.username.label("username"), Account.full_name.label("account_name"))
+            .join(Account, Account.id == model.account_id)
+            .where(*scope)
+        )
+    else:
+        query = select(model, Building.name.label("building")).outerjoin(
+            Building, (Building.id == model.building_id) & (Building.site_id == model.site_id),
+        ).where(*scope)
     order = model.created_at
     if model is ServiceRequest:
         urgency = case(REQUEST_URGENCY, value=model.priority, else_=3)
@@ -266,6 +556,35 @@ def build_staff_queue(session, context, role, key, page, page_size, now):
     elif model is ResidentRegistration:
         query = query.add_columns(Unit.unit_number.label("unit")).join(
             Unit, (Unit.id == model.unit_id) & (Unit.building_id == model.building_id))
+    elif model in (PortalDossier, VehicleRegistration, Parcel, PortalDeposit, PortalPaymentIntent):
+        query = query.add_columns(Unit.unit_number.label("unit")).outerjoin(
+            Unit, (Unit.id == model.unit_id) & (Unit.building_id == model.building_id))
+        if model is Parcel:
+            order = model.received_at
+    elif model in (FacilityBooking, ServiceEnrollment):
+        query = (
+            query.add_columns(Unit.unit_number.label("unit"), PortalResource.name.label("resource_name"))
+            .outerjoin(Unit, (Unit.id == model.unit_id) & (Unit.building_id == model.building_id))
+            .join(PortalResource, PortalResource.id == model.resource_id)
+        )
+        if model is FacilityBooking:
+            order = model.starts_at
+    elif model is ParkingDiscrepancy:
+        query = query.add_columns(PortalResource.name.label("resource_name")).join(
+            PortalResource, PortalResource.id == model.resource_id)
+    elif model is MaintenanceOccurrence:
+        order = model.due_at
+        query = query.add_columns(MaintenancePlan.code.label("plan_code"), MaintenancePlan.title.label("plan_title")).join(
+            MaintenancePlan, MaintenancePlan.id == model.plan_id)
+    elif model is SecurityIncident:
+        order = model.occurred_at
+    elif model in (CommercialBusinessLicense, CommercialComplianceTask, CommercialStaffCard):
+        query = query.add_columns(
+            CommercialBusiness.code.label("business_code"),
+            CommercialBusiness.brand_name.label("business_name"),
+        ).join(CommercialBusiness, CommercialBusiness.id == model.business_id)
+        if model is CommercialComplianceTask:
+            order = model.due_at
     elif model in (BillingReview, FinanceCommand):
         query = query.add_columns(AccountingPeriod.period_key.label("period")).outerjoin(
             AccountingPeriod, (AccountingPeriod.id == model.period_id)
@@ -299,19 +618,28 @@ def build_staff_queue(session, context, role, key, page, page_size, now):
     attention = {}
     if model is ServiceRequest and rows:
         page_scope = (
-            *context.scope_conditions(ServiceRequest), building_scope(context, ServiceRequest, role),
+            *context.scope_conditions(ServiceRequest), building_scope(context, ServiceRequest, role, building_id),
             ServiceRequest.id.in_([row[0].id for row in rows]),
         )
         attention = {record.id: signals for record, _, signals in request_attention_rows(session, page_scope, now)}
     items = []
     for row in rows:
         record = row[0]
-        item = QueueItem(id=record.id, target_id=record.id, building=row.building, building_id=record.building_id,
-                         status=record.status, since=record.created_at)
+        raw_status = getattr(record, "status", None) or getattr(record, "verification_status", "PENDING")
+        item = QueueItem(
+            id=record.id,
+            target_id=record.id,
+            building=None if model is AccountRecovery else row.building,
+            building_id=getattr(record, "building_id", None),
+            status=raw_status,
+            since=record.created_at,
+        )
         if key == "my_pending_offers":
             item.title, item.reference, item.target_id = row.order_title, row.order_code, row.order_id
-        elif model in (WorkOrder, ServiceRequest, OperationsRecord):
+        elif model in (WorkOrder, ServiceRequest, OperationsRecord, PortalContent):
             item.title = record.title
+            if model is PortalContent:
+                item.kind = record.kind
         if model in (WorkOrder, ServiceRequest):
             item.reference = record.code
         if model is WorkOrder and role == "technical_lead":
@@ -329,6 +657,39 @@ def build_staff_queue(session, context, role, key, page, page_size, now):
             item.attention_signals = attention.get(record.id, [])
         elif model is ResidentRegistration:
             item.reference = row.unit
+        elif model is PortalDossier:
+            item.title, item.reference, item.kind = record.title, row.unit, record.kind
+        elif model is VehicleRegistration:
+            item.title = f"{record.plate} · {record.vehicle_type}"
+            item.reference, item.kind = row.unit, record.vehicle_type
+        elif model is FacilityBooking:
+            item.title, item.reference = row.resource_name, row.unit
+            item.starts_at, item.due_at = record.starts_at, record.ends_at
+        elif model is ServiceEnrollment:
+            item.title, item.reference = row.resource_name, row.unit
+        elif model is Parcel:
+            unit_label = f"Căn {row.unit} · " if row.unit else ""
+            item.title = f"{unit_label}{record.recipient_name_snapshot}"
+            item.reference, item.since = record.parcel_code, record.received_at
+        elif model is ParkingDiscrepancy:
+            item.title, item.reference, item.kind = row.resource_name, record.code, record.code
+        elif model is PortalDeposit:
+            item.title = f"Hồ sơ cọc {record.source_kind}"
+            item.reference, item.kind = row.unit, record.source_kind
+            item.amount_vnd = record.required_vnd if record.status == "AWAITING_FUNDS" else record.refundable_vnd
+        elif model is PortalPaymentIntent:
+            item.title = f"Thanh toán {record.provider}"
+            item.reference, item.amount_vnd = record.reference, record.amount_vnd
+        elif model is AccountRecovery:
+            item.title, item.reference = row.account_name or row.username, row.username
+        elif model is AccessReview:
+            item.title = (record.description or "")[:120]
+            item.reference = record.evidence_reference
+        elif model is MaintenanceOccurrence:
+            item.title, item.reference, item.due_at = row.plan_title, row.plan_code, record.due_at
+        elif model is SecurityIncident:
+            item.title, item.reference = record.title, record.code
+            item.priority, item.kind, item.since = record.severity, record.incident_type, record.occurred_at
         elif model in (BillingReview, FinanceCommand):
             item.reference = row.period
             if model is FinanceCommand:
@@ -346,12 +707,42 @@ def build_staff_queue(session, context, role, key, page, page_size, now):
             item.target_id = record.security_shift_id
             item.title, item.reference = row.point, row.point_code
             item.starts_at, item.due_at = record.window_start_at, record.window_end_at
+        elif model is CommercialBusiness:
+            item.title, item.reference, item.kind = record.brand_name, record.code, record.category
+        elif model is CommercialBusinessLicense:
+            item.target_id = record.business_id
+            item.title, item.reference, item.kind = f"{row.business_name} · {record.license_type}", record.license_number, record.authority_kind
+        elif model is CommercialFitoutRequest:
+            item.title, item.reference, item.kind = record.title, record.code, record.work_type
+            if role in ("accountant", "director", "commercial_manager"):
+                item.amount_vnd = (
+                    record.deposit_required_vnd
+                    if record.deposit_confirmed_by_id is None
+                    else record.deposit_paid_vnd
+                )
+        elif model is CommercialComplianceTask:
+            item.target_id = record.business_id
+            item.title, item.reference, item.kind, item.due_at = row.business_name, row.business_code, record.kind, record.due_at
+        elif model is CommercialStaffCard:
+            item.target_id = record.business_id
+            item.title = f"{record.staff_full_name} ({row.business_name})"
+            item.reference = record.card_code
+        elif model is CommercialCategoryPolicy:
+            item.title, item.reference, item.kind = f"{record.category} · v{record.policy_version}", f"v{record.policy_version}", record.category
+        elif model is CommercialAmenityProposal:
+            item.title, item.reference, item.kind = record.title, record.code, record.category
         items.append(item)
     return StaffQueue(key=key, items=items, total=total, page=page, page_size=page_size)
 
 AUDIT_OUTCOMES = {
     "admin": {"department_authority": (("StaffProvisioningAuthority", "designate"),),
               "resident_decisions": (("ResidentRegistration", "approve"), ("ResidentRegistration", "reject"))},
+    "commercial_manager": {
+        "commercial_reviews": (
+            ("CommercialBusinessReviewed", "commercial_review"),
+            ("CommercialLicenseVerified", "verify_license"),
+        ),
+    },
     "accountant": {"payments_processed": (("PaymentMatched", "match"), ("PaymentAllocated", "allocate"))},
     "cskh": {"requests_triaged": (("ServiceRequestTriaged", "triage"),),
              "resident_decisions": (("ResidentRegistration", "approve"), ("ResidentRegistration", "reject"))},
@@ -423,13 +814,145 @@ def personal_productivity(session, context, role, now, period_days=7):
     return [ProductivityDay(date=day, counts=counts) for day, counts in days.items()]
 
 
-def build_staff_overview(session, context: UserContext, role: OverviewRole,
-                         now: datetime, period_days: int = 7) -> StaffOverview:
+INFORMATIONAL_OVERVIEW_QUEUES = frozenset({
+    "outstanding_debt",
+    "debtor_accounts",
+    "team_orders",
+    "security_active",
+    "security_planned",
+    "commercial_fitout_active",
+})
+
+QUEUE_PRIORITY_REASONS = {
+    "request_attention": "Quá hạn SLA hoặc có tín hiệu cần can thiệp",
+    "request_complaint": "Khiếu nại cư dân đang mở",
+    "request_recheck": "Cư dân yêu cầu kiểm tra lại kết quả",
+    "cleaning_rework": "Công việc vệ sinh cần làm lại",
+    "security_incidents_open": "Sự cố an ninh / PCCC chưa đóng",
+    "maintenance_due": "Hạng mục bảo trì định kỳ đã đến hạn",
+    "commercial_compliance": "Cơ sở kinh doanh vi phạm / quá hạn giấy phép",
+    "account_recovery": "Yêu cầu khôi phục tài khoản chờ xác minh",
+    "access_reviews": "Hồ sơ rà soát quyền truy cập đang mở",
+    "parking_discrepancies": "Sai lệch đối soát bãi xe chờ xử lý",
+    "payment_reconciliation": "Giao dịch thanh toán lệch đối soát",
+    "my_pending_offers": "Phân công mới đang chờ bạn nhận việc",
+    "patrol_waiting": "Cửa sổ tuần tra trong ca đang chờ hoàn thành",
+    "unassigned_orders": "Phiếu kỹ thuật chưa có người phụ trách",
+}
+
+
+def build_priority_items(
+    session,
+    context: UserContext,
+    role: OverviewRole,
+    queues: dict[str, int],
+    now: datetime,
+    limit: int = 4,
+    *,
+    building_id: UUID | None = None,
+) -> list[PriorityWorkItem]:
+    active_keys = [
+        key for key, count in queues.items()
+        if key not in INFORMATIONAL_OVERVIEW_QUEUES and int(count or 0) > 0
+    ]
+    if not active_keys:
+        return []
+
+    def key_rank(key: str) -> int:
+        if key in ("request_attention", "cleaning_rework", "security_incidents_open", "commercial_compliance", "maintenance_due"):
+            return 0
+        if key in ("request_complaint", "request_recheck", "account_recovery", "access_reviews", "parking_discrepancies", "payment_reconciliation", "my_pending_offers", "patrol_waiting", "unassigned_orders"):
+            return 1
+        return 2
+
+    ordered_keys = sorted(active_keys, key=key_rank)[:5]
+    candidates: list[tuple[tuple[int, datetime], PriorityWorkItem]] = []
+    seen: set[tuple[str, UUID]] = set()
+    for key in ordered_keys:
+        queue = build_staff_queue(session, context, role, key, 1, 3, now, building_id=building_id)
+        for item in queue.items:
+            dedup = (key, item.target_id)
+            if dedup in seen:
+                continue
+            seen.add(dedup)
+            overdue = bool(item.due_at and item.due_at <= now) or any(
+                sig.code == "SLA_OVERDUE" for sig in item.attention_signals
+            )
+            if item.attention_signals and item.attention_signals[0].reason:
+                reason = item.attention_signals[0].reason
+            elif overdue:
+                reason = "Đã quá hạn xử lý cam kết"
+            elif item.priority in ("CRITICAL", "URGENT"):
+                reason = "Mức độ khẩn cấp cần xử lý ngay"
+            elif item.priority == "HIGH":
+                reason = "Mức ưu tiên cao"
+            else:
+                reason = QUEUE_PRIORITY_REASONS.get(key, "Hồ sơ tạo trước đang chờ xử lý")
+
+            if overdue or item.priority in ("CRITICAL", "URGENT") or key in ("cleaning_rework", "commercial_compliance", "maintenance_due"):
+                tier, urgency = 0, "critical"
+            elif key_rank(key) <= 1 or item.priority == "HIGH":
+                tier, urgency = 1, "high"
+            else:
+                tier, urgency = 2, "normal"
+            anchor = item.due_at or item.since
+            candidates.append((
+                (tier, anchor),
+                PriorityWorkItem(
+                    id=item.id,
+                    target_id=item.target_id,
+                    queue_key=key,
+                    title=item.title,
+                    reference=item.reference,
+                    building=item.building,
+                    building_id=item.building_id,
+                    status=item.status,
+                    reason=reason,
+                    urgency=urgency,
+                    since=item.since,
+                    due_at=item.due_at,
+                    priority=item.priority,
+                    kind=item.kind,
+                    amount_vnd=item.amount_vnd,
+                ),
+            ))
+    candidates.sort(key=lambda pair: pair[0])
+    return [entry for _, entry in candidates[:limit]]
+
+
+def build_staff_overview(
+    session,
+    context: UserContext,
+    role: OverviewRole,
+    now: datetime,
+    period_days: int = 7,
+    *,
+    chart_only: bool = False,
+    building_id: UUID | None = None,
+) -> StaffOverview:
     context.assert_role(role)
     context.assert_active_site()
-    queues, team, orders = queues_and_team(session, context, role, now)
+    _validate_overview_building(session, context, role, building_id)
+    if chart_only:
+        queues, team, orders, priority_items, buildings = {}, [], {}, [], []
+    else:
+        buildings = _overview_buildings(session, context, role)
+        queues, team, orders = queues_and_team(session, context, role, now, building_id)
+        priority_items = build_priority_items(
+            session, context, role, queues, now, building_id=building_id,
+        )
     days = personal_productivity(session, context, role, now, period_days)
     previous_days = personal_productivity(session, context, role, now - timedelta(days=period_days), period_days)
     previous = {key: sum(day.counts[key] for day in previous_days) for key in previous_days[0].counts}
-    return StaffOverview(role=role, queues=queues, productivity=days, previous_productivity=previous,
-                         team=team, orders=orders, as_of=now)
+    return StaffOverview(
+        role=role,
+        queues=queues,
+        productivity=days,
+        previous_productivity=previous,
+        team=team,
+        orders=orders,
+        priority_items=priority_items,
+        buildings=buildings,
+        building_id=building_id,
+        as_of=now,
+    )

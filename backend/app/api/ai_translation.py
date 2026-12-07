@@ -24,8 +24,10 @@ router = APIRouter(prefix="/ai/translate", tags=["AI translation"])
 
 ALL_PORTAL_AND_STAFF_ROLES = (
     "resident",
+    "merchant",
     "admin",
     "director",
+    "commercial_manager",
     "cskh",
     "accountant",
     "technical_lead",

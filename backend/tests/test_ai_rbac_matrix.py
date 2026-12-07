@@ -50,6 +50,11 @@ ALL_NINE_ROLES = (
     "cleaning",
     "security",
 )
+ALL_ELEVEN_ROLES = (
+    *ALL_NINE_ROLES,
+    "commercial_manager",
+    "merchant",
+)
 
 
 def _offline_settings() -> Settings:
@@ -84,7 +89,9 @@ def _make_ctx(roles: list[str], site_id: UUID, building_id: UUID | None = None) 
     grants = tuple(
         UnitGrant(
             role=r,
-            building_id=None if r in {"admin", "director", "accountant", "resident"} else (building_id or uuid4()),
+            building_id=None
+            if r in {"admin", "director", "commercial_manager", "accountant", "resident"}
+            else (building_id or uuid4()),
         )
         for r in roles
     )
@@ -135,6 +142,21 @@ def test_unauthenticated_and_zero_role_rejected_across_all_ai_endpoints():
             "POST",
             "/api/v1/ai/security/shift-handoff-summary",
             {"shift_id": sample_id, "expected_version": 1},
+            None,
+        ),
+        ("POST", f"/api/v1/commercial/businesses/{sample_id}/ai-copilot", None, None),
+        ("POST", f"/api/v1/commercial/fitouts/{sample_id}/ai-copilot", None, None),
+        ("GET", "/api/v1/commercial/amenity-proposals/ai-summary", None, None),
+        ("GET", "/api/v1/resident/businesses/recommendations", None, None),
+        (
+            "POST",
+            "/api/v1/resident/amenity-proposals/check-similar",
+            {
+                "unit_id": sample_id,
+                "category": "CLINIC",
+                "title": "Đề xuất nhà thuốc",
+                "description": "Cần nhà thuốc mở cửa buổi tối cho cư dân.",
+            },
             None,
         ),
     ]
@@ -244,11 +266,51 @@ def test_role_matrix_forbidden_across_specialized_ai_positions_ai03_to_ai12():
             {"shift_id": sample_id, "expected_version": 1},
             {"security", "director"},
         ),
+        # Commercial AI-2 Business Dossier Copilot -> director, commercial_manager, technical_lead ONLY (no admin)
+        (
+            "POST",
+            f"/api/v1/commercial/businesses/{sample_id}/ai-copilot",
+            None,
+            {"director", "commercial_manager", "technical_lead"},
+        ),
+        # Commercial AI-2 Fit-out Copilot -> director, commercial_manager, technical_lead ONLY (no admin)
+        (
+            "POST",
+            f"/api/v1/commercial/fitouts/{sample_id}/ai-copilot",
+            None,
+            {"director", "commercial_manager", "technical_lead"},
+        ),
+        # Commercial AI-3 Privacy-Safe Demand Summary -> director, commercial_manager ONLY (no admin)
+        (
+            "GET",
+            "/api/v1/commercial/amenity-proposals/ai-summary",
+            None,
+            {"director", "commercial_manager"},
+        ),
+        # Commercial AI-3 Resident Store Recommendations -> resident ONLY
+        (
+            "GET",
+            "/api/v1/resident/businesses/recommendations",
+            None,
+            {"resident"},
+        ),
+        # Commercial AI-3 Resident Similar Amenity Check -> resident ONLY
+        (
+            "POST",
+            "/api/v1/resident/amenity-proposals/check-similar",
+            {
+                "unit_id": sample_id,
+                "category": "CLINIC",
+                "title": "Đề xuất nhà thuốc",
+                "description": "Cần nhà thuốc mở cửa buổi tối cho cư dân.",
+            },
+            {"resident"},
+        ),
     ]
 
     with TestClient(app) as client:
         for method, path, body, allowed_roles in matrix:
-            denied_roles = [r for r in ALL_NINE_ROLES if r not in allowed_roles]
+            denied_roles = [r for r in ALL_ELEVEN_ROLES if r not in allowed_roles]
             for role in denied_roles:
                 holder["ctx"] = _make_ctx([role], site_id, bld_id)
                 res = client.request(method, path, json=body)
@@ -266,11 +328,33 @@ def test_workflow_worker_rbac_staff_tabs_limited_resident_and_revoked_slot(monke
         wf._worker_unit_billing(MagicMock(), _make_ctx([role], site_id, bld_id), None, b)
         assert b.proposed_action is not None and b.proposed_action.target_tab == "finance"
 
-    for non_fin_role in ("admin", "cskh", "technical_lead", "technician", "cleaning", "security"):
+    for non_fin_role in (
+        "admin",
+        "commercial_manager",
+        "merchant",
+        "cskh",
+        "technical_lead",
+        "technician",
+        "cleaning",
+        "security",
+    ):
         b = wf.WorkerBundle()
         wf._worker_unit_billing(MagicMock(), _make_ctx([non_fin_role], site_id, bld_id), None, b)
         assert b.proposed_action is None
         assert any("không có quyền truy cập phân hệ Tài chính" in f for f in b.facts)
+
+    # Merchant cannot pass unit_id into workflow or read resident AMENITY_PROPOSAL translations
+    from app.core.exceptions import AppError
+    from app.services import ai_translation as tr_svc
+
+    mer_ctx = _make_ctx(["merchant"], site_id, bld_id)
+    with pytest.raises(AppError) as exc_unit:
+        wf._validate_unit_access(MagicMock(), mer_ctx, uuid4())
+    assert exc_unit.value.status_code == 404
+
+    with pytest.raises(AppError) as exc_prop:
+        tr_svc.load_authorized_source(MagicMock(), mer_ctx, "AMENITY_PROPOSAL", uuid4(), None)
+    assert exc_prop.value.status_code == 404
 
     # 2. Shift queue navigation tab maps strictly to each field worker's authorized workspace tab
     monkeypatch.setattr(

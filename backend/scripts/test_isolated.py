@@ -20,8 +20,8 @@ ROOT = Path(__file__).resolve().parents[1]
 if hasattr(sys.stdout, 'reconfigure'):
     sys.stdout.reconfigure(encoding='utf-8', errors='replace')
 DEMO_ACCOUNT_USERNAMES = (
-    "admin_demo", "director_west", "cskh_west", "cskh_east", "accountant_west",
-    "techlead_west", "technician_west", "cleaning_west", "security_west", "resident_west",
+    "admin_demo", "director_west", "commercial_west", "cskh_west", "cskh_east", "accountant_west",
+    "techlead_west", "technician_west", "cleaning_west", "security_west", "resident_west", "merchant_west",
 )
 
 
@@ -121,6 +121,7 @@ def main():
     parser.add_argument("--pg-bin", type=Path, required=True)
     parser.add_argument("--openssl", type=Path, required=True)
     parser.add_argument("--head-only", action="store_true", help="Skip historical migration paths already checked")
+    parser.add_argument("--pytest-only", action="store_true", help="Upgrade fresh cluster to head and run pytest targets directly")
     parser.add_argument("--pytest-target", nargs="*", default=[], help="Optional focused test paths")
     args = parser.parse_args()
     extension = ".exe" if os.name == "nt" else ""
@@ -184,6 +185,16 @@ def main():
         env["DATABASE_URL"] = f"postgresql://test_migrator:{password}@127.0.0.1:{port}/postgres"
         env["DATABASE_SSL_ROOT_CERT"] = str(cert)
         env["GREENCITY_ISOLATED_MIGRATION_PATH_TESTS"] = "1"
+        if args.pytest_only:
+            run([sys.executable, "-m", "scripts.migrate", "upgrade", "head"], env, "Empty DB migration", show_output=True)
+            env["RUN_DB_INTEGRATION"] = "1"
+            env["GREENCITY_ISOLATED_SECURITY_TESTS"] = "1"
+            run([sys.executable, "-m", "pytest", "-q", "--tb=short", "-o",
+                 f"cache_dir={workspace / 'pytest-cache'}", "--basetemp",
+                 str(workspace / "pytest-temp"), *args.pytest_target], env,
+                "Isolated PostgreSQL regression", show_output=True)
+            success = True
+            return 0
         if not args.head_only:
             run([sys.executable, "-m", "scripts.test_migration_0005"], env, "AC-03 migration paths", show_output=True)
             run([sys.executable, "-m", "scripts.test_migration_0007"], env, "R3 migration paths", show_output=True)
@@ -212,6 +223,7 @@ def main():
         run([sys.executable, "-m", "scripts.test_migration_0037"], env, "Scale indexes and resident import 0037 migration paths", show_output=True)
         run([sys.executable, "-m", "scripts.test_migration_0042"], env, "AI-01 translation 0042 migration paths", show_output=True)
         run([sys.executable, "-m", "scripts.test_migration_0043"], env, "Multi-invoice payment 0043 migration paths", show_output=True)
+        run([sys.executable, "-m", "scripts.test_migration_0044"], env, "Commercial business 0044 migration paths", show_output=True)
         run([sys.executable, "-m", "scripts.migrate", "upgrade", "head"], env, "Empty DB migration", show_output=True)
         run([sys.executable, "-m", "scripts.migrate", "upgrade", "head"], env, "Migration repeat")
         env["GREENCITY_ISOLATED_SECURITY_TESTS"] = "1"

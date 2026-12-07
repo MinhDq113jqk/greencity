@@ -29,8 +29,10 @@ function Status({ meta, value }) {
 }
 
 export function SecurityDesktopView({ account, client, onToast, initialRecordId = '' }) {
-  const [initialShiftId, initialPatrolId] = initialRecordId.split(':');
+  const isIncidentDeepLink = initialRecordId.startsWith('incident:');
+  const [initialShiftId, initialPatrolId] = isIncidentDeepLink ? ['', ''] : initialRecordId.split(':');
   const [focusId, setFocusId] = useState(initialShiftId);
+  const [focusedIncidentId, setFocusedIncidentId] = useState(isIncidentDeepLink ? initialRecordId.slice('incident:'.length) : '');
   const [state, setState] = useState({ data: null, loading: true, error: null });
   const [points, setPoints] = useState([]);
   const [assignees, setAssignees] = useState({});
@@ -70,6 +72,13 @@ export function SecurityDesktopView({ account, client, onToast, initialRecordId 
     });
     return () => controller.abort();
   }, [account.canManageSecurity, client]);
+
+  useEffect(() => {
+    if (!focusedIncidentId || state.loading || state.error) return;
+    const node = document.getElementById(`security-incident-${focusedIncidentId}`);
+    node?.focus({ preventScroll: true });
+    node?.scrollIntoView({ block: 'center' });
+  }, [focusedIncidentId, state.loading, state.error]);
 
   useEffect(() => { if (formError) formErrorRef.current?.focus(); }, [formError]);
 
@@ -204,7 +213,18 @@ export function SecurityDesktopView({ account, client, onToast, initialRecordId 
       })}
     </section>
 
-    {dashboard.incidents.length > 0 && <section className="surface security-incidents" aria-label={copyText("Sự cố an ninh và PCCC")}><h2><AlertCircle size={19} aria-hidden="true" />{copyText("Sự cố trong phạm vi")}</h2>{dashboard.incidents.map(incident => {
+    {focusedIncidentId && !state.loading && !state.error && !dashboard.incidents.some(incident => incident.id === focusedIncidentId) && (
+      <section className="surface security-incidents" role="alert">
+        <p>{copyText('Sự cố được chọn không còn mở hoặc không nằm trong phạm vi quyền của tài khoản hiện tại.')}</p>
+        <button className="button-secondary" type="button" onClick={() => setFocusedIncidentId('')}>{copyText('Xem tất cả sự cố')}</button>
+      </section>
+    )}
+    {dashboard.incidents.length > 0 && <section className="surface security-incidents" aria-label={copyText("Sự cố an ninh và PCCC")}>
+      <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 12, flexWrap: 'wrap' }}>
+        <h2><AlertCircle size={19} aria-hidden="true" />{copyText("Sự cố trong phạm vi")}</h2>
+        {focusedIncidentId && <button className="button-secondary" type="button" onClick={() => setFocusedIncidentId('')}>{copyText('Xem tất cả sự cố')}</button>}
+      </div>
+      {dashboard.incidents.filter(incident => !focusedIncidentId || incident.id === focusedIncidentId).map(incident => {
       const form = incidentForms[`incident-${incident.id}`] || { evidence: '', conclusion: '' };
       const next = INCIDENT_NEXT[incident.status];
       return <article key={incident.id} id={`security-incident-${incident.id}`} tabIndex={-1}><header><div><p className="eyebrow">{incident.code} · {incident.incident_type}</p><h3>{incident.title}</h3><p>{copyText(incident.description)}</p></div><span className={`status-badge status-${['HIGH', 'CRITICAL'].includes(incident.severity) ? 'rose' : 'amber'}`}>{incident.severity} · {codeLabel(incident.status)}</span></header><p className="task-meta">{copyText("Escalation: ")}{incident.escalations.map(item => `${item.target_role}${item.acknowledgement ? ' đã xác nhận' : ' chờ xác nhận'}`).join(' · ') || copyText("Không yêu cầu")}</p><div className="security-actions">{incident.escalations.filter(item => !item.acknowledgement && account.roles.includes(item.target_role)).map(item => <button key={item.id} type="button" className="button-secondary" disabled={busy} onClick={() => run(() => client.acknowledgeSecurityEscalation(incident.id, item.id, 'Đã tiếp nhận.', { idempotencyKey: commandKey('security-ack') }), 'Đã acknowledgement escalation.')}><CheckCircle2 size={16} aria-hidden="true" />{phrase("Xác nhận {0}", item.target_role)}</button>)}{next && <button type="button" className={next[0] === 'CLOSED' ? 'button-danger' : 'button-primary'} disabled={busy || (next[0] === 'CLOSED' && !account.canManageSecurity)} onClick={() => run(() => client.transitionSecurityIncident(incident.id, { expected_version: incident.version, status: next[0], conclusion: form.conclusion }), `${next[1]} sự cố thành công.`)}><ShieldCheck size={16} aria-hidden="true" />{next[1]}</button>}</div><div className="security-evidence"><label>{copyText("Bằng chứng / ghi chú")}<textarea value={form.evidence} onChange={event => setIncidentForms(previous => ({ ...previous, [`incident-${incident.id}`]: { ...form, evidence: event.target.value } }))} /></label><button type="button" className="button-secondary" disabled={busy || form.evidence.trim().length < 3} onClick={() => run(() => client.addSecurityIncidentEvidence(incident.id, { evidence_type: 'NOTE', description: form.evidence }, { idempotencyKey: commandKey('security-evidence') }), 'Đã thêm bằng chứng.')}><ClipboardCheck size={16} aria-hidden="true" />{copyText("Thêm bằng chứng")}</button><label>{copyText("Kết luận")}<input value={form.conclusion} onChange={event => setIncidentForms(previous => ({ ...previous, [`incident-${incident.id}`]: { ...form, conclusion: event.target.value } }))} /></label></div></article>;

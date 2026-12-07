@@ -29,7 +29,7 @@ const formatValue = (value, metric) => {
   return metric === 'ar_debt' ? phrase('{0} đồng', number) : number;
 };
 
-export function ExecutiveBriefPanel({ client, onOpenSource, optionsRevision }) {
+export function ExecutiveBriefPanel({ client, onOpenSource, optionsRevision, externalBuildingId = '' }) {
   const [optionsState, setOptionsState] = useState({ loading: true });
   const [optionsRetry, setOptionsRetry] = useState(0);
   const [buildingSelection, setBuilding] = useState('');
@@ -38,6 +38,17 @@ export function ExecutiveBriefPanel({ client, onOpenSource, optionsRevision }) {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState(null);
   const pending = useRef(null);
+
+  useEffect(() => {
+    if (externalBuildingId) {
+      pending.current?.abort();
+      pending.current = null;
+      setBusy(false);
+      setReport(null);
+      setError(null);
+      setBuilding(externalBuildingId);
+    }
+  }, [externalBuildingId]);
 
   useEffect(() => {
     const controller = new AbortController();
@@ -103,6 +114,11 @@ export function ExecutiveBriefPanel({ client, onOpenSource, optionsRevision }) {
 
   return <section className="surface portal-form" aria-labelledby="executive-brief-heading">
     <h2 id="executive-brief-heading">{copyText('Bản tin điều hành tuần')}</h2>
+    <p className="helper-text">
+      {externalBuildingId
+        ? copyText('Đang đồng bộ phạm vi tòa nhà với Bảng điều hành phía trên · Giờ Việt Nam (GMT+7).')
+        : copyText('Bản tin tuần đối chiếu theo từng tòa nhà (Giờ Việt Nam · GMT+7); 5 thẻ phía trên hiện tính toàn khu đô thị.')}
+    </p>
     <form onSubmit={generate}>
       <div className="portal-grid">
         <Field label={copyText('Tòa nhà của bản tin')}>

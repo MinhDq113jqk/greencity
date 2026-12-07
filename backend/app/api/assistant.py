@@ -151,7 +151,17 @@ async def chat(
     if not request.app.state.settings.assistant_enabled:
         raise AppError("ERR-ASSISTANT-DISABLED", "Trợ lý hiện chưa được bật.", 503)
     current_user.assert_role(
-        "resident", "admin", "director", "cskh", "accountant", "technical_lead", "technician", "security", "cleaning"
+        "resident",
+        "merchant",
+        "admin",
+        "director",
+        "commercial_manager",
+        "cskh",
+        "accountant",
+        "technical_lead",
+        "technician",
+        "security",
+        "cleaning",
     )
     current_user.assert_active_site()
     await run_in_threadpool(_reserve_request, request.app.state.database, current_user.account_id)

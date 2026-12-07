@@ -15,6 +15,8 @@ WorkflowRouteType = Literal[
     "MY_REQUESTS",
     "MY_PARCELS",
     "SHIFT_QUEUE",
+    "COMMERCIAL_DIRECTORY",
+    "MERCHANT_WORKSPACE",
     "ACTION_PROPOSAL",
     "ABSTAIN",
 ]
@@ -77,13 +79,15 @@ class WorkflowCitation(BaseModel):
 class ProposedAction(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
-    kind: Literal["CREATE_SERVICE_REQUEST", "HANDOFF_TO_CSKH", "OPEN_TAB"]
+    kind: Literal["CREATE_SERVICE_REQUEST", "HANDOFF_TO_CSKH", "OPEN_TAB", "CREATE_AMENITY_PROPOSAL"]
     requires_confirmation: bool = True
     target_tab: str | None = None
     unit_id: UUID | None = None
     unit_number: str | None = None
     category_id: UUID | None = None
     category_name: str | None = None
+    commercial_category: str | None = None
+    target_building_id: UUID | None = None
     priority: Literal["LOW", "MEDIUM", "HIGH", "URGENT"] | None = None
     title: str | None = None
     description: str | None = None
@@ -113,12 +117,14 @@ class WorkflowCheckpoint(BaseModel):
     checkpoint_id: str = Field(min_length=1, max_length=80)
     node: Literal["slot_collector", "human_approval", "completed", "cancelled"]
     status: GraphCheckpointStatus
-    action_kind: Literal["CREATE_SERVICE_REQUEST", "HANDOFF_TO_CSKH"]
-    missing_slots: list[Literal["unit_id", "issue_detail"]] = Field(default_factory=list)
+    action_kind: Literal["CREATE_SERVICE_REQUEST", "HANDOFF_TO_CSKH", "CREATE_AMENITY_PROPOSAL"]
+    missing_slots: list[Literal["unit_id", "issue_detail", "proposal_detail"]] = Field(default_factory=list)
     available_units: list[dict[str, str]] = Field(default_factory=list)
     collected_slots: dict[str, Any] = Field(default_factory=dict)
     created_request_id: UUID | None = None
     created_request_code: str | None = None
+    created_proposal_id: UUID | None = None
+    created_proposal_code: str | None = None
 
 
 class WorkflowToolCard(BaseModel):
@@ -170,6 +176,7 @@ class WorkflowResumeInput(BaseModel):
     priority: Literal["LOW", "MEDIUM", "HIGH", "URGENT"] | None = None
     unit_id: UUID | None = None
     category_id: UUID | None = None
+    commercial_category: str | None = Field(default=None, max_length=40)
 
 
 class WorkflowResumeResponse(BaseModel):
@@ -182,4 +189,6 @@ class WorkflowResumeResponse(BaseModel):
     tool_card: WorkflowToolCard | None = None
     created_request_id: UUID | None = None
     created_request_code: str | None = None
+    created_proposal_id: UUID | None = None
+    created_proposal_code: str | None = None
     citations: list[WorkflowCitation] = Field(default_factory=list)

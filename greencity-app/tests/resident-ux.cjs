@@ -21,6 +21,7 @@ const token = randomUUID();
 const requests = [];
 let serviceRequests = [];
 let failNextCreate = true;
+let failBillingPaymentsOnce = true;
 let notificationRead = false;
 let followup;
 let followupQuestion;
@@ -110,10 +111,16 @@ const requestView = body => ({
     if (url.pathname === `${resultPhotoPath}/content`) return route.fulfill({ status: 200, contentType: 'image/png', body: resultPhoto });
     if (url.pathname.includes('/resident/billing/summary')) { return respond({ as_of: url.searchParams.get('as_of'), total_ar_balance_vnd: 250000, items: [{ unit_id: unitId, ar_balance_vnd: 250000 }] }); }
     if (url.pathname.includes('/resident/billing/invoices')) { return respond({ as_of: url.searchParams.get('as_of'), items: [{ id: randomUUID(), unit_id: unitId, invoice_number: 'INV-2026-09-0101', issued_on: '2026-09-30', due_on: '2026-10-10', total_vnd: 250000, items: [{ line_number: 1, description: 'Phí quản lý tháng', basis: 'UNIT_AREA_M2', basis_quantity: 50, unit_rate_vnd_snapshot: 5000, rounding_unit_vnd_snapshot: 1, amount_vnd: 250000 }] }] }); }
-    if (url.pathname.includes('/resident/billing/payments')) { return respond({ as_of: url.searchParams.get('as_of'), items: [
-      { id: randomUUID(), unit_id: unitId, payment_source: 'CASH', receipt_number: 'BL-QUAY-01', amount_vnd: 50000,
-        received_at: '2026-09-30T02:00:00Z', processing_status: 'RECEIVED' },
-    ] }); }
+    if (url.pathname.includes('/resident/billing/payments')) {
+      if (failBillingPaymentsOnce) {
+        failBillingPaymentsOnce = false;
+        return respond({ error: { code: 'ERR-UPSTREAM', message: 'Không đọc được biên lai tạm thời.' } }, 503);
+      }
+      return respond({ as_of: url.searchParams.get('as_of'), items: [
+        { id: randomUUID(), unit_id: unitId, payment_source: 'CASH', receipt_number: 'BL-QUAY-01', amount_vnd: 50000,
+          received_at: '2026-09-30T02:00:00Z', processing_status: 'RECEIVED' },
+      ] });
+    }
     if (url.pathname.endsWith('/resident/notifications') && request.method() === 'GET') {
       if (followupNotice) return respond({ items: [followupNotice], page: 1, page_size: 50, total: 1, unread_count: followupNotice.read_at ? 0 : 1 });
       return respond({
@@ -140,6 +147,11 @@ const requestView = body => ({
     check('Resident navigation exposes profile and core self-service surfaces', await page.getByRole('tab', { name: 'Hồ sơ và căn hộ', exact: true }).isVisible()
       && await page.getByRole('tab', { name: 'Yêu cầu dịch vụ', exact: true }).isVisible()
       && await page.getByRole('tab', { name: 'Công nợ và hóa đơn', exact: true }).isVisible());
+    await page.getByRole('region', { name: 'Việc cần chú ý của căn hộ' }).waitFor();
+    check('Resident home shows immediate action summary for requests, unread notifications, and billing',
+      await page.getByRole('region', { name: 'Việc cần chú ý của căn hộ' }).getByText('1 thông báo chưa đọc').isVisible());
+    check('Resident portal does NOT eagerly fetch billing endpoints before opening Công nợ và hóa đơn',
+      !requests.some(r => /\/resident\/billing\/(summary|invoices|payments)$/.test(r.path)));
     await page.getByRole('tab', { name: 'Yêu cầu dịch vụ', exact: true }).click();
     check('Resident request list starts empty', await page.getByText('Chưa có yêu cầu nào', { exact: true }).isVisible());
 
@@ -181,7 +193,12 @@ const requestView = body => ({
 
     await page.getByRole('tab', { name: 'Công nợ và hóa đơn' }).click();
     await page.getByText('250.000 ₫', { exact: true }).first().waitFor();
-    check('Billing panel displays integer VND from server', await page.getByText('250.000 ₫', { exact: true }).first().isVisible());
+    check('Billing panel displays integer VND from server even when payments sub-request fails independently',
+      await page.getByText('250.000 ₫', { exact: true }).first().isVisible()
+      && await page.getByText('INV-2026-09-0101', { exact: true }).isVisible()
+      && await page.getByText('Chưa tải được khoản thu đã ghi nhận', { exact: true }).isVisible());
+    await page.getByRole('region', { name: 'Khoản thu đã ghi nhận' }).getByRole('button', { name: 'Thử lại' }).click();
+    await page.getByText('BL-QUAY-01', { exact: true }).waitFor();
     const cutoffGroups = new Map();
     const billingReads = requests.filter(r => r.method === 'GET' && /\/resident\/billing\/(summary|invoices|payments)$/.test(r.path));
     for (const request of billingReads) {

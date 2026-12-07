@@ -34,8 +34,8 @@ SYNTHETIC_MANIFEST = BACKEND / "tests" / "fixtures" / "submission_data" / "synth
 SYNTHETIC_EVIDENCE = BACKEND / "tests" / "fixtures" / "submission_data" / "synthetic_evidence"
 SYNTHETIC_RESIDENT_LINKS = BACKEND / "tests" / "fixtures" / "submission_data" / "synthetic_resident_links.json"
 DEMO_USERS = (
-    "admin_demo", "director_west", "cskh_west", "cskh_east", "accountant_west",
-    "techlead_west", "technician_west", "cleaning_west", "security_west", "resident_west",
+    "admin_demo", "director_west", "commercial_west", "cskh_west", "cskh_east", "accountant_west",
+    "techlead_west", "technician_west", "cleaning_west", "security_west", "resident_west", "merchant_west",
 )
 
 

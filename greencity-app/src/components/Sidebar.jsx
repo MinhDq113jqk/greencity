@@ -1,13 +1,13 @@
 import { errorMessage, roleLabels, message as copyText, phrase } from "../preferences/messages.js";
 import React, { useState } from 'react';
-import { LayoutDashboard, CalendarDays, CheckSquare, Wrench, Sparkles, ShieldCheck, Package, Users, BadgePercent, Upload, Bell, PanelLeftClose, PanelLeftOpen, Building, LogOut, ChevronRight } from 'lucide-react';
+import { LayoutDashboard, CalendarDays, CheckSquare, Wrench, Sparkles, ShieldCheck, Package, Users, BadgePercent, Upload, Bell, PanelLeftClose, PanelLeftOpen, Building, LogOut, ChevronRight, Store } from 'lucide-react';
 import { GreenCityLogo } from './GreenCityLogo';
 import { GreenPet } from './assistant/GreenPet';
 
-const icons = { LayoutDashboard, CalendarDays, CheckSquare, Wrench, Sparkles, ShieldCheck, Package, Users, BadgePercent, Upload, Bell };
+const icons = { LayoutDashboard, CalendarDays, CheckSquare, Wrench, Sparkles, ShieldCheck, Package, Users, BadgePercent, Upload, Bell, Store };
 const groups = [
   { label: 'Không gian làm việc', ids: ['overview', 'schedule', 'workforce', 'assistant'] },
-  { label: 'Vận hành khu đô thị', ids: ['tasks', 'maintenance', 'cleaning', 'security', 'parcels', 'residents', 'portal', 'finance', 'imports'] },
+  { label: 'Vận hành khu đô thị', ids: ['tasks', 'maintenance', 'cleaning', 'security', 'parcels', 'residents', 'commercial', 'portal', 'finance', 'imports'] },
   { label: 'Thông báo', ids: ['notifications'] },
 ];
 

@@ -650,9 +650,9 @@ async function gf08(browser) {
   const metrics = [
     ['sla_overdue', 'sla_overdue_count', 'Yêu cầu CSKH quá hạn SLA'],
     ['maintenance_due', 'maintenance_due_count', 'Bảo trì kỹ thuật đến hạn'],
-    ['cleaning_rework', 'cleaning_rework_count', 'Vệ sinh cần làm lại (Rework)'],
+    ['cleaning_rework', 'cleaning_rework_count', 'Vệ sinh cần làm lại'],
     ['open_incidents', 'open_incident_count', 'Sự cố an ninh đang mở'],
-    ['ar_debt', 'ar_debt_vnd', 'Tổng công nợ quá hạn (AR)'],
+    ['ar_debt', 'ar_debt_vnd', 'Tổng dư nợ phải thu'],
   ];
   const metricDetails = new Map();
   for (const [metric, field] of metrics) {

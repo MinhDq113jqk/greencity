@@ -55,10 +55,16 @@ def report_models(kind):
     from app.models.operations import CleaningTask, SecurityIncident, PatrolLog
     from app.models.person import UnitPersonRelationship
     from app.models.unit import Unit
+    from app.models.commercial_business import (
+        CommercialAmenityProposal,
+        CommercialBusiness,
+        CommercialBusinessLicense,
+        CommercialComplianceTask,
+    )
     mapping = {'RESIDENT': (Unit, UnitPersonRelationship, VehicleRegistration, ResidentCredential, FacilityBooking), 'SERVICE': (ServiceRequest, WorkOrder),
         'OPERATIONS': (CleaningTask, SecurityIncident, PatrolLog), 'FINANCIAL': (BillingInvoice, Payment, PaymentAllocation, OverpaymentCredit, CreditUseAllocation, AllocationReversal, ArLedgerEntry, ArCase, PortalDeposit, PortalFinancialAdjustment, TreasuryAccount, TreasuryMovement, Expense, OperationsRecord, FinanceCommand),
         'STOCK': (StockItem, StockMovement), 'METER': (Meter, MeterReading), 'DOSSIERS': (OperationsRecord,)}
-    mapping.update({'PROJECT':(OperationsRecord,), 'COMMERCIAL':(CommercialLedger, OperationsRecord), 'ENERGY':(OperationsRecord,), 'INSURANCE':(OperationsRecord,)})
+    mapping.update({'PROJECT':(OperationsRecord,), 'COMMERCIAL':(CommercialLedger, OperationsRecord, CommercialBusiness, CommercialBusinessLicense, CommercialComplianceTask, CommercialAmenityProposal), 'ENERGY':(OperationsRecord,), 'INSURANCE':(OperationsRecord,)})
     if kind not in mapping:
         raise AppError('ERR-REPORT-KIND', 'Loại báo cáo không được hỗ trợ.', 422)
     return mapping[kind]
@@ -72,13 +78,15 @@ def assert_report_scope(context, row):
             _, roles = definition(kind); context.assert_building_role(row.building_id, *roles)
 
 
-REPORT_ROLES = (*MANAGEMENT, 'accountant', 'technical_lead', 'security', 'cleaning')
+REPORT_ROLES = (*MANAGEMENT, 'commercial_manager', 'accountant', 'technical_lead', 'security', 'cleaning')
 
 
 def report_roles(kind):
     if kind == 'PROJECT':
         return ('admin', 'director', 'technical_lead', 'accountant')
-    if kind in ('FINANCIAL', 'COMMERCIAL'):
+    if kind == 'COMMERCIAL':
+        return (*FINANCIAL, 'commercial_manager')
+    if kind == 'FINANCIAL':
         return FINANCIAL
     if kind in ('STOCK', 'METER', 'ENERGY'):
         return ('admin', 'director', 'technical_lead')

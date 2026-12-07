@@ -16,8 +16,8 @@ if (Test-Path -LiteralPath $outputFullPath) {
 }
 
 $usernames = @(
-    'admin_demo', 'director_west', 'cskh_west', 'cskh_east', 'accountant_west',
-    'techlead_west', 'technician_west', 'cleaning_west', 'security_west', 'resident_west'
+    'admin_demo', 'director_west', 'commercial_west', 'cskh_west', 'cskh_east', 'accountant_west',
+    'techlead_west', 'technician_west', 'cleaning_west', 'security_west', 'resident_west', 'merchant_west'
 )
 $rng = [System.Security.Cryptography.RandomNumberGenerator]::Create()
 $credentials = [ordered]@{}
@@ -56,5 +56,5 @@ try {
 $credentials.Clear()
 $password = $null
 $json = $null
-Write-Output "Generated 10 unique demo credentials in a current-user-only file: $outputFullPath"
+Write-Output "Generated $($usernames.Count) unique demo credentials in a current-user-only file: $outputFullPath"
 Write-Output 'The credential values were not printed. Keep this file outside the repository.'

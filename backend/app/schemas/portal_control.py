@@ -71,7 +71,17 @@ class PreferenceInput(PortalInput):
 class JobInput(PortalInput):
     building_id: UUID
     name: str = Field(min_length=3, max_length=200)
-    kind: Literal['LIFECYCLE', 'DOCUMENT_EXPIRY', 'MAINTENANCE', 'SLA_SCAN', 'ASSET_DEADLINE', 'SOP_ACK', 'COMMUNITY_DECISION', 'CONTRACT_MILESTONE']
+    kind: Literal[
+        'LIFECYCLE',
+        'DOCUMENT_EXPIRY',
+        'BUSINESS_LICENSE_EXPIRY',
+        'MAINTENANCE',
+        'SLA_SCAN',
+        'ASSET_DEADLINE',
+        'SOP_ACK',
+        'COMMUNITY_DECISION',
+        'CONTRACT_MILESTONE',
+    ]
     interval_minutes: int = Field(ge=5, le=525600)
     next_run_at: datetime
 
@@ -88,7 +98,19 @@ class InvitationInput(PortalInput):
     username: str = Field(pattern=r'^[a-zA-Z0-9_.-]{3,100}$')
     full_name: str = Field(min_length=3, max_length=200)
     person_id: UUID | None = None
-    role: Literal['admin', 'director', 'cskh', 'accountant', 'technical_lead', 'technician', 'cleaning', 'security', 'resident']
+    role: Literal[
+        'admin',
+        'director',
+        'commercial_manager',
+        'cskh',
+        'accountant',
+        'technical_lead',
+        'technician',
+        'cleaning',
+        'security',
+        'resident',
+        'merchant',
+    ]
     email: str = Field(pattern=r'^[^\s@\r\n]+@[^\s@\r\n]+\.[^\s@\r\n]+$', max_length=254)
     verification_reference: str = Field(min_length=3, max_length=300)
 

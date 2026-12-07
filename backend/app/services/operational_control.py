@@ -7,6 +7,7 @@ from app.models.operational_control import ControlEvent
 from app.services.resident_portal import scope_values, staff_conditions, view
 
 MANAGEMENT = ('admin', 'director', 'cskh')
+COMMERCIAL = ('admin', 'director', 'commercial_manager')
 TECHNICAL = ('admin', 'director', 'technical_lead')
 SECURITY = ('admin', 'director', 'security')
 FINANCIAL = ('admin', 'director', 'accountant')

@@ -1,4 +1,4 @@
-from datetime import datetime
+from datetime import date, datetime
 from typing import Literal
 from uuid import UUID
 
@@ -81,7 +81,30 @@ DashboardMetric = Literal[
     "weekly_high_incidents",
     "open_incidents",
     "ar_debt",
+    "ar_overdue",
 ]
+
+
+class DashboardBuildingOption(BaseModel):
+    id: UUID
+    code: str
+    name: str
+
+
+class DashboardPreviousSnapshot(BaseModel):
+    sla_overdue_count: int
+    maintenance_due_count: int
+    cleaning_rework_count: int
+    open_incident_count: int
+    ar_debt_vnd: int
+
+
+class DashboardTrendPoint(BaseModel):
+    date: date
+    requests_opened: int
+    requests_resolved: int
+    incidents_opened: int
+    cleaning_reworks: int
 
 
 class DashboardView(BaseModel):
@@ -93,6 +116,16 @@ class DashboardView(BaseModel):
     cleaning_rework_count: int
     open_incident_count: int
     ar_debt_vnd: int
+    building_id: UUID | None = None
+    previous_as_of: datetime | None = None
+    previous: DashboardPreviousSnapshot | None = None
+    open_request_count: int | None = None
+    high_incident_count: int | None = None
+    debtor_account_count: int | None = None
+    overdue_invoice_debt_vnd: int | None = None
+    overdue_invoice_count: int | None = None
+    buildings: list[DashboardBuildingOption] | None = None
+    trend: list[DashboardTrendPoint] | None = None
 
 
 class DashboardDrillDownItem(BaseModel):
@@ -113,3 +146,7 @@ class DashboardDrillDownResponse(BaseModel):
     items: list[DashboardDrillDownItem]
     numerator: str | None = None
     denominator: str | None = None
+    total: int | None = None
+    page: int | None = None
+    page_size: int | None = None
+    has_more: bool | None = None

@@ -28,7 +28,9 @@ import {
   X,
 } from 'lucide-react';
 
-const formatTime = (value, timeZone) => {
+const VN_TIMEZONE = 'Asia/Ho_Chi_Minh';
+
+const formatTime = (value, timeZone = VN_TIMEZONE) => {
   if (!value) return '—';
   const date = new Date(value);
   return Number.isNaN(date.valueOf())
@@ -36,17 +38,47 @@ const formatTime = (value, timeZone) => {
     : new Intl.DateTimeFormat(messageLocale(), { dateStyle: 'short', timeStyle: 'short', timeZone }).format(date);
 };
 
-const formatCurrencyVnd = amount => {
-  if (typeof amount !== 'number') return '0 ₫';
-  return new Intl.NumberFormat(messageLocale()).format(amount) + ' ₫';
+const startOfVietnamDayIso = (reference = new Date()) => {
+  const parts = new Intl.DateTimeFormat('en-CA', {
+    timeZone: VN_TIMEZONE,
+    year: 'numeric',
+    month: '2-digit',
+    day: '2-digit',
+  }).formatToParts(reference);
+  const pick = type => parts.find(part => part.type === type)?.value;
+  return new Date(`${pick('year')}-${pick('month')}-${pick('day')}T00:00:00+07:00`).toISOString();
 };
+
+const formatCurrencyVnd = amount => {
+  if (typeof amount !== 'number') return '0\u00A0₫';
+  return `${new Intl.NumberFormat(messageLocale()).format(amount)}\u00A0₫`;
+};
+
+const formatShortDay = value => {
+  if (!value) return '';
+  const parsed = new Date(`${value}T00:00:00+07:00`);
+  if (Number.isNaN(parsed.valueOf())) return String(value);
+  return new Intl.DateTimeFormat(messageLocale(), {
+    day: '2-digit',
+    month: '2-digit',
+    timeZone: VN_TIMEZONE,
+  }).format(parsed);
+};
+
+const TREND_SERIES = [
+  { key: 'requests_opened', label: 'Phản ánh phát sinh', className: 'is-opened' },
+  { key: 'requests_resolved', label: 'Phản ánh đã giải quyết', className: 'is-resolved' },
+  { key: 'incidents_opened', label: 'Sự cố mở mới', className: 'is-incident' },
+  { key: 'cleaning_reworks', label: 'Ca vệ sinh làm lại', className: 'is-rework' },
+];
 
 const METRIC_CONFIG = {
   sla_overdue: {
     title: 'Yêu cầu CSKH quá hạn SLA',
     sourceStatus: 'Quá hạn xử lý',
     shortTitle: 'Quá hạn SLA',
-    description: 'Yêu cầu dịch vụ quá hạn cam kết giải quyết tại mốc cutoff.',
+    description: 'Phản ánh cư dân đang mở đã vượt thời hạn cam kết xử lý.',
+    formulaNote: 'Đếm yêu cầu dịch vụ đang mở tại mốc báo cáo có hạn xử lý cam kết (đã trừ thời gian tạm dừng hợp lệ) nhỏ hơn hoặc bằng mốc chọn.',
     icon: Clock,
     colorClass: 'metric-sla',
     unit: 'vụ',
@@ -55,16 +87,18 @@ const METRIC_CONFIG = {
     title: 'Bảo trì kỹ thuật đến hạn',
     sourceStatus: 'Đến hạn, chưa hoàn thành',
     shortTitle: 'Bảo trì đến hạn',
-    description: 'Kế hoạch bảo trì máy phát, cơ điện chưa hoàn thành tại cutoff.',
+    description: 'Hạng mục bảo trì định kỳ kỹ thuật đã tới lịch nhưng chưa nghiệm thu.',
+    formulaNote: 'Đếm lượt bảo trì định kỳ có hạn thực hiện nhỏ hơn hoặc bằng mốc báo cáo và chưa ghi nhận hoàn tất tại mốc đó.',
     icon: Wrench,
     colorClass: 'metric-maintenance',
     unit: 'hạng mục',
   },
   cleaning_rework: {
-    title: 'Vệ sinh cần làm lại (Rework)',
+    title: 'Vệ sinh cần làm lại',
     sourceStatus: 'Cần làm lại',
     shortTitle: 'Vệ sinh làm lại',
-    description: 'Ca vệ sinh có checklist không đạt yêu cầu (REWORK_REQUIRED).',
+    description: 'Ca vệ sinh kiểm tra chưa đạt chuẩn, đang chờ thực hiện lại.',
+    formulaNote: 'Đếm công việc vệ sinh theo ca đã kiểm tra và chuyển trạng thái yêu cầu làm lại trước hoặc tại mốc báo cáo.',
     icon: Sparkles,
     colorClass: 'metric-cleaning',
     unit: 'ca',
@@ -73,32 +107,44 @@ const METRIC_CONFIG = {
     title: 'Sự cố an ninh đang mở',
     sourceStatus: 'Chưa xử lý xong',
     shortTitle: 'Sự cố đang mở',
-    description: 'Sự cố PCCC, an ninh chưa được đóng/giải quyết tại cutoff.',
+    description: 'Sự cố an ninh, PCCC đang xử lý và chưa đóng hồ sơ.',
+    formulaNote: 'Đếm sự cố an ninh/PCCC phát sinh trước hoặc tại mốc báo cáo chưa có thời điểm giải quyết hoặc đóng hồ sơ.',
     icon: ShieldAlert,
     colorClass: 'metric-security',
     unit: 'vụ',
   },
   ar_debt: {
-    title: 'Tổng công nợ quá hạn (AR)',
+    title: 'Tổng dư nợ phải thu',
     sourceStatus: 'Còn dư nợ',
-    shortTitle: 'Công nợ quá hạn',
-    description: 'Số dư nợ thực tế SUM(debit - credit) từ sổ cái ArLedgerEntry (INV-01).',
+    shortTitle: 'Dư nợ phải thu',
+    description: 'Tổng số dư phải thu trên sổ công nợ (gồm cả khoản trong hạn và quá hạn).',
+    formulaNote: 'Tổng chênh lệch phát sinh nợ trừ phát sinh có theo từng tài khoản phí tính đến mốc báo cáo; phần hóa đơn quá hạn được tách riêng theo ngày đến hạn hóa đơn.',
     icon: Coins,
     colorClass: 'metric-finance',
     unit: 'VND',
   },
 };
 
+const EXTRA_DRILLDOWN_TITLES = {
+  ar_overdue: 'Hóa đơn quá hạn thanh toán',
+};
+
 const sourceStatus = {
   weekly_cleaning_task_rework: 'Cần làm lại',
   weekly_cleaning_request_rework: 'Được yêu cầu xử lý lại trong tuần',
   weekly_request_increase: 'Phát sinh trong kỳ báo cáo',
+  ar_overdue: 'Đã quá hạn thanh toán',
 };
 
 export function ExecutiveDashboardView({ account, client, onToast, onNavigate, onOpenRequest, initialAsOf, onAsOfChange }) {
   const isApiMode = Boolean(client?.getDashboard && client?.hasSession?.());
   const [asOf, setAsOf] = useState(() => initialAsOf || new Date().toISOString());
+  const [selectedBuildingId, setSelectedBuildingId] = useState('');
+  const [knownBuildings, setKnownBuildings] = useState([]);
+  const [lastLoadedAt, setLastLoadedAt] = useState(null);
+  const [lastConfirmedMeta, setLastConfirmedMeta] = useState(null);
   const [customAsOf, setCustomAsOf] = useState('');
+  const [hiddenTrendKeys, setHiddenTrendKeys] = useState([]);
   const [dashboard, setDashboard] = useState(null);
   const [briefOptionsRevision, setBriefOptionsRevision] = useState(0);
   const [loading, setLoading] = useState(true);
@@ -110,6 +156,7 @@ export function ExecutiveDashboardView({ account, client, onToast, onNavigate, o
   const [activeMetric, setActiveMetric] = useState(null);
   const [drillDownSource, setDrillDownSource] = useState(null);
   const [drillDownData, setDrillDownData] = useState(null);
+  const [drillDownPage, setDrillDownPage] = useState(1);
   const [drillDownLoading, setDrillDownLoading] = useState(false);
   const [drillDownError, setDrillDownError] = useState(null);
 
@@ -122,6 +169,7 @@ export function ExecutiveDashboardView({ account, client, onToast, onNavigate, o
   const [auditError, setAuditError] = useState(null);
 
   const errorRef = useRef(null);
+  const customPickerRef = useRef(null);
   const drillDownDialogRef = useRef(null);
   const drillDownRequest = useRef(null);
   const auditDialogRef = useRef(null);
@@ -134,7 +182,7 @@ export function ExecutiveDashboardView({ account, client, onToast, onNavigate, o
     onAsOfChange?.(asOf);
   }, [asOf, onAsOfChange]);
 
-  const loadDashboard = useCallback(async cutoffToUse => {
+  const loadDashboard = useCallback(async (cutoffToUse, buildingToUse = selectedBuildingId) => {
     const requestId = dashboardRequestRef.current + 1;
     dashboardRequestRef.current = requestId;
     setLoading(true);
@@ -143,9 +191,19 @@ export function ExecutiveDashboardView({ account, client, onToast, onNavigate, o
       if (!isApiMode) {
         throw new Error('Chế độ API chưa sẵn sàng hoặc phiên đăng nhập không tồn tại.');
       }
-      const data = await client.getDashboard({ asOf: cutoffToUse });
+      const data = await client.getDashboard({
+        asOf: cutoffToUse,
+        buildingId: buildingToUse || undefined,
+        includeContext: true,
+      });
       if (requestId !== dashboardRequestRef.current) return;
       setDashboard(data);
+      if (Array.isArray(data.buildings) && data.buildings.length) {
+        setKnownBuildings(data.buildings);
+      }
+      const loadedIso = new Date().toISOString();
+      setLastLoadedAt(loadedIso);
+      setLastConfirmedMeta({ asOf: data.as_of || cutoffToUse, loadedAt: loadedIso });
       setIsOffline(false);
     } catch (err) {
       if (requestId !== dashboardRequestRef.current) return;
@@ -162,15 +220,15 @@ export function ExecutiveDashboardView({ account, client, onToast, onNavigate, o
     } finally {
       if (requestId === dashboardRequestRef.current) setLoading(false);
     }
-  }, [client, isApiMode]);
+  }, [client, isApiMode, selectedBuildingId]);
 
   useEffect(() => {
-    loadDashboard(asOf);
-  }, [asOf, loadDashboard]);
+    loadDashboard(asOf, selectedBuildingId);
+  }, [asOf, selectedBuildingId, loadDashboard]);
 
   const refreshDashboard = () => {
     setBriefOptionsRevision(value => value + 1);
-    loadDashboard(asOf);
+    loadDashboard(asOf, selectedBuildingId);
   };
 
   useEffect(() => {
@@ -198,41 +256,88 @@ export function ExecutiveDashboardView({ account, client, onToast, onNavigate, o
   };
 
   const setStartOfDayAsOf = () => {
-    const now = new Date();
-    now.setUTCHours(0, 0, 0, 0);
-    const startIso = now.toISOString();
-    setAsOf(startIso);
+    setAsOf(startOfVietnamDayIso(new Date()));
     setCustomAsOf('');
   };
 
   const handleApplyCustomAsOf = e => {
     e.preventDefault();
-    if (!customAsOf.trim()) return;
-    const parsed = new Date(customAsOf);
+    const raw = customAsOf.trim();
+    if (!raw) return;
+    const normalized = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}$/.test(raw)
+      ? `${raw}:00+07:00`
+      : (/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}$/.test(raw) ? `${raw}+07:00` : raw);
+    const parsed = new Date(normalized);
     if (Number.isNaN(parsed.valueOf())) {
       onToast?.('Định dạng thời gian không hợp lệ. Vui lòng thử lại.');
       return;
     }
-    const isoString = parsed.toISOString();
-    setAsOf(isoString);
+    setAsOf(parsed.toISOString());
+    customPickerRef.current?.removeAttribute('open');
+  };
+
+  const trendSummary = useMemo(() => {
+    const points = Array.isArray(dashboard?.trend) ? dashboard.trend : [];
+    if (!points.length) return null;
+    const activeSeries = TREND_SERIES.filter(series => !hiddenTrendKeys.includes(series.key));
+    const effectiveSeries = activeSeries.length ? activeSeries : TREND_SERIES;
+    let maxDaily = 1;
+    const totals = {
+      requests_opened: 0,
+      requests_resolved: 0,
+      incidents_opened: 0,
+      cleaning_reworks: 0,
+    };
+    for (const point of points) {
+      for (const series of TREND_SERIES) {
+        const val = Number(point[series.key] || 0);
+        totals[series.key] += val;
+      }
+      for (const series of effectiveSeries) {
+        const val = Number(point[series.key] || 0);
+        if (val > maxDaily) maxDaily = val;
+      }
+    }
+    return { points, maxDaily, totals, visibleSeries: effectiveSeries };
+  }, [dashboard?.trend, hiddenTrendKeys]);
+
+  const toggleTrendSeries = key => {
+    setHiddenTrendKeys(previous => {
+      if (previous.includes(key)) return previous.filter(item => item !== key);
+      if (previous.length >= TREND_SERIES.length - 1) return [];
+      return [...previous, key];
+    });
   };
 
   // Open Drill-Down
   useEffect(() => () => drillDownRequest.current?.abort(), [client]);
-  const handleOpenDrillDown = async (metricKey, source = { asOf }) => {
+  const handleOpenDrillDown = async (
+    metricKey,
+    source = {
+      asOf,
+      buildingId: selectedBuildingId || undefined,
+      buildingName: knownBuildings.find(item => item.id === selectedBuildingId)?.name,
+    },
+    requestedPage = 1,
+  ) => {
     drillDownRequest.current?.abort();
     const controller = new AbortController();
     drillDownRequest.current = controller;
-    lastActiveElementRef.current = document.activeElement;
+    if (!drillDownOpen) lastActiveElementRef.current = document.activeElement;
     setActiveMetric(metricKey);
     setDrillDownSource(source);
+    setDrillDownPage(requestedPage);
     setDrillDownOpen(true);
     setDrillDownLoading(true);
     setDrillDownError(null);
     setDrillDownData(null);
     try {
       const response = await client.getDashboardDrillDown(metricKey, {
-        asOf: source.asOf, buildingId: source.buildingId, categoryId: source.categoryId, signal: controller.signal,
+        asOf: source.asOf,
+        buildingId: source.buildingId,
+        categoryId: source.categoryId,
+        page: requestedPage > 1 ? requestedPage : undefined,
+        signal: controller.signal,
       });
       if (!controller.signal.aborted) setDrillDownData(response);
     } catch (err) {
@@ -326,10 +431,31 @@ export function ExecutiveDashboardView({ account, client, onToast, onNavigate, o
         </div>
 
         <div className="cutoff-toolbar">
+          {knownBuildings.length > 0 && (
+            <label className="cutoff-scope-select">
+              <span>{copyText('Phạm vi')}</span>
+              <select
+                aria-label={copyText('Phạm vi tòa nhà điều hành')}
+                value={selectedBuildingId}
+                onChange={event => setSelectedBuildingId(event.target.value)}
+                disabled={loading}
+              >
+                <option value="">{copyText('Toàn khu đô thị')}</option>
+                {knownBuildings.map(item => (
+                  <option key={item.id} value={item.id}>{item.code} · {item.name}</option>
+                ))}
+              </select>
+            </label>
+          )}
           <div className="cutoff-indicator">
             <Calendar size={16} aria-hidden="true" />
-            <span>{copyText("Dữ liệu tính đến: ")}<strong>{formatTime(asOf)}</strong></span>
-            <span className="cutoff-iso-badge" title={asOf}>UTC</span>
+            <span>{copyText("Dữ liệu tính đến: ")}<strong>{formatTime(dashboard?.as_of || asOf)}</strong></span>
+            <span className="cutoff-iso-badge" title={asOf}>Giờ VN (GMT+7)</span>
+            {lastLoadedAt && !loading && (
+              <span className="cutoff-loaded-note">
+                · {copyText('Tải thành công lúc')} {formatTime(lastLoadedAt)}
+              </span>
+            )}
           </div>
 
           <div className="cutoff-actions">
@@ -345,8 +471,27 @@ export function ExecutiveDashboardView({ account, client, onToast, onNavigate, o
               className="button-secondary btn-sm"
               onClick={setStartOfDayAsOf}
               disabled={loading}
-              title={copyText("Lấy mốc 00:00:00 UTC đầu ngày")}
-            >{copyText("Đầu ngày UTC ")}</button>
+              title={copyText("Lấy mốc 00:00 đầu ngày theo giờ Việt Nam (GMT+7)")}
+            >{copyText("Đầu ngày (GMT+7)")}</button>
+            <details ref={customPickerRef} className="cutoff-custom-picker">
+              <summary className="button-secondary btn-sm">
+                {copyText('Chọn mốc khác')}
+              </summary>
+              <form className="cutoff-custom-popover surface" onSubmit={handleApplyCustomAsOf}>
+                <label className="cutoff-custom-label">
+                  <span>{copyText('Mốc thời gian tùy chỉnh (GMT+7)')}</span>
+                  <input
+                    type="datetime-local"
+                    aria-label={copyText('Mốc thời gian tùy chỉnh (GMT+7)')}
+                    value={customAsOf}
+                    onChange={event => setCustomAsOf(event.target.value)}
+                  />
+                </label>
+                <button type="submit" className="button-primary btn-sm" disabled={!customAsOf.trim() || loading}>
+                  {copyText('Áp dụng')}
+                </button>
+              </form>
+            </details>
             <button
               type="button"
               className="button-primary btn-sm"
@@ -378,6 +523,15 @@ export function ExecutiveDashboardView({ account, client, onToast, onNavigate, o
           <div className="error-body">
             <strong>{copyText("Không thể tải bảng điều hành KPI")}</strong>
             <p>{copyText(error.message)}</p>
+            {lastConfirmedMeta && (
+              <p className="helper-text">
+                {phrase(
+                  'Lần xác nhận gần nhất lúc {0} (mốc {1}) — thẻ KPI tạm ẩn để tránh nhầm với số liệu hiện tại.',
+                  formatTime(lastConfirmedMeta.loadedAt),
+                  formatTime(lastConfirmedMeta.asOf),
+                )}
+              </p>
+            )}
             {error.correlationId && (
               <span className="helper-text">{copyText("Mã đối chiếu: ")}<code>{error.correlationId}</code></span>
             )}
@@ -387,12 +541,33 @@ export function ExecutiveDashboardView({ account, client, onToast, onNavigate, o
         </div>
       )}
 
-      {/* Loading state */}
+      {/* Loading state: 5-card skeleton matching KPI grid dimensions */}
       {loading && !error && (
-        <div className="surface request-state request-loading" role="status" aria-busy="true">
-          <LoaderCircle size={28} className="request-spinner" aria-hidden="true" />
-          <span>{copyText("Đang tải số liệu tính đến ")}{formatTime(asOf)}…</span>
-        </div>
+        <section
+          className="kpi-skeleton-section"
+          role="status"
+          aria-busy="true"
+          aria-label={copyText('Đang tải 5 chỉ số điều hành')}
+        >
+          <div className="kpi-skeleton-caption">
+            <LoaderCircle size={18} className="request-spinner" aria-hidden="true" />
+            <span>{copyText("Đang tải số liệu tính đến ")}{formatTime(asOf)}…</span>
+          </div>
+          <div className="kpi-skeleton-grid" aria-hidden="true">
+            {Object.keys(METRIC_CONFIG).map(key => (
+              <div key={key} className="kpi-skeleton-card surface">
+                <div className="kpi-skeleton-row">
+                  <span className="kpi-skeleton-block is-icon" />
+                  <span className="kpi-skeleton-block is-pill" />
+                </div>
+                <span className="kpi-skeleton-block is-number" />
+                <span className="kpi-skeleton-block is-title" />
+                <span className="kpi-skeleton-block is-desc" />
+                <span className="kpi-skeleton-block is-footer" />
+              </div>
+            ))}
+          </div>
+        </section>
       )}
 
       {!loading && !error && dashboard && (
@@ -400,19 +575,57 @@ export function ExecutiveDashboardView({ account, client, onToast, onNavigate, o
           {Object.entries(METRIC_CONFIG).map(([key, config]) => {
             const Icon = config.icon;
             const isDebt = key === 'ar_debt';
-            const rawValue = isDebt
-              ? (dashboard.ar_debt_vnd || 0)
-              : key === 'open_incidents'
-                ? (dashboard.open_incident_count || 0)
-                : (dashboard[`${key}_count`] || 0);
+            const fieldName = isDebt ? 'ar_debt_vnd' : key === 'open_incidents' ? 'open_incident_count' : `${key}_count`;
+            const rawValue = dashboard[fieldName] || 0;
+            const prevValue = dashboard.previous?.[fieldName];
+            const delta = typeof prevValue === 'number' ? rawValue - prevValue : null;
             const displayValue = isDebt ? formatCurrencyVnd(rawValue) : rawValue;
-            const isWarning = rawValue > 0;
+
+            const hasOverdueInvoices = isDebt && Number(dashboard.overdue_invoice_debt_vnd || 0) > 0;
+            const hasHighIncidents = key === 'open_incidents' && Number(dashboard.high_incident_count || 0) > 0;
+            const stateLevel = rawValue === 0
+              ? 'clear'
+              : isDebt
+                ? (hasOverdueInvoices ? 'alert' : 'watch')
+                : (key === 'sla_overdue' || hasHighIncidents ? 'alert' : 'watch');
+            const badgeClass = stateLevel === 'alert'
+              ? 'status-rose'
+              : stateLevel === 'watch'
+                ? 'status-amber'
+                : 'status-emerald';
+            const badgeText = stateLevel === 'clear'
+              ? copyText(isDebt ? 'Không dư nợ' : 'Ổn định')
+              : isDebt
+                ? copyText(hasOverdueInvoices ? 'Có nợ quá hạn' : 'Đang theo dõi')
+                : copyText(stateLevel === 'alert' ? 'Cần xử lý ngay' : 'Cần theo dõi');
+
+            let contextNote = null;
+            if (key === 'sla_overdue' && typeof dashboard.open_request_count === 'number') {
+              contextNote = phrase('Trên {0} phản ánh đang mở', dashboard.open_request_count);
+            } else if (key === 'open_incidents' && typeof dashboard.high_incident_count === 'number') {
+              contextNote = dashboard.high_incident_count > 0
+                ? phrase('Trong đó {0} mức cao / khẩn cấp', dashboard.high_incident_count)
+                : copyText('Chưa có sự cố mức cao / khẩn cấp');
+            } else if (isDebt && typeof dashboard.overdue_invoice_debt_vnd === 'number') {
+              const accountsNote = typeof dashboard.debtor_account_count === 'number'
+                ? phrase('{0} tài khoản · ', dashboard.debtor_account_count)
+                : '';
+              contextNote = `${accountsNote}${phrase('Quá hạn hóa đơn: {0}', formatCurrencyVnd(dashboard.overdue_invoice_debt_vnd))}`;
+            }
+
+            const deltaText = delta === null
+              ? null
+              : delta === 0
+                ? copyText('Bằng cùng mốc 7 ngày trước')
+                : isDebt
+                  ? phrase('{0} {1} so với 7 ngày trước', delta > 0 ? '+' : '−', formatCurrencyVnd(Math.abs(delta)))
+                  : phrase('{0} so với 7 ngày trước', delta > 0 ? `+${delta}` : String(delta));
 
             return (
               <button
                 type="button"
                 key={key}
-                className={`kpi-card surface ${config.colorClass} ${isWarning ? 'is-alert' : 'is-clear'}`}
+                className={`kpi-card surface ${config.colorClass} is-${stateLevel}`}
                 onClick={() => handleOpenDrillDown(key)}
                 aria-haspopup="dialog"
                 aria-label={phrase("{0}: {1}. Nhấn để xem bản ghi nguồn.", config.title, displayValue)}
@@ -421,8 +634,8 @@ export function ExecutiveDashboardView({ account, client, onToast, onNavigate, o
                   <div className="kpi-icon-box">
                     <Icon size={20} aria-hidden="true" />
                   </div>
-                  <span className={`kpi-status-tag ${isWarning ? 'status-rose' : 'status-emerald'}`}>
-                    {isWarning ? copyText("Cần chú ý") : copyText("Đạt chuẩn")}
+                  <span className={`kpi-status-tag ${badgeClass}`}>
+                    {badgeText}
                   </span>
                 </div>
 
@@ -433,6 +646,12 @@ export function ExecutiveDashboardView({ account, client, onToast, onNavigate, o
 
                 <h2 className="kpi-title">{config.title}</h2>
                 <p className="kpi-desc">{copyText(config.description)}</p>
+                {(contextNote || deltaText) && (
+                  <div className="kpi-context-meta">
+                    {contextNote && <span>{contextNote}</span>}
+                    {deltaText && <span className={delta > 0 ? 'kpi-delta-up' : delta < 0 ? 'kpi-delta-down' : ''}>{deltaText}</span>}
+                  </div>
+                )}
 
                 <div className="kpi-footer">
                   <span className="kpi-link-text">{copyText("Đối soát bản ghi nguồn ")}<ArrowRight size={14} aria-hidden="true" />
@@ -444,16 +663,114 @@ export function ExecutiveDashboardView({ account, client, onToast, onNavigate, o
         </section>
       )}
 
+      {!loading && !error && dashboard && trendSummary && (
+        <section
+          className="surface executive-trend-panel"
+          aria-labelledby="executive-trend-heading"
+        >
+          <div className="executive-trend-header">
+            <div>
+              <span className="dialog-eyebrow">{copyText('Tầng xu hướng · 7 ngày theo giờ VN (GMT+7)')}</span>
+              <h2 id="executive-trend-heading">{copyText('Xu hướng vận hành 7 ngày gần nhất')}</h2>
+              <p className="executive-trend-subtitle">
+                {copyText('Đối chiếu nhịp phát sinh và xử lý thực tế từng ngày tính đến mốc báo cáo.')}
+              </p>
+            </div>
+            <ul className="executive-trend-legend" aria-label={copyText('Tổng hợp 7 ngày')}>
+              {TREND_SERIES.map(series => {
+                const isVisible = trendSummary.visibleSeries.some(item => item.key === series.key);
+                return (
+                  <li key={series.key}>
+                    <button
+                      type="button"
+                      className={`executive-trend-legend-item${isVisible ? '' : ' is-muted'}`}
+                      aria-pressed={isVisible}
+                      onClick={() => toggleTrendSeries(series.key)}
+                      title={copyText('Bấm để lọc chuỗi dữ liệu trên biểu đồ')}
+                    >
+                      <span className={`executive-trend-swatch ${series.className}`} aria-hidden="true" />
+                      <span>{copyText(series.label)}</span>
+                      <strong>{formatNumber(trendSummary.totals[series.key])}</strong>
+                    </button>
+                  </li>
+                );
+              })}
+            </ul>
+          </div>
+
+          <div
+            className="executive-trend-chart"
+            role="img"
+            aria-label={copyText('Biểu đồ cột xu hướng vận hành 7 ngày gần nhất')}
+          >
+            {trendSummary.points.map(point => (
+              <div key={point.date} className="executive-trend-day">
+                <div
+                  className="executive-trend-bars"
+                  style={{ gridTemplateColumns: `repeat(${trendSummary.visibleSeries.length}, minmax(0, 1fr))` }}
+                >
+                  {trendSummary.visibleSeries.map(series => {
+                    const count = Number(point[series.key] || 0);
+                    const pct = count > 0 ? Math.max(12, Math.round((count / trendSummary.maxDaily) * 100)) : 4;
+                    return (
+                      <div
+                        key={series.key}
+                        className="executive-trend-bar-slot"
+                        title={`${formatShortDay(point.date)} · ${copyText(series.label)}: ${count}`}
+                      >
+                        {count > 0 && <span className="executive-trend-bar-val">{count}</span>}
+                        <span
+                          className={`executive-trend-bar ${series.className}${count === 0 ? ' is-zero' : ''}`}
+                          style={{ height: `${pct}%` }}
+                        />
+                      </div>
+                    );
+                  })}
+                </div>
+                <span className="executive-trend-day-label">{formatShortDay(point.date)}</span>
+              </div>
+            ))}
+          </div>
+
+          <details className="executive-trend-table-wrap">
+            <summary>{copyText('Xem bảng số liệu 7 ngày')}</summary>
+            <div className="table-scroll">
+              <table className="data-table compact-table">
+                <thead>
+                  <tr>
+                    <th scope="col">{copyText('Ngày (GMT+7)')}</th>
+                    {TREND_SERIES.map(series => (
+                      <th key={series.key} scope="col">{copyText(series.label)}</th>
+                    ))}
+                  </tr>
+                </thead>
+                <tbody>
+                  {trendSummary.points.map(point => (
+                    <tr key={point.date}>
+                      <td>{formatShortDay(point.date)}</td>
+                      {TREND_SERIES.map(series => (
+                        <td key={series.key}>{formatNumber(Number(point[series.key] || 0))}</td>
+                      ))}
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          </details>
+        </section>
+      )}
+
       {isApiMode && client.getExecutiveBriefOptions && <ExecutiveBriefPanel client={client}
-        onOpenSource={handleOpenDrillDown} optionsRevision={briefOptionsRevision} />}
+        onOpenSource={handleOpenDrillDown} optionsRevision={briefOptionsRevision}
+        externalBuildingId={selectedBuildingId} />}
 
       {/* Quick Navigation Footer */}
       <div className="dashboard-quick-footer surface">
         <div className="audit-entry-callout">
           <History size={20} aria-hidden="true" />
           <div>
-            <strong>{copyText("Truy vết sự kiện kiểm toán (Audit Explorer)")}</strong>
-            <p>{copyText("Tra cứu nguồn gốc, dòng thời gian và actor thay đổi dữ liệu theo Correlation ID.")}</p>
+            <strong>{copyText("Nhật ký kiểm toán (Audit Explorer)")}</strong>
+            <p>{copyText("Tra cứu nguồn gốc, dòng thời gian và tài khoản thực hiện thay đổi dữ liệu.")}</p>
           </div>
         </div>
         <button
@@ -478,13 +795,31 @@ export function ExecutiveDashboardView({ account, client, onToast, onNavigate, o
               <div>
                 <span className="dialog-eyebrow">{copyText("Đối soát bản ghi nguồn")}</span>
                 <h2 id="drilldown-title">
-                  {copyText(drillDownSource?.title || METRIC_CONFIG[activeMetric]?.title || "Chi tiết bản ghi")}
+                  {copyText(drillDownSource?.title || METRIC_CONFIG[activeMetric]?.title || EXTRA_DRILLDOWN_TITLES[activeMetric] || "Chi tiết bản ghi")}
                 </h2>
                 {drillDownSource?.buildingName && <p>{drillDownSource.buildingName}</p>}
                 <p className="dialog-cutoff-note">{copyText("Dữ liệu tính đến ")}<strong>
-                  {formatTime(drillDownSource?.asOf, drillDownSource?.buildingId ? 'Asia/Ho_Chi_Minh' : undefined)}
-                </strong>.
+                  {formatTime(drillDownSource?.asOf)}
+                </strong> {copyText("(Giờ VN · GMT+7)")}.
                 </p>
+                {['ar_debt', 'ar_overdue'].includes(activeMetric) && !drillDownSource?.title && (
+                  <div className="cutoff-actions" style={{ marginTop: 8 }}>
+                    <button
+                      type="button"
+                      className={activeMetric === 'ar_debt' ? 'button-primary btn-sm' : 'button-secondary btn-sm'}
+                      onClick={() => handleOpenDrillDown('ar_debt', drillDownSource, 1)}
+                    >
+                      {copyText('Tổng dư nợ phải thu')}
+                    </button>
+                    <button
+                      type="button"
+                      className={activeMetric === 'ar_overdue' ? 'button-primary btn-sm' : 'button-secondary btn-sm'}
+                      onClick={() => handleOpenDrillDown('ar_overdue', drillDownSource, 1)}
+                    >
+                      {copyText('Chỉ hóa đơn đã quá hạn')}
+                    </button>
+                  </div>
+                )}
               </div>
               <button
                 type="button"
@@ -514,24 +849,37 @@ export function ExecutiveDashboardView({ account, client, onToast, onNavigate, o
                       <span className="helper-text">{phrase("Mã đối chiếu: {0}", drillDownError.correlationId)}</span>
                     )}
                   </div>
+                  <button
+                    type="button"
+                    className="button-secondary btn-sm"
+                    onClick={() => handleOpenDrillDown(activeMetric, drillDownSource, drillDownPage)}
+                  >
+                    {copyText('Thử lại')}
+                  </button>
                 </div>
               )}
 
               {!drillDownLoading && !drillDownError && drillDownData && (
                 <>
                   <div className="drilldown-summary-strip">
-                    <span>{copyText("Tổng số bản ghi đối soát: ")}<strong>{drillDownData.items.length}</strong></span>
+                    <span>{copyText("Tổng số bản ghi đối soát: ")}<strong>{drillDownData.total ?? drillDownData.items.length}</strong></span>
                     {activeMetric === 'sla_overdue_rate' && <span>{phrase('{0} trên {1} phản ánh đang mở quá hạn',
                       drillDownData.numerator, drillDownData.denominator)}</span>}
                     {activeMetric === 'weekly_debt_recovery' && <span>{phrase('Đã thu {0} trên {1} đồng cần thu',
                       formatNumber(BigInt(drillDownData.numerator)), formatNumber(BigInt(drillDownData.denominator)))}</span>}
-                    {activeMetric === 'ar_debt' && (
-                      <span>{phrase("Tổng công nợ cộng gộp:{0} ", ' ')}<strong>
+                    {['ar_debt', 'ar_overdue'].includes(activeMetric) && (
+                      <span>{phrase("Tổng số tiền trang hiện tại:{0} ", ' ')}<strong>
                           {formatCurrencyVnd(drillDownData.items.reduce((acc, cur) => acc + (cur.amount_vnd || 0), 0))}
                         </strong>
                       </span>
                     )}
                   </div>
+                  {METRIC_CONFIG[activeMetric]?.formulaNote && (
+                    <details className="drilldown-formula-details">
+                      <summary>{copyText('Quy tắc tính chỉ số')}</summary>
+                      <p>{copyText(METRIC_CONFIG[activeMetric].formulaNote)}</p>
+                    </details>
+                  )}
 
                   <div className="table-wrapper">
                     <table className="data-table drilldown-table">
@@ -542,7 +890,9 @@ export function ExecutiveDashboardView({ account, client, onToast, onNavigate, o
                           <th>{copyText("Loại tài nguyên")}</th>
                           <th>{copyText("Tình trạng tại mốc báo cáo")}</th>
                           <th>{copyText("Thời điểm mốc")}</th>
-                          {['ar_debt', 'weekly_debt_recovery'].includes(activeMetric) && <th>{copyText(activeMetric === 'ar_debt' ? 'Số nợ (VND)' : 'Đã thu (đồng)')}</th>}
+                          {['ar_debt', 'ar_overdue', 'weekly_debt_recovery'].includes(activeMetric) && (
+                            <th>{copyText(activeMetric === 'weekly_debt_recovery' ? 'Đã thu (đồng)' : 'Số tiền phải thu (VND)')}</th>
+                          )}
                           <th>{copyText("Hành động")}</th>
                         </tr>
                       </thead>
@@ -556,7 +906,7 @@ export function ExecutiveDashboardView({ account, client, onToast, onNavigate, o
                               <span>{item.title}</span>
                             </td>
                             <td>
-                              <span className="resource-pill">{item.resource_type}</span>
+                              <span className="resource-pill">{codeLabel(item.resource_type)}</span>
                             </td>
                             <td>
                               <span className="status-badge status-blue">
@@ -567,9 +917,9 @@ export function ExecutiveDashboardView({ account, client, onToast, onNavigate, o
                               </span>
                             </td>
                             <td>
-                              <span>{formatTime(item.occurred_at, drillDownSource?.buildingId ? 'Asia/Ho_Chi_Minh' : undefined)}</span>
+                              <span>{formatTime(item.occurred_at)}</span>
                             </td>
-                            {['ar_debt', 'weekly_debt_recovery'].includes(activeMetric) && (
+                            {['ar_debt', 'ar_overdue', 'weekly_debt_recovery'].includes(activeMetric) && (
                               <td>
                                 <strong className="debt-amount">
                                   {formatCurrencyVnd(item.amount_vnd || 0)}
@@ -578,11 +928,33 @@ export function ExecutiveDashboardView({ account, client, onToast, onNavigate, o
                             )}
                             <td>
                               <div className="tasks-row-actions">
-                                {activeMetric === 'weekly_cleaning_task_rework' && item.resource_type === 'CleaningTask' && onNavigate && (
+                                {item.resource_type === 'CleaningTask' && onNavigate && (!account?.menu || account.menu.includes('cleaning')) && (
                                   <button type="button" className="button-text btn-xs" onClick={() => {
                                     handleCloseDrillDown();
                                     onNavigate('cleaning', item.resource_id);
                                   }}>{copyText('Mở công việc Vệ sinh')}</button>
+                                )}
+                                {item.resource_type === 'MaintenanceOccurrence' && onNavigate && (!account?.menu || account.menu.includes('maintenance')) && (
+                                  <button type="button" className="button-text btn-xs" onClick={() => {
+                                    handleCloseDrillDown();
+                                    onNavigate('maintenance', `${item.building_id}:${item.resource_id}`);
+                                  }}>{copyText('Mở hạng mục bảo trì')}</button>
+                                )}
+                                {item.resource_type === 'SecurityIncident' && onNavigate && (!account?.menu || account.menu.includes('security')) && (
+                                  <button type="button" className="button-text btn-xs" onClick={() => {
+                                    handleCloseDrillDown();
+                                    onNavigate('security', `incident:${item.resource_id}`);
+                                  }}>{copyText('Mở sự cố')}</button>
+                                )}
+                                {['BillingAccount', 'BillingInvoice'].includes(item.resource_type) && onNavigate && (!account?.menu || account.menu.includes('finance') || account.menu.includes('billing')) && (
+                                  <button type="button" className="button-text btn-xs" onClick={() => {
+                                    handleCloseDrillDown();
+                                    if (!account?.menu || account.menu.includes('finance')) {
+                                      onNavigate('finance', 'receivables');
+                                    } else {
+                                      onNavigate('billing', '');
+                                    }
+                                  }}>{copyText('Mở sổ công nợ')}</button>
                                 )}
                                 {item.resource_type === 'ServiceRequest' && onOpenRequest && (
                                   <button
@@ -625,11 +997,32 @@ export function ExecutiveDashboardView({ account, client, onToast, onNavigate, o
                       <div className="empty-state">
                         <CheckCircle2 size={36} className="text-emerald" aria-hidden="true" />
                         <h3>{copyText("Không có bản ghi tồn đọng")}</h3>
-                        <p>{copyText("Toàn bộ mục trong danh mục này đều đạt chuẩn tại mốc cutoff ")}
-                          {formatTime(drillDownSource?.asOf, drillDownSource?.buildingId ? 'Asia/Ho_Chi_Minh' : undefined)}.</p>
+                        <p>{copyText("Toàn bộ mục trong danh mục này đều đạt chuẩn tại mốc báo cáo ")}
+                          {formatTime(drillDownSource?.asOf)}.</p>
                       </div>
                     )}
                   </div>
+                  {(drillDownPage > 1 || drillDownData.has_more) && (
+                    <div className="drilldown-pagination">
+                      <button
+                        type="button"
+                        className="button-secondary btn-sm"
+                        disabled={drillDownPage <= 1}
+                        onClick={() => handleOpenDrillDown(activeMetric, drillDownSource, drillDownPage - 1)}
+                      >
+                        {copyText('Trang trước')}
+                      </button>
+                      <span>{phrase('Trang {0}', drillDownPage)}</span>
+                      <button
+                        type="button"
+                        className="button-secondary btn-sm"
+                        disabled={!drillDownData.has_more}
+                        onClick={() => handleOpenDrillDown(activeMetric, drillDownSource, drillDownPage + 1)}
+                      >
+                        {copyText('Trang sau')}
+                      </button>
+                    </div>
+                  )}
                 </>
               )}
             </div>
@@ -656,7 +1049,7 @@ export function ExecutiveDashboardView({ account, client, onToast, onNavigate, o
               <div>
                 <span className="dialog-eyebrow">{copyText("DÒNG THỜI GIAN & ĐỐI SOÁT GIAO DỊCH")}</span>
                 <h2 id="audit-title">{copyText("Nhật ký kiểm toán (Audit Explorer)")}</h2>
-                <p className="dialog-cutoff-note">{copyText("Truy vết minh bạch từng thay đổi và lệnh nghiệp vụ theo chuẩn bảo mật SEC-04. ")}</p>
+                <p className="dialog-cutoff-note">{copyText("Truy vết minh bạch từng thay đổi và lệnh nghiệp vụ theo dòng thời gian máy chủ.")}</p>
               </div>
               <button
                 type="button"

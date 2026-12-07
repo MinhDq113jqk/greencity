@@ -210,11 +210,22 @@
 .finance-approval .portal-permissions input:focus-visible { outline: 2px solid var(--focus); outline-offset: 2px; }
 .portal-content-body { white-space: pre-wrap; }
 .portal-unit-selector {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px 16px;
   padding: 12px 30px;
   background: color-mix(in srgb, var(--badge-teal-bg) 42%, var(--surface));
   border-bottom: 1px solid var(--line);
   font-weight: 650;
   color: var(--ink);
+}
+.portal-unit-selector > label {
+  display: inline-flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px 12px;
 }
 .portal-unit-selector select {
   max-width: 100%;
@@ -225,7 +236,6 @@
   background: var(--surface);
   color: var(--ink);
   font-weight: 700;
-  margin-left: 12px;
 }
 .resident-debt-notice {
   display: flex;

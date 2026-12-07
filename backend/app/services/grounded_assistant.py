@@ -55,24 +55,56 @@ def superseded_guide_ids(context, now):
     return select(lineage.c.id).where(lineage.c.superseded)
 
 
+def _merchant_building_ids(session, context) -> list:
+    from app.models.commercial_business import CommercialBusiness
+    return list(
+        session.scalars(
+            select(CommercialBusiness.building_id).where(
+                *context.scope_conditions(CommercialBusiness),
+                CommercialBusiness.owner_account_id == context.account_id,
+            )
+        ).all()
+    )
+
+
 def published_content_query(session, context, unit_id=None, *, now=None, building_id=None):
-    unit = unit_for(session, context, unit_id, 'documents', roles=(*MANAGEMENT, 'technical_lead', 'accountant', 'security', 'cleaning', 'technician')) if unit_id else None
-    if building_id is not None:
-        context.assert_building_role(building_id, *MANAGEMENT)
-        scope = (or_(PortalContent.building_id.is_(None), PortalContent.building_id == building_id),
-                 PortalContent.unit_id.is_(None))
-    elif resident(context) and unit is None:
-        # Building-level publications only within the resident's current relationships.
-        from app.models.unit import Unit
-        building_ids = session.scalars(select(Unit.building_id).where(Unit.id.in_(context.resident_units_for('documents')))).all()
-        scope = (or_(PortalContent.building_id.is_(None), PortalContent.building_id.in_(building_ids)), PortalContent.unit_id.is_(None))
-    elif unit:
-        scope = (or_(PortalContent.building_id.is_(None), PortalContent.building_id == unit.building_id), or_(PortalContent.unit_id.is_(None), PortalContent.unit_id == unit.id))
+    all_staff = (*MANAGEMENT, 'commercial_manager', 'technical_lead', 'accountant', 'security', 'cleaning', 'technician')
+    if context.is_merchant():
+        if unit_id is not None:
+            raise scope_not_found()
+        m_buildings = _merchant_building_ids(session, context)
+        if building_id is not None:
+            if building_id not in m_buildings:
+                raise scope_not_found()
+            scope = (
+                or_(PortalContent.building_id.is_(None), PortalContent.building_id == building_id),
+                PortalContent.unit_id.is_(None),
+            )
+        elif m_buildings:
+            scope = (
+                or_(PortalContent.building_id.is_(None), PortalContent.building_id.in_(m_buildings)),
+                PortalContent.unit_id.is_(None),
+            )
+        else:
+            scope = (PortalContent.building_id.is_(None), PortalContent.unit_id.is_(None))
     else:
-        staff_scope = staff_conditions(context, PortalContent, (*MANAGEMENT, 'technical_lead', 'accountant', 'security', 'cleaning', 'technician'))
-        scope = (or_(PortalContent.building_id.is_(None), *staff_scope),)
-        if not any(r in context.roles for r in MANAGEMENT):
-            scope = (*scope, PortalContent.unit_id.is_(None))
+        unit = unit_for(session, context, unit_id, 'documents', roles=all_staff) if unit_id else None
+        if building_id is not None:
+            context.assert_building_role(building_id, *MANAGEMENT, 'commercial_manager')
+            scope = (or_(PortalContent.building_id.is_(None), PortalContent.building_id == building_id),
+                     PortalContent.unit_id.is_(None))
+        elif resident(context) and unit is None:
+            # Building-level publications only within the resident's current relationships.
+            from app.models.unit import Unit
+            building_ids = session.scalars(select(Unit.building_id).where(Unit.id.in_(context.resident_units_for('documents')))).all()
+            scope = (or_(PortalContent.building_id.is_(None), PortalContent.building_id.in_(building_ids)), PortalContent.unit_id.is_(None))
+        elif unit:
+            scope = (or_(PortalContent.building_id.is_(None), PortalContent.building_id == unit.building_id), or_(PortalContent.unit_id.is_(None), PortalContent.unit_id == unit.id))
+        else:
+            staff_scope = staff_conditions(context, PortalContent, all_staff)
+            scope = (or_(PortalContent.building_id.is_(None), *staff_scope),)
+            if not any(r in context.roles for r in MANAGEMENT):
+                scope = (*scope, PortalContent.unit_id.is_(None))
     now = now or utc_now()
     return select(PortalContent).where(*context.scope_conditions(PortalContent), *scope,
         PortalContent.status == 'PUBLISHED', PortalContent.publish_at <= now,
