@@ -25,8 +25,8 @@ test('usage bounds and duplicate references fail before a command is sent', () =
   assert.throws(() => parkingPeriod({ ...form, starts_at: 'invalid' }), /hợp lệ/);
 });
 
-test('all nine roles can reach their self account screen without gaining administration', () => {
-  for (const role of ['admin', 'director', 'accountant', 'cskh', 'technical_lead', 'technician', 'cleaning', 'security', 'resident']) {
+test('all eleven roles can reach their self account screen without gaining administration', () => {
+  for (const role of ['admin', 'director', 'commercial_manager', 'accountant', 'cskh', 'technical_lead', 'technician', 'cleaning', 'security', 'resident', 'merchant']) {
     const account = createAuthenticatedAccount({ account_id: 'self', roles: [role], allowed_sites: [] });
     assert.ok(canViewTab(account, 'settings'));
     assert.equal(getStaffTabFromHash('#/settings'), 'settings');
@@ -37,7 +37,7 @@ test('rendered sidebar contains every allowed destination including account and 
   const result = await build({ stdin: { contents: `import React from 'react'; import { renderToStaticMarkup } from 'react-dom/server'; import { Sidebar } from './src/components/Sidebar.jsx'; export const render = (account, navItems) => renderToStaticMarkup(<Sidebar account={account} navItems={navItems} currentTab="settings" taskCount={0} unreadCount={0} collapsed={false} allowedSites={[]} />);`, resolveDir: fileURLToPath(new URL('..', import.meta.url)), loader: 'jsx' }, bundle: true, write: false, platform: 'node', format: 'cjs' });
   const module = { exports: {} };
   new Function('require', 'module', 'exports', result.outputFiles[0].text)(createRequire(import.meta.url), module, module.exports);
-  for (const role of ['admin', 'director', 'accountant', 'cskh', 'technical_lead', 'technician', 'cleaning', 'security']) {
+  for (const role of ['admin', 'director', 'commercial_manager', 'accountant', 'cskh', 'technical_lead', 'technician', 'cleaning', 'security']) {
     const account = createAuthenticatedAccount({ account_id: 'self', roles: [role], allowed_sites: [] });
     const nav = getAllowedNav(account); const html = module.exports.render(account, nav);
     for (const item of nav) assert.ok(html.includes(`aria-label="${message(item.label).replaceAll('&', '&amp;')}"`), `${role}: ${item.id} must be reachable`);

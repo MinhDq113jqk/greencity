@@ -135,6 +135,8 @@ def create_app(settings: Settings | None = None, database: Database | None = Non
     app.include_router(integration_exchange_router, prefix='/api/v1')
     from app.api.grounded_assistant import router as grounded_assistant_router
     app.include_router(grounded_assistant_router, prefix='/api/v1')
+    from app.api.commercial_business import router as commercial_business_router
+    app.include_router(commercial_business_router, prefix='/api/v1')
     # Preserve existing monitoring clients without publishing a second API contract.
     app.include_router(legacy_health_router)
     app.add_middleware(CorrelationMiddleware)
@@ -153,7 +155,9 @@ def create_app(settings: Settings | None = None, database: Database | None = Non
         if (path == "/api/v1/auth" or path.startswith("/api/v1/auth/")
                 or path == "/api/v1/assistant" or path.startswith("/api/v1/assistant/")
                 or path == "/api/v1/ai/translate" or path.startswith("/api/v1/ai/translate/")
-                or path == "/api/v1/portal" or path.startswith("/api/v1/portal/")):
+                or path == "/api/v1/portal" or path.startswith("/api/v1/portal/")
+                or path == "/api/v1/commercial" or path.startswith("/api/v1/commercial/")
+                or path == "/api/v1/resident" or path.startswith("/api/v1/resident/")):
             response.headers["Cache-Control"] = "private, no-store"
             response.headers["Pragma"] = "no-cache"
             response.headers["Expires"] = "0"

@@ -91,6 +91,13 @@ def invitations(request: Request, context: UserContext = Depends(get_current_use
 
 @router.post('/control/invitations', status_code=201)
 def invite(body: InvitationInput, request: Request, context: UserContext = Depends(get_current_user_context), key: str = Header(..., alias='Idempotency-Key')):
+    if body.role == 'merchant':
+        raise AppError(
+            'ERR-MERCHANT-INVITE-FLOW',
+            'Tài khoản đơn vị kinh doanh phải được cấp mã mời từ hồ sơ cơ sở kinh doanh tại Phòng Kinh doanh.',
+            422,
+        )
+
     def authorize(session):
         if body.role in STAFF_ROLES:
             if body.person_id is not None:
@@ -116,7 +123,9 @@ def invite(body: InvitationInput, request: Request, context: UserContext = Depen
         target = Account(tenant_id=context.tenant_id, username=body.username, full_name=body.full_name, person_id=body.person_id, is_active=False, hashed_password=hash_password(secrets.token_urlsafe(48)))
         session.add(target); session.flush()
         session.add(AccountRole(account_id=target.id, role=body.role, site_id=context.assert_active_site(), building_id=body.building_id if grant else None))
+        invitation_kind = 'STAFF' if grant else ('RESIDENT' if body.role == 'resident' else 'ADMIN')
         row = AccountInvitation(**scope_values(context, building_id=body.building_id), target_account_id=target.id,
+            invitation_kind=invitation_kind,
             email=body.email, verification_reference=body.verification_reference, expires_at=utc_now() + timedelta(hours=24),
             issuer_role_id=grant.id if grant else None, staff_role=body.role if grant else None)
         session.add(row); return row, 'profile'
@@ -167,8 +176,20 @@ def accept_invitation(identifier: UUID, body: InvitationAccept, request: Request
         initial = session.get(AccountInvitation, identifier)
         if initial is None:
             raise AppError('ERR-INVITATION-INVALID', 'Lời mời không hợp lệ hoặc đã hết hạn.', 422)
+        # Canonical lock order: CommercialBusiness (when present) -> Account -> AccountRole (issuer) -> AccountInvitation.
+        business = None
+        if initial.business_id is not None:
+            from app.models.commercial_business import CommercialBusiness
+            business = session.scalar(select(CommercialBusiness).where(
+                CommercialBusiness.id == initial.business_id,
+                CommercialBusiness.tenant_id == initial.tenant_id,
+                CommercialBusiness.site_id == initial.site_id,
+            ).with_for_update())
+            if business is None:
+                raise AppError('ERR-INVITATION-INVALID', 'Lời mời không hợp lệ hoặc đã hết hạn.', 422)
         target = session.scalar(select(Account).where(Account.id == initial.target_account_id,
             Account.tenant_id == initial.tenant_id).with_for_update())
+        assert_issuer_current(session, initial)
         row = session.scalar(select(AccountInvitation).where(AccountInvitation.id == identifier)
                              .with_for_update().execution_options(populate_existing=True))
         supplied = hashlib.sha256(('account-invitation:' + body.token).encode()).hexdigest()
@@ -176,17 +197,44 @@ def accept_invitation(identifier: UUID, body: InvitationAccept, request: Request
             raise AppError('ERR-INVITATION-INVALID', 'Lời mời không hợp lệ hoặc đã hết hạn.', 422)
         if target is None or target.is_active:
             raise AppError('ERR-INVITATION-INVALID', 'Lời mời không hợp lệ hoặc đã hết hạn.', 422)
-        assert_issuer_current(session, row)
+        if business is not None:
+            if business.status in ('REJECTED', 'CLOSED'):
+                raise AppError('ERR-BUSINESS-CLOSED', 'Hồ sơ cơ sở kinh doanh đã đóng hoặc bị từ chối.', 409)
+            if business.owner_account_id is not None:
+                raise AppError('ERR-CONFLICT', 'Hồ sơ cơ sở kinh doanh đã được liên kết với tài khoản khác.', 409)
         target.hashed_password = hash_password(body.password); target.is_active = True; target.session_version += 1; target.must_change_password = False
         if row.delivery_channel != 'COUNTER':
             target.email = row.email
             target.email_verified_at = utc_now()
         target.profile_version += 1
         row.status = 'USED'; row.token_hash = None; row.version += 1
+        if business is not None:
+            from app.models.commercial_business import CommercialBusinessEvent
+            business.owner_account_id = target.id
+            business.version += 1
+            session.add(CommercialBusinessEvent(
+                tenant_id=business.tenant_id,
+                site_id=business.site_id,
+                building_id=business.building_id,
+                account_id=target.id,
+                entity_type='COMMERCIAL_BUSINESS',
+                entity_id=business.id,
+                business_id=business.id,
+                actor_id=target.id,
+                action='MERCHANT_ACCOUNT_ACTIVATED',
+                reason='Kích hoạt tài khoản kinh doanh từ mã mời định danh.',
+                snapshot={'username': target.username, 'invitation_id': str(row.id)},
+            ))
         from app.core.policy import context_for_account
         ctx = context_for_account(session, target, row.site_id)
-        audit(session, ctx, request, event_type='AccountActivated', action='activate', resource_type='Account', resource_id=target.id, building_id=row.building_id, after={'is_active': True})
-        session.commit(); return {'status': 'ACTIVATED', 'username': target.username}
+        audit(session, ctx, request, event_type='AccountActivated', action='activate', resource_type='Account', resource_id=target.id, building_id=row.building_id, after={'is_active': True, 'business_id': str(business.id) if business else None})
+        session.commit()
+        return {
+            'status': 'ACTIVATED',
+            'username': target.username,
+            'invitation_kind': row.invitation_kind,
+            'business_id': str(business.id) if business else None,
+        }
 
 
 @router.post('/control/accounts/{identifier}/actions')

@@ -491,8 +491,47 @@ def test_production_app_has_no_test_probes():
         "/api/v1/service-requests/{request_id}/cleaning-evidence/{attachment_id}/content": {"get"},
         "/api/v1/service-requests/{request_id}/cleaning-evidence/{attachment_id}/quality": {"post"},
     }
+    commercial_methods = {
+        "/api/v1/commercial/amenity-proposals": {"get"},
+        "/api/v1/commercial/amenity-proposals/ai-summary": {"get"},
+        "/api/v1/commercial/amenity-proposals/{proposal_id}/actions": {"post"},
+        "/api/v1/commercial/businesses": {"get", "post"},
+        "/api/v1/commercial/businesses/{business_id}": {"get", "patch"},
+        "/api/v1/commercial/businesses/{business_id}/actions": {"post"},
+        "/api/v1/commercial/businesses/{business_id}/ai-copilot": {"post"},
+        "/api/v1/commercial/businesses/{business_id}/change-representative": {"post"},
+        "/api/v1/commercial/businesses/{business_id}/documents": {"get", "post"},
+        "/api/v1/commercial/businesses/{business_id}/fitouts": {"post"},
+        "/api/v1/commercial/businesses/{business_id}/invitations": {"post"},
+        "/api/v1/commercial/businesses/{business_id}/invitations/{invitation_id}/actions": {"post"},
+        "/api/v1/commercial/businesses/{business_id}/lease-ledger": {"get"},
+        "/api/v1/commercial/businesses/{business_id}/licenses": {"get", "post"},
+        "/api/v1/commercial/businesses/{business_id}/staff-cards": {"post"},
+        "/api/v1/commercial/compliance-tasks": {"get"},
+        "/api/v1/commercial/compliance-tasks/{task_id}/actions": {"post"},
+        "/api/v1/commercial/documents/{document_id}/actions": {"post"},
+        "/api/v1/commercial/documents/{document_id}/download": {"get"},
+        "/api/v1/commercial/documents/{document_id}/signed-link": {"get"},
+        "/api/v1/commercial/fitouts": {"get"},
+        "/api/v1/commercial/fitouts/{fitout_id}/actions": {"post"},
+        "/api/v1/commercial/fitouts/{fitout_id}/ai-copilot": {"post"},
+        "/api/v1/commercial/licenses/{license_id}/actions": {"post"},
+        "/api/v1/commercial/licenses/{license_id}/preflight": {"post"},
+        "/api/v1/commercial/options": {"get"},
+        "/api/v1/commercial/policies": {"get", "post"},
+        "/api/v1/commercial/policies/{policy_id}/actions": {"post"},
+        "/api/v1/commercial/staff-cards": {"get"},
+        "/api/v1/commercial/staff-cards/{card_id}/actions": {"post"},
+        "/api/v1/resident/amenity-proposals": {"get", "post"},
+        "/api/v1/resident/amenity-proposals/check-similar": {"post"},
+        "/api/v1/resident/amenity-proposals/{proposal_id}/votes": {"post"},
+        "/api/v1/resident/amenity-proposals/{proposal_id}/votes/withdraw": {"post"},
+        "/api/v1/resident/businesses": {"get"},
+        "/api/v1/resident/businesses/recommendations": {"get"},
+        "/api/v1/resident/businesses/{business_id}": {"get"},
+    }
     paths = app.openapi()["paths"]
-    methods_by_path = PORTAL_METHODS | dispatch_methods | workflow_methods
+    methods_by_path = PORTAL_METHODS | dispatch_methods | workflow_methods | commercial_methods
     assert set(paths) == expected | set(methods_by_path)
     for path, methods in methods_by_path.items():
         assert set(paths[path]) == methods
@@ -522,6 +561,13 @@ def test_r6_resident_openapi_surface_has_only_intended_methods(contract_client):
         "/api/v1/resident/billing/payments": {"get"},
         "/api/v1/resident/notifications": {"get"},
         "/api/v1/resident/notifications/{notification_id}/read": {"post"},
+        "/api/v1/resident/amenity-proposals": {"get", "post"},
+        "/api/v1/resident/amenity-proposals/check-similar": {"post"},
+        "/api/v1/resident/amenity-proposals/{proposal_id}/votes": {"post"},
+        "/api/v1/resident/amenity-proposals/{proposal_id}/votes/withdraw": {"post"},
+        "/api/v1/resident/businesses": {"get"},
+        "/api/v1/resident/businesses/recommendations": {"get"},
+        "/api/v1/resident/businesses/{business_id}": {"get"},
     }
     for path, methods in expected_methods.items():
         assert set(paths[path]) == methods
@@ -529,11 +575,11 @@ def test_r6_resident_openapi_surface_has_only_intended_methods(contract_client):
 
 def test_readiness_requires_exact_schema_head(contract_client):
     http, database = contract_client
-    database.current_revision.return_value = "0043"
+    database.current_revision.return_value = "0044"
     response = http.get("/api/v1/readiness")
     assert response.status_code == 200
     assert response.json() == {
-        "status": "ready", "database": "connected", "schema_revision": "0043",
+        "status": "ready", "database": "connected", "schema_revision": "0044",
     }
     database.current_revision.return_value = "0039"
     response = http.get("/api/v1/readiness")

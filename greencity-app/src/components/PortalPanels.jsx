@@ -250,7 +250,7 @@ function DossierDetail({ row, client, unitId, onChange, manager = false, canChec
   </div>;
 }
 
-export function DossiersPanel({ client, unitId, buildingId, profile, manager = false, canCheckLease = false }) {
+export function DossiersPanel({ client, unitId, buildingId, profile, manager = false, canCheckLease = false, initialDossierId = '' }) {
   const [page, setPage] = useState(1);
   const [filterKind, setFilterKind] = useState('');
   const [filterStatus, setFilterStatus] = useState('');
@@ -265,7 +265,7 @@ export function DossiersPanel({ client, unitId, buildingId, profile, manager = f
     page,
     page_size: pageSize,
   });
-  const command = usePortalCommand(client, state.refresh); const [selected, setSelected] = useState(null);
+  const command = usePortalCommand(client, state.refresh); const [selected, setSelected] = useState(initialDossierId || null);
   const isOwner = profile?.relationships?.some(r => r.relationship_type === 'owner');
   const total = state.data?.total ?? state.data?.items?.length ?? 0;
   const totalPages = Math.max(1, Math.ceil(total / pageSize));

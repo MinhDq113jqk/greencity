@@ -699,7 +699,7 @@ test('account menus are derived only from roles returned by /auth/me', () => {
   const cleaning = createAuthenticatedAccount(userInfo(['cleaning']));
   assert.ok(!canViewTab(cleaning, 'tasks'));
   assert.ok(!canViewTab(cleaning, 'portal'));
-  assert.deepEqual(cleaning.menu, ['overview', 'cleaning', 'assistant', 'workforce', 'schedule', 'settings', 'notifications']);
+  assert.deepEqual(cleaning.menu, ['overview', 'cleaning', 'commercial', 'assistant', 'workforce', 'schedule', 'settings', 'notifications']);
   assert.ok(canViewTab(cleaning, 'cleaning'));
   assert.equal(canAccessCleaning(cleaning), true);
   assert.equal(canManageCleaning(cleaning), false);
@@ -1200,19 +1200,21 @@ test('resident API client keeps scope identifiers server-owned and reuses one as
 test('role menus expose only implemented staff pages and unsupported legacy tabs stay hidden', () => {
   const expectedMenus = new Map([
     ['admin', ['overview', 'residents', 'imports', 'portal', 'assistant', 'workforce', 'notifications']],
-    ['director', ['overview', 'tasks', 'maintenance', 'cleaning', 'security', 'parcels', 'finance', 'residents', 'imports', 'portal', 'assistant', 'workforce', 'notifications']],
-    ['accountant', ['overview', 'finance', 'residents', 'assistant', 'workforce', 'notifications']],
-    ['cskh', ['overview', 'tasks', 'parcels', 'residents', 'imports', 'portal', 'assistant', 'workforce', 'notifications']],
-    ['technical_lead', ['overview', 'tasks', 'maintenance', 'residents', 'assistant', 'workforce', 'notifications']],
+    ['director', ['overview', 'tasks', 'maintenance', 'cleaning', 'security', 'parcels', 'commercial', 'finance', 'residents', 'imports', 'portal', 'assistant', 'workforce', 'notifications']],
+    ['commercial_manager', ['overview', 'commercial', 'assistant', 'workforce', 'notifications']],
+    ['accountant', ['overview', 'commercial', 'finance', 'residents', 'assistant', 'workforce', 'notifications']],
+    ['cskh', ['overview', 'tasks', 'parcels', 'commercial', 'residents', 'imports', 'portal', 'assistant', 'workforce', 'notifications']],
+    ['technical_lead', ['overview', 'tasks', 'maintenance', 'commercial', 'residents', 'assistant', 'workforce', 'notifications']],
     ['technician', ['overview', 'tasks', 'maintenance', 'assistant', 'workforce', 'notifications']],
-    ['cleaning', ['overview', 'cleaning', 'assistant', 'workforce', 'notifications']],
-    ['security', ['overview', 'security', 'parcels', 'residents', 'assistant', 'workforce', 'notifications']],
+    ['cleaning', ['overview', 'cleaning', 'commercial', 'assistant', 'workforce', 'notifications']],
+    ['security', ['overview', 'security', 'parcels', 'commercial', 'residents', 'assistant', 'workforce', 'notifications']],
     ['resident', ['overview', 'notifications']],
+    ['merchant', ['overview', 'notifications']],
   ]);
 
   for (const [role, expected] of expectedMenus) {
     const account = createAuthenticatedAccount(userInfo([role]));
-    const withSettings = [...expected.slice(0, -1), ...(role === 'resident' ? [] : ['schedule']), 'settings', 'notifications'];
+    const withSettings = [...expected.slice(0, -1), ...(['resident', 'merchant'].includes(role) ? [] : ['schedule']), 'settings', 'notifications'];
     assert.deepEqual(account.menu, withSettings, `${role} menu policy`);
     assert.deepEqual(getAllowedNav(account).map(item => item.id).sort(), [...withSettings].sort(), `${role} rendered staff menu`);
   }

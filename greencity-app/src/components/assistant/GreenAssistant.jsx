@@ -541,11 +541,14 @@ export function GreenAssistant({
               </div>}
               {message.role === 'assistant' && message.status === 'complete' && message.meta?.checkpoint && <div className="assistant-hitl-card">
                 <div className="assistant-hitl-head">
-                  <strong>{message.meta.checkpoint.title || copyText("Đề xuất tạo yêu cầu dịch vụ")}</strong>
+                  <strong>{message.meta.checkpoint.action_kind === 'CREATE_AMENITY_PROPOSAL'
+                    ? copyText("Đề xuất mở thêm tiện ích nội khu")
+                    : (message.meta.checkpoint.title || copyText("Đề xuất tạo yêu cầu dịch vụ"))}</strong>
                   <span className={`assistant-tool-badge ${message.meta.checkpoint.status === 'AWAITING_APPROVAL' || message.meta.checkpoint.status === 'COLLECTING_SLOTS' ? 'is-warn' : ''}`}>
                     {message.meta.checkpoint.status === 'COLLECTING_SLOTS' ? copyText("Cần bổ sung thông tin")
                       : message.meta.checkpoint.status === 'AWAITING_APPROVAL' ? copyText("Cần xác nhận của bạn")
-                        : message.meta.checkpoint.status === 'EXECUTED' && message.meta.checkpoint.created_request_code ? phrase("Đã tạo phiếu {0}", message.meta.checkpoint.created_request_code)
+                        : message.meta.checkpoint.status === 'EXECUTED' && (message.meta.checkpoint.created_request_code || message.meta.checkpoint.created_proposal_code)
+                          ? phrase("Đã tạo phiếu {0}", message.meta.checkpoint.created_request_code || message.meta.checkpoint.created_proposal_code)
                           : copyText("Đã hủy đề xuất")}
                   </span>
                 </div>

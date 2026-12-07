@@ -22,11 +22,40 @@ fs.mkdirSync(output, { recursive: true });
   let shouldFailDashboard = false;
   let shouldLoseDashboardConnection = false;
   const dashboardRequests = [];
+  const overviewQueueRequests = [];
+  const serviceRequestListCalls = [];
   const notificationRequests = [];
   const outboxRequests = [];
   const cutoff = '2026-09-15T02:00:00Z';
   const incidentId = randomUUID();
   const bldgId = randomUUID();
+  const pendingParcelId = randomUUID();
+  const pendingParcelRow = {
+    id: pendingParcelId,
+    tenant_id: randomUUID(),
+    site_id: siteId,
+    building_id: bldgId,
+    unit_id: randomUUID(),
+    recipient_person_id: null,
+    parcel_code: 'BP-W1-9901',
+    carrier_reference: 'GHN-9901',
+    recipient_name_snapshot: 'Lê Minh Khôi',
+    recipient_contact_snapshot: '090***8899',
+    storage_location: 'Tủ A-04',
+    pin_attempt_count: 0,
+    pin_locked_until: null,
+    status: 'READY_FOR_PICKUP',
+    received_at: cutoff,
+    ready_for_pickup_at: cutoff,
+    handed_over_at: null,
+    handed_over_by_id: null,
+    exception_reason: null,
+    created_by_id: randomUUID(),
+    updated_by_id: randomUUID(),
+    created_at: cutoff,
+    updated_at: cutoff,
+    version: 1,
+  };
   const briefMode = process.argv.includes('--executive-brief');
   let failBriefOptions = briefMode;
   const briefBuilding = randomUUID();
@@ -47,6 +76,12 @@ fs.mkdirSync(output, { recursive: true });
   const cleaningLookups = [];
   let failCleaningLists = false;
   const recheckRequestId = randomUUID();
+  const pendingDossierId = randomUUID();
+  const pendingDossierRow = {
+    id: pendingDossierId, version: 1, kind: 'MOVE_IN', status: 'SUBMITTED',
+    title: 'Đăng ký chuyển vào căn W1-1208', valid_from: '2026-09-20', valid_to: null,
+    created_at: cutoff, data: { full_name: 'Trần Gia Bảo', relationship_type: 'family_member' },
+  };
   const recheckPhotoId = randomUUID();
   const recheckPhoto = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+aPwoAAAAASUVORK5CYII=', 'base64');
   const recheckRequest = {
@@ -97,6 +132,7 @@ fs.mkdirSync(output, { recursive: true });
     window_end_at: '2026-09-15T02:30:00Z', status: 'SCHEDULED', version: 1, logs: [],
   };
   const reviewRequests = [];
+  const staffOverviewRequests = [];
   let auditRequest;
 
   await context.route('**/api/v1/**', async route => {
@@ -118,19 +154,45 @@ fs.mkdirSync(output, { recursive: true });
       });
     }
     if (url.pathname.endsWith('/staff/overview')) {
+      staffOverviewRequests.push(url);
       const role = url.searchParams.get('role');
       const period = Number(url.searchParams.get('period') || 7);
+      const chartOnly = url.searchParams.get('chart_only') === 'true';
       if (![currentRole, ...additionalRoles].includes(role)) return respond({}, 403);
       const counts = role === 'director' ? { billing_outcomes: 2 }
         : role === 'technical_lead' ? { orders_assigned: 2, orders_accepted: 1 } : {};
-      const queues = role === 'director' ? { billing_review: 1, outstanding_debt: 15400000, debtor_accounts: 3 }
-        : role === 'technical_lead' ? { unassigned_orders: 6, assignments_pending: 1, pending_acceptance: 2, team_orders: 3 }
-          : role === 'security' ? { patrol_waiting: 1, security_active: 1 }
-            : role === 'cskh' ? { request_attention: Number(!inspectionOrder), request_recheck: Number(!inspectionOrder) } : {};
+      const queues = chartOnly ? {} : (role === 'director' ? { billing_review: 1, outstanding_debt: 15400000, debtor_accounts: 3 }
+        : role === 'commercial_manager' ? { commercial_submitted: 2, license_pending: 1, fitout_pending: 1, staff_cards_pending: 1 }
+          : role === 'technical_lead' ? { unassigned_orders: 6, assignments_pending: 1, pending_acceptance: 2, team_orders: 3 }
+            : role === 'security' ? { patrol_waiting: 1, security_active: 1 }
+              : role === 'cskh' ? { request_attention: Number(!inspectionOrder), request_recheck: Number(!inspectionOrder), portal_dossiers: 1, parcels_pending: 2 } : {});
+      const priority_items = !chartOnly && role === 'cskh' && !inspectionOrder ? [{
+        id: recheckRequest.id,
+        target_id: recheckRequest.id,
+        queue_key: 'request_attention',
+        title: recheckRequest.title,
+        reference: recheckRequest.code,
+        building: 'Tòa A',
+        building_id: bldgId,
+        status: 'IN_PROGRESS',
+        reason: recheckSignal.reason,
+        urgency: 'critical',
+        since: cutoff,
+        due_at: cutoff,
+        priority: recheckRequest.priority,
+      }] : [];
+      const selectedBldg = url.searchParams.get('building_id');
       return respond({
-        role, queues, as_of: cutoff,
+        role,
+        queues: selectedBldg === briefBuilding ? {} : queues,
+        as_of: cutoff,
+        priority_items: selectedBldg === briefBuilding ? [] : priority_items,
+        buildings: !chartOnly && ['director', 'technical_lead', 'cskh'].includes(role)
+          ? [{ id: bldgId, code: 'A', name: 'Tòa A' }, { id: briefBuilding, code: 'B', name: 'Tòa B' }]
+          : [],
+        building_id: selectedBldg || null,
         previous_productivity: role === 'director' ? { billing_outcomes: 1 } : {},
-        team: role === 'technical_lead' ? [{ id: 'staff-1', name: 'Kỹ thuật viên A', active_orders: 3, in_progress: 2, on_hold: 1, waiting_acceptance: 2 }] : [],
+        team: !chartOnly && role === 'technical_lead' ? [{ id: 'staff-1', name: 'Kỹ thuật viên A', active_orders: 3, in_progress: 2, on_hold: 1, waiting_acceptance: 2 }] : [],
         productivity: Array.from({ length: period }, (_, i) => ({
           date: new Date(Date.UTC(2026, 8, 16 - period + i)).toISOString().slice(0, 10),
           counts: i === period - 1 ? counts : {},
@@ -139,6 +201,7 @@ fs.mkdirSync(output, { recursive: true });
     }
     const queueMatch = url.pathname.match(/\/staff\/overview\/queues\/([^/]+)$/);
     if (queueMatch) {
+      overviewQueueRequests.push(url);
       const key = queueMatch[1];
       const pageNumber = Number(url.searchParams.get('page'));
       const base = { status: 'SUBMITTED', building: 'Tòa A', since: cutoff };
@@ -164,8 +227,41 @@ fs.mkdirSync(output, { recursive: true });
         items = [{ ...base, id: recheckRequest.id, target_id: recheckRequest.id, reference: recheckRequest.code,
           title: recheckRequest.title, status: recheckDecisions ? 'RECHECK_TO_DISPATCH' : 'RECHECK_PENDING',
           priority: recheckRequest.priority, attention_signals: [recheckSignal] }];
+      } else if (key === 'portal_dossiers') {
+        total = 1;
+        items = [{ ...base, id: pendingDossierId, target_id: pendingDossierId, reference: 'W1-1208',
+          title: pendingDossierRow.title, kind: pendingDossierRow.kind, status: 'SUBMITTED' }];
+      } else if (key === 'parcels_pending') {
+        total = 2;
+        items = [{
+          ...base,
+          id: pendingParcelId,
+          target_id: pendingParcelId,
+          reference: pendingParcelRow.parcel_code,
+          title: `Căn W1-1208 · ${pendingParcelRow.recipient_name_snapshot}`,
+          status: pendingParcelRow.status,
+        }];
       }
       return respond({ key, page: pageNumber, page_size: 5, total, items });
+    }
+    if (url.pathname.endsWith(`/parcels/${pendingParcelId}`)) return respond(pendingParcelRow);
+    if (url.pathname.endsWith(`/parcels/${pendingParcelId}/case`) || url.pathname.endsWith(`/parcels/${pendingParcelId}/incident`)) {
+      return respond({ error: { code: 'ERR-SCOPE-NOTFOUND', message: 'Not found' } }, 404);
+    }
+    if (url.pathname.endsWith(`/parcels/${pendingParcelId}/evidence`) || url.pathname.endsWith(`/parcels/${pendingParcelId}/timeline`)) {
+      return respond({ items: [] });
+    }
+    if (url.pathname.endsWith('/parcels')) {
+      return respond({ items: [pendingParcelRow], page: 1, page_size: 50, total: 1 });
+    }
+    if (url.pathname.endsWith('/portal/dossiers')) {
+      return respond({ items: [pendingDossierRow], page: 1, page_size: 25, total: 1, has_more: false });
+    }
+    if (url.pathname.endsWith(`/portal/dossiers/${pendingDossierId}`)) {
+      return respond({ ...pendingDossierRow, history: [] });
+    }
+    if (url.pathname.endsWith('/portal/documents')) {
+      return respond({ items: [] });
     }
     const staffRequestPath = `/api/v1/service-requests/${recheckRequest.id}`;
     if (url.pathname === staffRequestPath) return respond({
@@ -273,7 +369,10 @@ fs.mkdirSync(output, { recursive: true });
       }],
       exceptions: [], incidents: [],
     });
-    if (url.pathname.endsWith('/service-requests')) return respond({ items: [], page: 1, page_size: 20, total: 0 });
+    if (url.pathname.endsWith('/service-requests')) {
+      serviceRequestListCalls.push(url);
+      return respond({ items: [], page: 1, page_size: 20, total: 0 });
+    }
     if (url.pathname.endsWith('/notifications')) {
       notificationRequests.push(url);
       const as_of = url.searchParams.get('as_of');
@@ -347,13 +446,37 @@ fs.mkdirSync(output, { recursive: true });
           },
         }, 500);
       }
+      const withContext = url.searchParams.get('include_context') === 'true';
       return respond({
-        as_of: cutoff,
+        as_of: url.searchParams.get('as_of') || cutoff,
         sla_overdue_count: 3,
         maintenance_due_count: 2,
         cleaning_rework_count: 1,
         open_incident_count: 4,
         ar_debt_vnd: 15400000,
+        ...(withContext ? {
+          previous_as_of: '2026-09-08T01:00:00Z',
+          previous: {
+            sla_overdue_count: 2,
+            maintenance_due_count: 3,
+            cleaning_rework_count: 1,
+            open_incident_count: 2,
+            ar_debt_vnd: 12900000,
+          },
+          open_request_count: 11,
+          high_incident_count: 1,
+          debtor_account_count: 3,
+          overdue_invoice_debt_vnd: 4200000,
+          overdue_invoice_count: 2,
+          buildings: [{ id: bldgId, code: 'A', name: 'Tòa A' }],
+          trend: Array.from({ length: 7 }, (_, idx) => ({
+            date: new Date(Date.UTC(2026, 8, 9 + idx)).toISOString().slice(0, 10),
+            requests_opened: (idx % 3) + 1,
+            requests_resolved: idx % 3,
+            incidents_opened: idx === 5 ? 2 : 0,
+            cleaning_reworks: idx === 6 ? 1 : 0,
+          })),
+        } : {}),
       });
     }
 
@@ -557,15 +680,27 @@ fs.mkdirSync(output, { recursive: true });
     await page.locator('.overview-productivity-total').getByText('2', { exact: true }).waitFor();
     check('Director overview separates role queues from personal outcomes', await page.locator('.overview-queue')
       .filter({ hasText: 'Bản tính phí chờ duyệt' }).getByText('1', { exact: true }).isVisible());
+    await page.getByLabel('Phạm vi tòa nhà', { exact: true }).selectOption(briefBuilding);
+    await page.waitForFunction(() => document.querySelector('.overview-workload-pill')?.textContent?.includes('Không có công việc tồn đọng'));
+    check('StaffOverview local building filter scopes queues and worklist to the selected building',
+      staffOverviewRequests.at(-1)?.searchParams.get('building_id') === briefBuilding
+      && overviewQueueRequests.at(-1)?.searchParams.get('building_id') === briefBuilding);
+    await page.getByLabel('Phạm vi tòa nhà', { exact: true }).selectOption('');
+    await page.locator('.overview-queue').filter({ hasText: 'Bản tính phí chờ duyệt' }).getByText('1', { exact: true }).waitFor();
     check('Executive report is loaded only on request', dashboardRequests.length === 0);
+    check('Staff overview does NOT eagerly fetch the full service-requests list while on Overview', serviceRequestListCalls.length === 0);
     await page.getByRole('button', { name: 'Xem năng suất', exact: true }).click();
     check('Chart shortcut moves keyboard focus to productivity', await page.evaluate(() => document.activeElement?.id === 'overview-productivity-heading'));
     await page.getByText('Xem số liệu theo ngày', { exact: true }).click();
     check('Personal chart exposes each day and outcome as text', await page.getByText('Bản tính phí đã quyết định: 2', { exact: true }).isVisible());
     check('Personal chart compares the same previous interval', await page.getByText('+1 kết quả so với cùng khoảng thời gian trước', { exact: true }).isVisible());
+    const queueCallsBeforePeriodChange = overviewQueueRequests.length;
     await page.getByLabel('Khoảng thời gian').selectOption('30');
     await page.waitForFunction(() => document.querySelector('.overview-chart')?.style.getPropertyValue('--overview-columns') === '6');
     check('Thirty-day selection groups the chart and preserves each day in the table', await page.locator('.overview-chart-details tbody tr').count() === 30);
+    check('Changing personal chart period does NOT reload live operational queues and uses chart_only=true',
+      overviewQueueRequests.length === queueCallsBeforePeriodChange
+      && staffOverviewRequests.at(-1)?.searchParams.get('chart_only') === 'true');
     await page.getByRole('button', { name: 'Bản tính phí định kỳ · Kỳ 2026-09', exact: false }).click();
     await page.waitForURL(`**/#/finance/reviews:${billingReviewId}`);
     await page.getByRole('heading', { name: 'Bản tính phí kỳ 2026-09' }).waitFor();
@@ -574,21 +709,48 @@ fs.mkdirSync(output, { recursive: true });
     await page.getByRole('button', { name: 'Xem báo cáo điều hành' }).click();
     await page.locator('.executive-dashboard').waitFor();
     check('Director sees Executive Dashboard', await page.locator('.executive-scope-banner').getByText('Bảng điều hành', { exact: true }).isVisible());
-    check('Dashboard does not show internal reference codes', !/CAP-BI|\(R5\)|AC-25/.test(await page.locator('.executive-dashboard').innerText()));
+    check('Dashboard does not show internal reference codes', !/CAP-BI|\(R5\)|AC-25|INV-01|SEC-04|REWORK_REQUIRED/.test(await page.locator('.executive-dashboard').innerText()));
     check('Scope banner shows active site', await page.getByRole('heading', { name: 'GreenCity Central' }).isVisible());
+    check('Executive dashboard displays explicit Vietnam timezone and separates cutoff from load time',
+      await page.locator('.cutoff-iso-badge').innerText() === 'Giờ VN (GMT+7)'
+      && await page.getByText(/Tải thành công lúc/).isVisible());
 
     // Verify 5 real KPI cards
     check('KPI SLA overdue displays 3', await page.getByRole('button', { name: /Yêu cầu CSKH quá hạn SLA.*3/i }).isVisible());
     check('KPI Maintenance due displays 2', await page.getByRole('button', { name: /Bảo trì kỹ thuật đến hạn.*2/i }).isVisible());
     check('KPI Cleaning rework displays 1', await page.getByRole('button', { name: /Vệ sinh cần làm lại.*1/i }).isVisible());
     check('KPI Open incidents displays 4', await page.getByRole('button', { name: /Sự cố an ninh đang mở.*4/i }).isVisible());
-    check('KPI AR debt displays currency', await page.getByRole('button', { name: /Tổng công nợ quá hạn/i }).isVisible());
+    check('KPI AR debt displays receivable label and currency on a single line without wrapping',
+      await page.getByRole('button', { name: /Tổng dư nợ phải thu/i }).isVisible()
+      && await page.locator('.kpi-card.metric-finance .kpi-number').evaluate(el => {
+        const rect = el.getBoundingClientRect();
+        const lineHeight = parseFloat(getComputedStyle(el).lineHeight) || 34;
+        return rect.height <= lineHeight * 1.35;
+      }));
+    check('Executive dashboard renders Tier-2 7-day operational trend chart by default with interactive series filter',
+      await page.getByRole('heading', { name: 'Xu hướng vận hành 7 ngày gần nhất' }).isVisible()
+      && await page.locator('.executive-trend-day').count() === 7);
+    const firstLegendToggle = page.locator('.executive-trend-legend button').first();
+    await firstLegendToggle.click();
+    check('Clicking a 7-day trend legend pill toggles series visibility cleanly',
+      await firstLegendToggle.getAttribute('aria-pressed') === 'false');
+    await firstLegendToggle.click();
+
+    // Custom cutoff picker (GMT+7 -> UTC ISO)
+    await page.locator('.cutoff-custom-picker > summary').click();
+    await page.getByLabel('Mốc thời gian tùy chỉnh (GMT+7)').fill('2026-09-14T15:30');
+    await page.getByRole('button', { name: 'Áp dụng', exact: true }).click();
+    await page.waitForTimeout(200);
+    check('Custom cutoff picker converts Vietnam local datetime to exact UTC ISO as_of',
+      dashboardRequests.at(-1).searchParams.get('as_of') === '2026-09-14T08:30:00.000Z');
 
     const dashboardCountBeforeCutoffChange = dashboardRequests.length;
-    await page.getByRole('button', { name: 'Đầu ngày UTC', exact: true }).click();
+    await page.getByRole('button', { name: 'Đầu ngày (GMT+7)', exact: true }).click();
     await page.waitForTimeout(250);
     check('Changing cutoff issues exactly one fresh dashboard request', dashboardRequests.length === dashboardCountBeforeCutoffChange + 1);
     const selectedCutoff = dashboardRequests.at(-1).searchParams.get('as_of');
+    const vnClock = new Intl.DateTimeFormat('en-GB', { hour: '2-digit', minute: '2-digit', hour12: false, timeZone: 'Asia/Ho_Chi_Minh' }).format(new Date(selectedCutoff));
+    check('Start-of-day button computes 00:00 in Vietnam time (GMT+7)', vnClock === '00:00');
     await page.getByRole('navigation', { name: 'Điều hướng chính' }).getByRole('button', { name: 'Thông báo', exact: true }).click();
     await page.getByRole('heading', { name: 'Thông báo', exact: true }).waitFor();
     await page.getByText(/Danh sách giới hạn bản ghi tạo trước/).waitFor();
@@ -665,6 +827,8 @@ fs.mkdirSync(output, { recursive: true });
     check('API error displays error alert banner', await page.getByText('Không thể tải bảng điều hành KPI').isVisible());
     check('Error displays correlationId', await page.getByText('err-test-correlation-uuid').isVisible());
     check('Does NOT silently display mock KPI cards during API error', await page.locator('.kpi-grid').count() === 0);
+    check('Error banner notes last confirmed cutoff while hiding stale KPI cards',
+      await page.getByText(/Lần xác nhận gần nhất lúc/).isVisible());
 
     await page.screenshot({ path: path.join(output, 'dashboard-error-state.png') });
 
@@ -694,8 +858,31 @@ fs.mkdirSync(output, { recursive: true });
     await page.locator('.desktop-shell').waitFor();
 
     await page.getByRole('heading', { name: 'Tiếp nhận và hỗ trợ cư dân' }).waitFor();
-    check('CSKH sees requests and resident registration', await page.getByRole('button', { name: 'Duyệt đăng ký cư dân' }).isVisible());
+    check('CSKH sees requests, resident dossiers, and resident registration directly on dashboard',
+      await page.getByRole('button', { name: 'Duyệt đăng ký cư dân', exact: true }).first().isVisible()
+      && await page.getByRole('button', { name: 'Xử lý hồ sơ cư dân', exact: true }).isVisible());
     check('CSKH does NOT see Executive KPI Dashboard', await page.locator('.executive-dashboard').count() === 0);
+    check('CSKH sees Cần xử lý trước priority strip above queues',
+      await page.locator('.overview-priority-strip').getByRole('heading', { name: 'Cần xử lý trước' }).isVisible());
+    check('Empty or zero-count queue cards use clear tone without false urgent border, while active critical queue shows overdue sub-note',
+      await page.locator('.overview-queue').filter({ hasText: 'Đăng ký cư dân chờ duyệt' }).getAttribute('data-tone') === 'clear'
+      && await page.locator('.overview-queue').filter({ hasText: 'Phản ánh cần theo dõi' }).getByText(/Ít nhất 1 hồ sơ quá hạn \/ khẩn/).isVisible());
+    // Switch directly to Hồ sơ cư dân chờ xử lý right from dashboard quick chip and verify deep-link expands exact dossier!
+    await page.getByRole('tab', { name: /Hồ sơ cư dân chờ xử lý/ }).click();
+    await page.getByRole('button', { name: /Đăng ký chuyển vào căn W1-1208/ }).click();
+    await page.waitForURL(`**/#/portal/dossiers:${pendingDossierId}`);
+    await page.getByText('Trần Gia Bảo', { exact: true }).waitFor();
+    check('Clicking a pending resident dossier on CSKH dashboard opens Dịch vụ cư dân -> Hồ sơ with that dossier expanded');
+    await page.goBack();
+    await page.getByRole('heading', { name: 'Tiếp nhận và hỗ trợ cư dân' }).waitFor();
+    // Verify parcel row deep-links directly to exact parcel (#/parcels/<id>) instead of generic module!
+    await page.getByRole('tab', { name: /Bưu phẩm chờ bàn giao/ }).click();
+    await page.getByRole('button', { name: /BP-W1-9901/ }).click();
+    await page.waitForURL(`**/#/parcels/${pendingParcelId}`);
+    await page.getByRole('heading', { name: 'BP-W1-9901', exact: true }).waitFor();
+    check('Clicking a pending parcel on CSKH dashboard opens exact parcel record with server verification');
+    await page.goBack();
+    await page.getByRole('heading', { name: 'Tiếp nhận và hỗ trợ cư dân' }).waitFor();
     await page.getByRole('button', { name: 'Xem phản ánh cần theo dõi' }).click();
     const attentionItem = page.getByRole('button', { name: new RegExp(recheckRequest.code) });
     await attentionItem.getByText(recheckSignal.reason, { exact: true }).waitFor();
@@ -735,7 +922,7 @@ fs.mkdirSync(output, { recursive: true });
       recheckDecisions === 1 && inspectionOrder.service_request_id === recheckRequest.id);
 
     await page.screenshot({ path: path.join(output, 'cskh-overview.png'), fullPage: true });
-    await page.getByRole('button', { name: 'Duyệt đăng ký cư dân', exact: true }).click();
+    await page.locator('.overview-queues').getByRole('button', { name: 'Duyệt đăng ký cư dân', exact: true }).click();
     await page.waitForURL('**/#/portal/registration');
     const portalNavigation = page.locator('.portal-tabs').filter({ has: page.getByRole('button', { name: 'Duyệt đăng ký cư dân', exact: true }) });
     await portalNavigation.waitFor();
@@ -782,6 +969,7 @@ fs.mkdirSync(output, { recursive: true });
 
     const staffRoles = [
       ['admin', 'Quản trị khu đô thị', 'Duyệt hồ sơ nhân sự'],
+      ['commercial_manager', 'Khai thác thương mại & Mặt bằng', 'Mở hồ sơ kinh doanh'],
       ['accountant', 'Thu tiền và đối soát', 'Thu tiền tại quầy'],
       ['technical_lead', 'Điều phối đội kỹ thuật', 'Xem phiếu chưa giao'],
       ['technician', 'Công việc kỹ thuật của tôi', 'Tiếp nhận phân công'],

@@ -194,7 +194,7 @@ def test_recovery_rejects_stale_or_repurposed_tokens(case, monkeypatch, invalida
 
 def test_permission_directory_and_independent_review(case):
     c = case; catalogue = get(c, '/control/permission-catalog', 'worker')
-    assert len(catalogue['roles']) == 9 and not catalogue['can_manage_accounts']
+    assert len(catalogue['roles']) == 11 and not catalogue['can_manage_accounts']
     assert post(c, '/control/access-reviews', {'target_account_id': str(c['worker'].id), 'description': 'Synthetic sign requiring review', 'evidence_reference': 'SYN-PROOF'}, 'cskh').status_code == 403
     r = post(c, '/control/access-reviews', {'target_account_id': str(c['worker'].id), 'description': 'Synthetic sign requiring review', 'evidence_reference': 'SYN-PROOF'}, 'admin'); assert r.status_code == 201, r.text
     row = r.json(); body = {'action': 'LOCK', 'expected_version': row['version'], 'reason': 'Synthetic independent decision', 'current_password': c['password']}

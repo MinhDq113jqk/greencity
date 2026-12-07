@@ -53,7 +53,14 @@ from app.services.r2 import (
 )
 from app.services.resident_portal import resident, scope_values, unit_for
 
-STAFF_REQUEST_ROLES = ("director", "cskh", "technical_lead", "technician", "cleaning", "security")
+STAFF_REQUEST_ROLES = ("director", "commercial_manager", "cskh", "technical_lead", "technician", "cleaning", "security")
+
+AMENITY_PROPOSAL_INTENT_RE = re.compile(
+    r"(?:đề\s*xuất|kiến\s*nghị|góp\s*ý|propose|suggest)\s+"
+    r"(?:mở(?:\s+thêm)?|có\s+thêm|bổ\s+sung|thu\s+hút|add|open(?:\s+a|\s+an)?)\s+"
+    r"(?:cửa\s*hàng|nhà\s*thuốc|quầy\s*thuốc|siêu\s*thị|phòng\s*khám|phòng\s*gym|yoga|spa|tiệm|quán|nhà\s*sách|trung\s*tâm|tiện\s*ích|pharmacy|supermarket|minimart|clinic|gym|store|cafe)",
+    re.IGNORECASE,
+)
 
 CANCEL_INTENT_RE = re.compile(
     r"^(?:thôi\s*,?\s*)?(?:hủy(?:\s+(?:đề\s+xuất|tạo|gửi|lập|phiếu|yêu\s+cầu|giúp|cho|tôi|mình|nhé|nha|đi|này))*(?:\s*,?\s*không\s+(?:tạo|gửi|báo)(?:\s+nữa)?)?|"
@@ -82,6 +89,51 @@ def _sanitize_text(text: str) -> str:
 
 def is_cancel_intent(text: str) -> bool:
     return bool(CANCEL_INTENT_RE.match(" ".join(text.split())))
+
+
+def is_amenity_proposal_intent(text: str) -> bool:
+    return bool(AMENITY_PROPOSAL_INTENT_RE.search(" ".join(text.split())))
+
+
+def infer_commercial_category(text: str) -> str:
+    from app.services.assistant_knowledge_search import fold
+
+    folded = fold(text)
+    if any(k in folded for k in ("nha thuoc", "quay thuoc", "duoc", "gpp", "phong kham", "y te", "pharmacy", "clinic")):
+        return "CLINIC"
+    if any(k in folded for k in ("sieu thi", "thuc pham", "tuoi song", "minimart", "tien loi", "supermarket", "grocery")):
+        return "SUPERMARKET"
+    if any(k in folded for k in ("gym", "yoga", "pilates", "the hinh", "fitness")):
+        return "GYM"
+    if any(k in folded for k in ("spa", "tham my", "goi dau", "salon", "nail")):
+        return "BEAUTY_SPA"
+    if any(k in folded for k in ("mam non", "ngoai ngu", "tieng anh", "nha sach", "ky nang", "giao duc")):
+        return "EDUCATION"
+    if any(k in folded for k in ("ca phe", "cafe", "nha hang", "tiem banh", "an sang", "bistro", "bakery")):
+        return "FNB"
+    return "RETAIL"
+
+
+def _authorized_amenity_units(session: Session, context: UserContext) -> list[Unit]:
+    if isinstance(session, MagicMock) or not resident(context):
+        return []
+    site_id = context.assert_active_site()
+    allowed_ids = context.resident_units_for("amenity_proposal")
+    if not allowed_ids:
+        return []
+    return list(
+        session.scalars(
+            select(Unit)
+            .join(Building, Unit.building_id == Building.id)
+            .join(Site, Building.site_id == Site.id)
+            .where(
+                Unit.id.in_(allowed_ids),
+                Building.site_id == site_id,
+                Site.tenant_id == context.tenant_id,
+            )
+            .order_by(Building.code, Unit.unit_number)
+        ).all()
+    )
 
 
 def has_substantive_issue_detail(query: str, known_unit_numbers: list[str] | tuple[str, ...] = ()) -> bool:
@@ -287,6 +339,167 @@ def advance_action_graph(
         )
 
     prior_slots = dict(active_checkpoint.collected_slots) if active_checkpoint else {}
+    is_amenity = (
+        active_checkpoint is not None and active_checkpoint.action_kind == "CREATE_AMENITY_PROPOSAL"
+    ) or (active_checkpoint is None and resident(context) and is_amenity_proposal_intent(sanitized_query))
+
+    if is_amenity:
+        auth_units = _authorized_amenity_units(session, context)
+        auth_by_id = {u.id: u for u in auth_units}
+        known_numbers = [u.unit_number for u in auth_units]
+        resolved_unit: Unit | None = None
+        if unit_id is not None:
+            allowed_ids = context.resident_units_for("amenity_proposal")
+            if unit_id not in allowed_ids:
+                raise scope_not_found()
+            resolved_unit = auth_by_id.get(unit_id) or (
+                None if isinstance(session, MagicMock) else session.scalar(select(Unit).where(Unit.id == unit_id))
+            )
+            if resolved_unit is None:
+                raise scope_not_found()
+        elif prior_slots.get("unit_id"):
+            try:
+                resolved_unit = auth_by_id.get(UUID(str(prior_slots["unit_id"])))
+            except ValueError:
+                resolved_unit = None
+
+        if resolved_unit is None:
+            mentioned = extract_unit_choice(sanitized_query, auth_units)
+            if mentioned is not None:
+                resolved_unit = mentioned
+            elif len(auth_units) == 1:
+                resolved_unit = auth_units[0]
+            elif not auth_units and len(context.resident_units_for("amenity_proposal")) == 1 and not isinstance(session, MagicMock):
+                only_id = context.resident_units_for("amenity_proposal")[0]
+                resolved_unit = session.scalar(select(Unit).where(Unit.id == only_id))
+
+        if resolved_unit is not None and resolved_unit.unit_number not in known_numbers:
+            known_numbers.append(resolved_unit.unit_number)
+
+        proposal_detail = str(prior_slots.get("proposal_detail") or "").strip()
+        stripped_generic = re.sub(
+            r"\b(?:đề\s*xuất|kiến\s*nghị|góp\s*ý|mở\s*thêm|bổ\s*sung|tiện\s*ích|cửa\s*hàng|propose|suggest|open|store)\b",
+            " ",
+            sanitized_query,
+            flags=re.IGNORECASE,
+        )
+        if has_substantive_issue_detail(stripped_generic, known_numbers):
+            if proposal_detail and sanitized_query.lower() not in proposal_detail.lower():
+                proposal_detail = f"{proposal_detail}. {sanitized_query}"[:1500]
+            elif not proposal_detail:
+                proposal_detail = sanitized_query[:1500]
+
+        collected: dict[str, Any] = dict(prior_slots)
+        if resolved_unit is not None:
+            collected["unit_id"] = str(resolved_unit.id)
+            collected["unit_number"] = resolved_unit.unit_number
+            collected["building_id"] = str(resolved_unit.building_id)
+        if proposal_detail:
+            collected["proposal_detail"] = proposal_detail
+
+        missing_amenity_slots: list[str] = []
+        if resolved_unit is None:
+            missing_amenity_slots.append("unit_id")
+        if not proposal_detail:
+            missing_amenity_slots.append("proposal_detail")
+
+        if missing_amenity_slots:
+            available_units = [{"id": str(u.id), "unit_number": u.unit_number} for u in auth_units[:10]]
+            prompts = []
+            if "unit_id" in missing_amenity_slots:
+                codes = ", ".join(item["unit_number"] for item in available_units[:5])
+                prompts.append(
+                    f"Bạn muốn gửi đề xuất tiện ích đại diện cho căn hộ nào ({codes})?"
+                    if codes
+                    else "Vui lòng chọn căn hộ đủ điều kiện bình chọn tiện ích."
+                )
+            if "proposal_detail" in missing_amenity_slots:
+                prompts.append(
+                    "Vui lòng nêu rõ loại cửa hàng/tiện ích mong muốn và nhu cầu phục vụ cư dân (ví dụ: mở thêm Nhà thuốc GPP trực tới 22:00)."
+                )
+            prompt_text = " ".join(prompts)
+            cp = WorkflowCheckpoint(
+                checkpoint_id=checkpoint_id,
+                node="slot_collector",
+                status="COLLECTING_SLOTS",
+                action_kind="CREATE_AMENITY_PROPOSAL",
+                missing_slots=missing_amenity_slots,  # type: ignore[arg-type]
+                available_units=available_units,
+                collected_slots=collected,
+            )
+            return GraphStepOutcome(
+                checkpoint=cp,
+                facts=[prompt_text],
+                proposed_action=None,
+                tool_card=WorkflowToolCard(
+                    tool_name="amenity_proposal_draft",
+                    title="Thu thập thông tin đề xuất tiện ích",
+                    state="approval-requested",
+                    summary=prompt_text,
+                    items=[
+                        {"label": "Căn hộ đại diện", "value": resolved_unit.unit_number if resolved_unit else "Chưa chọn"},
+                        {"label": "Nội dung đề xuất", "value": proposal_detail or "Đang chờ bổ sung"},
+                    ],
+                ),
+                resolved_unit=resolved_unit,
+            )
+
+        assert resolved_unit is not None
+        comm_cat = infer_commercial_category(proposal_detail)
+        title_text = proposal_detail[:140]
+        if len(title_text) < 5:
+            title_text = f"Đề xuất tiện ích {comm_cat} cho cư dân"
+        desc_text = proposal_detail if len(proposal_detail) >= 10 else f"{proposal_detail} — đề xuất tiện ích phục vụ cư dân nội khu."
+        collected.update(
+            {
+                "commercial_category": comm_cat,
+                "target_building_id": str(resolved_unit.building_id),
+                "title": title_text,
+                "description": desc_text[:1500],
+            }
+        )
+        proposed_amenity = ProposedAction(
+            kind="CREATE_AMENITY_PROPOSAL",
+            requires_confirmation=True,
+            target_tab="commercial",
+            unit_id=resolved_unit.id,
+            unit_number=resolved_unit.unit_number,
+            commercial_category=comm_cat,
+            target_building_id=resolved_unit.building_id,
+            title=title_text,
+            description=desc_text[:1500],
+        )
+        cp = WorkflowCheckpoint(
+            checkpoint_id=checkpoint_id,
+            node="human_approval",
+            status="AWAITING_APPROVAL",
+            action_kind="CREATE_AMENITY_PROPOSAL",
+            missing_slots=[],
+            available_units=[],
+            collected_slots=collected,
+        )
+        fact_msg = (
+            f"Đã chuẩn bị bản nháp đề xuất tiện ích ({comm_cat}) cho căn {resolved_unit.unit_number}. "
+            "Đề xuất và phiếu ủng hộ đầu tiên của căn hộ chưa được ghi nhận; vui lòng bấm Xác nhận để đăng công khai hoặc Hủy đề xuất."
+        )
+        return GraphStepOutcome(
+            checkpoint=cp,
+            facts=[fact_msg],
+            proposed_action=proposed_amenity,
+            tool_card=WorkflowToolCard(
+                tool_name="amenity_proposal_draft",
+                title=f"Chờ xác nhận đề xuất tiện ích · Căn {resolved_unit.unit_number}",
+                state="approval-requested",
+                summary="Xác nhận để đăng đề xuất và ghi nhận 1 phiếu ủng hộ của căn hộ.",
+                items=[
+                    {"label": "Căn hộ", "value": resolved_unit.unit_number},
+                    {"label": "Nhóm ngành", "value": comm_cat},
+                    {"label": "Tiêu đề", "value": title_text},
+                ],
+            ),
+            resolved_unit=resolved_unit,
+        )
+
     auth_units = _authorized_request_units(session, context)
     auth_by_id = {u.id: u for u in auth_units}
     known_numbers = [u.unit_number for u in auth_units]
@@ -647,6 +860,122 @@ def resume_workflow_checkpoint(
                 resource_id=row.id,
                 building_id=row.building_id,
                 after={"version": row.version, "checkpoint_status": "CANCELLED"},
+            )
+            remember_idempotency(
+                session,
+                context,
+                operation=operation,
+                key=safe_key,
+                payload=payload,
+                resource_type="AssistantConversation",
+                resource_id=row.id,
+                response_status=200,
+                response_body=jsonable_encoder(response_obj),
+            )
+            session.commit()
+            return response_obj
+
+        # APPROVE path -> Dispatch by checkpoint action_kind
+        if active_cp.action_kind == "CREATE_AMENITY_PROPOSAL":
+            from app.schemas.commercial_business import AmenityProposalCreate
+            from app.services.commercial_business import create_amenity_proposal
+
+            target_unit_id = body.unit_id or (UUID(str(slots["unit_id"])) if slots.get("unit_id") else None)
+            if target_unit_id is None:
+                raise AppError("ERR-ASSISTANT-HANDOFF", "Cần chọn căn hộ để gửi đề xuất tiện ích.", 422)
+            comm_cat = body.commercial_category or str(slots.get("commercial_category") or "RETAIL")
+            final_title = _sanitize_text(body.title or str(slots.get("title") or "Đề xuất bổ sung tiện ích nội khu"))[:200]
+            if len(final_title) < 5:
+                final_title = f"{final_title} nội khu"
+            final_desc = _sanitize_text(body.description or str(slots.get("description") or final_title))[:4000]
+            if len(final_desc) < 10:
+                final_desc = f"{final_desc} phục vụ cư dân nội khu."
+            target_bldg_id = UUID(str(slots["target_building_id"])) if slots.get("target_building_id") else None
+
+            prop = create_amenity_proposal(
+                session,
+                context,
+                AmenityProposalCreate(
+                    unit_id=target_unit_id,
+                    target_building_id=target_bldg_id,
+                    category=comm_cat,  # type: ignore[arg-type]
+                    title=final_title,
+                    description=final_desc,
+                ),
+            )
+            unit_row = session.get(Unit, prop.unit_id)
+            unit_label = unit_row.unit_number if unit_row else str(target_unit_id)
+            slots.update(
+                {
+                    "unit_id": str(prop.unit_id),
+                    "unit_number": unit_label,
+                    "commercial_category": prop.category,
+                    "title": prop.title,
+                    "description": prop.description,
+                }
+            )
+            executed_cp = WorkflowCheckpoint(
+                checkpoint_id=active_cp.checkpoint_id,
+                node="completed",
+                status="EXECUTED",
+                action_kind="CREATE_AMENITY_PROPOSAL",
+                missing_slots=[],
+                available_units=[],
+                collected_slots=slots,
+                created_proposal_id=prop.id,
+                created_proposal_code=prop.code,
+            )
+            reply_text = (
+                f"Đã đăng đề xuất tiện ích {prop.code} từ căn {unit_label} "
+                f"(1 căn hộ ủng hộ, mốc khảo sát {prop.survey_threshold_units} căn hộ)."
+            )
+            row.unit_id = prop.unit_id
+            row.building_id = prop.building_id
+            row.messages = [
+                *(row.messages or []),
+                {
+                    "query": "[APPROVE]",
+                    "at": utc_now().isoformat(),
+                    "mode": "WORKFLOW_RESUME",
+                    "reply": reply_text,
+                    "citations": [],
+                    "needs_handoff": False,
+                    "checkpoint": executed_cp.model_dump(mode="json"),
+                },
+            ]
+            row.version += 1
+            session.flush()
+            response_obj = WorkflowResumeResponse(
+                conversation_id=row.id,
+                conversation_version=row.version,
+                reply=reply_text,
+                checkpoint=executed_cp,
+                tool_card=WorkflowToolCard(
+                    tool_name="amenity_proposal_draft",
+                    title=f"Đã đăng đề xuất {prop.code}",
+                    state="approval-responded",
+                    summary=reply_text,
+                    items=[
+                        {"label": "Mã đề xuất", "value": prop.code},
+                        {"label": "Căn hộ", "value": unit_label},
+                        {"label": "Ngành", "value": prop.category},
+                        {"label": "Tiến độ", "value": f"1/{prop.survey_threshold_units} căn hộ"},
+                    ],
+                ),
+                created_proposal_id=prop.id,
+                created_proposal_code=prop.code,
+                citations=[],
+            )
+            audit(
+                session,
+                context,
+                request,
+                event_type="PortalCommand",
+                action=f"{operation}.approve_amenity_proposal",
+                resource_type="CommercialAmenityProposal",
+                resource_id=prop.id,
+                building_id=prop.building_id,
+                after={"code": prop.code, "unit_id": str(prop.unit_id)},
             )
             remember_idempotency(
                 session,

@@ -25,7 +25,8 @@ from app.services.ai_translation import detect_language
 from app.services.local_assistant_client import CONTACT_DETAILS, CONTACT_REDACTION, LocalAssistantError
 
 router = APIRouter(prefix='/portal/assistant', tags=['Grounded support'])
-ROLES = ('admin', 'director', 'cskh', 'accountant', 'technical_lead', 'technician', 'security', 'cleaning')
+ROLES = ('admin', 'director', 'commercial_manager', 'cskh', 'accountant', 'technical_lead', 'technician', 'security', 'cleaning')
+ASSISTANT_ACTORS = ('resident', 'merchant', *ROLES)
 
 
 class KnowledgeQuestion(PortalInput):
@@ -49,14 +50,30 @@ def options(request: Request, unit_id: UUID | None = None, context: UserContext 
     from app.models.site import Site
     from app.models.unit import Unit
     from app.services.resident_portal import resident
-    context.assert_role('resident', *ROLES)
+    context.assert_role(*ASSISTANT_ACTORS)
+    if context.is_merchant():
+        context.assert_active_site()
+        if unit_id is not None:
+            raise scope_not_found()
+        return {
+            'knowledge_enabled': request.app.state.settings.assistant_knowledge_enabled,
+            'translation_enabled': request.app.state.settings.ai_translation_enabled,
+            'workflow_enabled': request.app.state.settings.ai_workflow_agent_enabled,
+            'stateful_graph_enabled': request.app.state.settings.ai_stateful_graph_enabled,
+            'streaming_enabled': request.app.state.settings.ai_chat_streaming_enabled,
+            'hybrid_rag_enabled': request.app.state.settings.ai_hybrid_rag_enabled,
+            'requests': [],
+            'units': [],
+            'records': [],
+            'categories': [],
+        }
     with request.app.state.database.get_session() as session:
         if resident(context):
             allowed_units = set(context.resident_units_for('requests')) | set(context.resident_units_for('finance')) | set(context.resident_units_for('documents')) | set(context.resident_units_for('profile'))
             visibility = Unit.id.in_(allowed_units)
         else:
             grants = [g for g in context.role_grants if g.role in ROLES
-                and (g.building_id is not None or g.role in {'admin', 'director', 'accountant', 'cleaning', 'technician'})]
+                and (g.building_id is not None or g.role in {'admin', 'director', 'commercial_manager', 'accountant', 'cleaning', 'technician'})]
             if not grants: raise scope_not_found()
             visibility = or_(*[(Building.id == g.building_id if g.building_id is not None else True) for g in grants])
         units = session.execute(select(Unit, Building).join(Building, Unit.building_id == Building.id)
@@ -86,7 +103,7 @@ def options(request: Request, unit_id: UUID | None = None, context: UserContext 
 @router.post('/knowledge')
 async def ask_knowledge(body: KnowledgeQuestion, request: Request,
                         context: UserContext = Depends(get_current_user_context)):
-    context.assert_role('resident', *ROLES)
+    context.assert_role(*ASSISTANT_ACTORS)
     if not request.app.state.settings.assistant_knowledge_enabled:
         raise AppError('ERR-ASSISTANT-KNOWLEDGE-DISABLED', 'Hỏi nội quy chưa được bật.', 503)
     database = request.app.state.database
@@ -134,7 +151,7 @@ async def ask_knowledge(body: KnowledgeQuestion, request: Request,
 
 @router.get('/conversations')
 def conversations(request: Request, context: UserContext = Depends(get_current_user_context)):
-    context.assert_role('resident', *ROLES)
+    context.assert_role(*ASSISTANT_ACTORS)
     with request.app.state.database.get_session() as session:
         rows = session.scalars(select(AssistantConversation).where(*context.scope_conditions(AssistantConversation),
             AssistantConversation.account_id == context.account_id).order_by(AssistantConversation.updated_at.desc()).limit(100))
@@ -143,7 +160,7 @@ def conversations(request: Request, context: UserContext = Depends(get_current_u
 
 @router.get('/sources/{source}/{identifier}')
 def source(source: str, identifier: UUID, request: Request, unit_id: UUID | None = None, context: UserContext = Depends(get_current_user_context)):
-    context.assert_role('resident', *ROLES)
+    context.assert_role(*ASSISTANT_ACTORS)
     source = source.replace('-', '_')
     from app.models.resident_portal import PortalRequestMessage
     with request.app.state.database.get_session() as session:
@@ -152,6 +169,29 @@ def source(source: str, identifier: UUID, request: Request, unit_id: UUID | None
             if not rows: raise scope_not_found()
             from app.models.resident_portal import PortalContent
             return {**rows[0], 'body':session.get(PortalContent,identifier).body}
+        if source == 'commercial_businesses':
+            from app.models.commercial_business import CommercialBusiness
+            from app.services.commercial_business import (
+                COMMERCIAL_STAFF_READ_ROLES,
+                business_currently_compliant,
+                business_date,
+                load_business_for_actor,
+                serialize_business_for_resident,
+                serialize_business_for_staff_or_merchant,
+            )
+            today = business_date()
+            if resident(context):
+                row = session.scalar(select(CommercialBusiness).where(
+                    CommercialBusiness.id == identifier,
+                    *context.scope_conditions(CommercialBusiness),
+                    CommercialBusiness.status == 'ACTIVE',
+                    CommercialBusiness.directory_visible.is_(True),
+                ))
+                if row is None or not business_currently_compliant(session, row, today=today):
+                    raise scope_not_found()
+                return serialize_business_for_resident(session, row, today=today)
+            row = load_business_for_actor(session, context, identifier, staff_roles=COMMERCIAL_STAFF_READ_ROLES)
+            return serialize_business_for_staff_or_merchant(session, row, today=today)
         if source == 'service_requests':
             row = service.authorized_request(session, context, identifier)
             return {'title':row.code, 'status':row.status, 'version':row.version, 'description':row.description}
@@ -189,7 +229,7 @@ async def converse_workflow(
     request: Request,
     context: UserContext = Depends(get_current_user_context),
 ) -> WorkflowConverseResponse:
-    context.assert_role('resident', *ROLES)
+    context.assert_role(*ASSISTANT_ACTORS)
     if not request.app.state.settings.ai_workflow_agent_enabled:
         raise AppError(
             'ERR-ASSISTANT-WORKFLOW-DISABLED',
@@ -225,7 +265,7 @@ async def stream_workflow(
     request: Request,
     context: UserContext = Depends(get_current_user_context),
 ) -> StreamingResponse:
-    context.assert_role('resident', *ROLES)
+    context.assert_role(*ASSISTANT_ACTORS)
     settings = request.app.state.settings
     if not settings.ai_workflow_agent_enabled or not settings.ai_chat_streaming_enabled:
         raise AppError(
@@ -281,7 +321,7 @@ def resume_workflow(
     context: UserContext = Depends(get_current_user_context),
     key: str = Header(..., alias='Idempotency-Key'),
 ) -> WorkflowResumeResponse:
-    context.assert_role('resident', *ROLES)
+    context.assert_role(*ASSISTANT_ACTORS)
     settings = request.app.state.settings
     if not settings.ai_workflow_agent_enabled or not settings.ai_stateful_graph_enabled:
         raise AppError(

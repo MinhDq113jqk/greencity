@@ -62,11 +62,14 @@ function StatusBadge({ value }) {
   return <span className={`status-badge status-${color}`}><span className="parcel-status-dot" aria-hidden="true" />{copyText(label)}</span>;
 }
 
-export function ParcelDeskView({ account, client, onToast }) {
+export function ParcelDeskView({ account, client, onToast, initialRecordId = '' }) {
   const [state, setState] = useState({ items: [], total: 0, loading: true, error: null });
   const [statusFilter, setStatusFilter] = useState('ALL');
   const [query, setQuery] = useState('');
-  const [selectedId, setSelectedId] = useState(null);
+  const [selectedId, setSelectedId] = useState(initialRecordId || null);
+  const [focusId, setFocusId] = useState(initialRecordId || '');
+  const [focusError, setFocusError] = useState('');
+  const detailHeadingRef = useRef(null);
   const [intakeOpen, setIntakeOpen] = useState(false);
   const [intake, setIntake] = useState(EMPTY_INTAKE);
   const [handoverPin, setHandoverPin] = useState('');
@@ -96,12 +99,30 @@ export function ParcelDeskView({ account, client, onToast }) {
   const load = async signal => {
     setState(previous => ({ ...previous, loading: true, error: null }));
     try {
-      const result = await client.listParcels({
-        status: statusFilter === 'ALL' || statusFilter === 'EXCEPTIONS' ? undefined : statusFilter,
-        page: 1, page_size: 50, signal,
+      const [result, directParcel] = await Promise.all([
+        client.listParcels({
+          status: statusFilter === 'ALL' || statusFilter === 'EXCEPTIONS' ? undefined : statusFilter,
+          page: 1, page_size: 50, signal,
+        }),
+        focusId && client.getParcel
+          ? client.getParcel(focusId, { signal }).catch(err => {
+              if (err?.name !== 'AbortError') setFocusError(errorCopy(err));
+              return null;
+            })
+          : Promise.resolve(null),
+      ]);
+      const mergedItems = directParcel && !result.items.some(item => item.id === directParcel.id)
+        ? [directParcel, ...result.items]
+        : result.items;
+      if (directParcel) setFocusError('');
+      setState({ items: mergedItems, total: Math.max(result.total, mergedItems.length), loading: false, error: null });
+      setSelectedId(previous => {
+        if (directParcel) return directParcel.id;
+        return mergedItems.some(item => item.id === previous) ? previous : (mergedItems[0]?.id || null);
       });
-      setState({ items: result.items, total: result.total, loading: false, error: null });
-      setSelectedId(previous => result.items.some(item => item.id === previous) ? previous : (result.items[0]?.id || null));
+      if (directParcel) {
+        window.requestAnimationFrame(() => detailHeadingRef.current?.focus({ preventScroll: true }));
+      }
       return result;
     } catch (error) {
       if (error?.name !== 'AbortError') setState(previous => ({ ...previous, loading: false, error }));
@@ -113,7 +134,7 @@ export function ParcelDeskView({ account, client, onToast }) {
     const controller = new AbortController();
     load(controller.signal);
     return () => controller.abort();
-  }, [client, statusFilter]);
+  }, [client, statusFilter, focusId]);
 
   useEffect(() => { if (formError) errorRef.current?.focus(); }, [formError]);
   useEffect(() => {
@@ -397,6 +418,8 @@ export function ParcelDeskView({ account, client, onToast }) {
       <div className="page-heading-actions"><span className="subtle-badge"><MapPin size={13} aria-hidden="true" /> {phrase("{0} bản ghi trong scope", counts.total)}</span><button type="button" className="button-secondary" onClick={refresh} disabled={state.loading || Boolean(busy)}><RefreshCw size={16} aria-hidden="true" />{copyText("Tải lại")}</button><button type="button" className="button-primary" onClick={openIntake} disabled={Boolean(busy)}><Package size={16} aria-hidden="true" />{copyText("Tiếp nhận bưu phẩm")}</button></div>
     </div>
 
+    {focusError && <div className="parcel-error-summary" role="alert"><AlertCircle size={18} aria-hidden="true" /><div><strong>{copyText("Không mở được bưu phẩm được chọn")}</strong><p>{focusError}</p></div><button type="button" className="button-secondary" onClick={() => { setFocusId(''); setFocusError(''); }}>{copyText("Xem tất cả bưu phẩm")}</button></div>}
+    {focusId && selected?.id === focusId && !focusError && <div className="surface" style={{ padding: '10px 16px', display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 12 }} role="status"><span>{phrase('Đang mở trực tiếp bưu phẩm {0} ({1})', selected.parcel_code, selected.recipient_name_snapshot)}</span><button type="button" className="button-secondary" onClick={() => setFocusId('')}>{copyText('Xem tất cả bưu phẩm')}</button></div>}
     {formError && <div ref={errorRef} className="parcel-error-summary" role="alert" tabIndex={-1}><AlertCircle size={18} aria-hidden="true" /><div><strong>{copyText("Chưa hoàn tất thao tác")}</strong><p>{formError}</p><small>{copyText("Kiểm tra trường nhập hoặc tải lại để lấy version mới.")}</small></div></div>}
 
     <section className="parcel-kpi-grid" aria-label={copyText("Tổng quan bưu phẩm")}>
@@ -438,13 +461,13 @@ export function ParcelDeskView({ account, client, onToast }) {
         <div className="parcel-toolbar"><label className="search-field" htmlFor="parcel-search"><Search size={16} aria-hidden="true" /><span className="sr-only">{copyText("Tìm bưu phẩm")}</span><input id="parcel-search" value={query} onChange={event => setQuery(event.target.value)} placeholder={copyText("Tìm mã, người nhận, vị trí…")} /></label><div className="parcel-filter-chips" role="group" aria-label={copyText("Lọc trạng thái")}>{STATUS_FILTERS.map(([value, label]) => <button key={value} type="button" className={statusFilter === value ? 'is-selected' : ''} aria-pressed={statusFilter === value} onClick={() => setStatusFilter(value)}>{copyText(label)}{value !== 'ALL' && <span>{value === 'EXCEPTIONS' ? counts.exceptions : state.items.filter(item => item.status === value).length}</span>}</button>)}</div></div>
         {state.loading && <div className="parcel-loading" role="status"><LoaderCircle className="request-spinner" size={20} aria-hidden="true" />{copyText("Đang tải hàng đợi theo phạm vi phiên…")}</div>}
         {state.error && !state.loading && <div className="parcel-request-error" role="alert"><AlertCircle size={20} aria-hidden="true" /><div><strong>{copyText("Không tải được hàng đợi")}</strong><p>{errorCopy(state.error)}{state.error.correlationId ? phrase(" Mã đối chiếu: {0}", state.error.correlationId) : ''}</p></div><button type="button" className="button-secondary" onClick={refresh}><RefreshCw size={16} aria-hidden="true" />{copyText("Thử lại")}</button></div>}
-        {!state.loading && !state.error && filteredItems.length === 0 && <div className="parcel-empty"><Package size={34} aria-hidden="true" /><h3>{state.items.length ? copyText("Không có bản ghi khớp bộ lọc") : copyText("Chưa có bưu phẩm trong phạm vi")}</h3><p>{state.items.length ? copyText("Thử xóa từ khóa hoặc chọn trạng thái khác.") : copyText("Tiếp nhận bưu phẩm đầu tiên để bắt đầu hàng đợi.")}</p>{!state.items.length && <button type="button" className="button-primary" onClick={openIntake}><Package size={16} aria-hidden="true" />{copyText("Tiếp nhận bưu phẩm")}</button>}</div>}
+        {!state.loading && !state.error && filteredItems.length === 0 && <div className="parcel-empty"><Package size={34} aria-hidden="true" /><h3>{state.items.length ? copyText("Không có bản ghi khớp bộ lọc") : copyText("Chưa có bưu phẩm trong phạm vi")}</h3><p>{state.items.length ? copyText("Thử xóa từ khóa hoặc chọn trạng thái khác.") : copyText("Tiếp nhận bưu phẩm đầu tiên để bắt đầu hàng đợi.")}</p>{state.items.length ? <button type="button" className="button-secondary" onClick={() => { setQuery(''); setStatusFilter('ALL'); }}>{copyText("Xóa bộ lọc")}</button> : <button type="button" className="button-primary" onClick={openIntake}><Package size={16} aria-hidden="true" />{copyText("Tiếp nhận bưu phẩm")}</button>}</div>}
         {!state.loading && !state.error && filteredItems.length > 0 && <div className="parcel-list" role="list">{filteredItems.map(item => <button type="button" role="listitem" key={item.id} className={`parcel-row ${selectedId === item.id ? 'is-selected' : ''}`} aria-pressed={selectedId === item.id} onClick={() => setSelectedId(item.id)}><span className="parcel-row-main"><strong>{item.parcel_code}</strong><span>{item.recipient_name_snapshot}</span><small>{shortId(item.unit_id)} · {item.storage_location || copyText("Chưa có vị trí")}</small></span><span className="parcel-row-meta"><StatusBadge value={item.status} /><small>{formatTime(item.received_at)}</small></span><ChevronRight size={16} aria-hidden="true" /></button>)}</div>}
       </section>
 
       <aside className="surface parcel-detail" aria-labelledby="parcel-detail-title">
         {!selected && <div className="parcel-detail-empty"><Package size={34} aria-hidden="true" /><h2 id="parcel-detail-title">{copyText("Chọn một bưu phẩm")}</h2><p>{copyText("Thông tin snapshot và các bước xử lý sẽ hiển thị ở đây.")}</p></div>}
-        {selected && <><div className="parcel-card-heading"><div><p className="eyebrow">{phrase("Chi tiết · version {0}", selected.version)}</p><h2 id="parcel-detail-title">{selected.parcel_code}</h2><p>{selected.recipient_name_snapshot} · {formatTime(selected.received_at)}</p></div><StatusBadge value={selected.status} /></div><dl className="parcel-detail-facts"><div><dt>{copyText("Người nhận")}</dt><dd>{selected.recipient_name_snapshot}</dd></div><div><dt>{copyText("Liên hệ snapshot")}</dt><dd>{selected.recipient_contact_snapshot || '—'}</dd></div><div><dt>{copyText("Unit ID")}</dt><dd><code>{shortId(selected.unit_id)}</code><button type="button" className="parcel-copy" aria-label={copyText("Sao chép Unit ID")} onClick={() => copyScopeId(selected.unit_id)}><Copy size={13} aria-hidden="true" /></button></dd></div><div><dt>{copyText("Vị trí lưu")}</dt><dd>{selected.storage_location || '—'}</dd></div><div><dt>{copyText("Đã sẵn sàng lúc")}</dt><dd>{formatTime(selected.ready_for_pickup_at)}</dd></div><div><dt>{copyText("Bàn giao lúc")}</dt><dd>{formatTime(selected.handed_over_at)}</dd></div></dl><p className="parcel-snapshot-note"><CheckCircle2 size={16} aria-hidden="true" /><span>{copyText("Snapshot lịch sử không đổi sau khi bàn giao. PIN attempts hiện tại: ")}<strong>{selected.pin_attempt_count}</strong>{selected.pin_locked_until ? phrase(" · khóa tới {0}", formatTime(selected.pin_locked_until)) : ''}.</span></p>
+        {selected && <><div className="parcel-card-heading"><div><p className="eyebrow">{phrase("Chi tiết · version {0}", selected.version)}</p><h2 id="parcel-detail-title" ref={detailHeadingRef} tabIndex={-1}>{selected.parcel_code}</h2><p>{selected.recipient_name_snapshot} · {formatTime(selected.received_at)}</p></div><StatusBadge value={selected.status} /></div><dl className="parcel-detail-facts"><div><dt>{copyText("Người nhận")}</dt><dd>{selected.recipient_name_snapshot}</dd></div><div><dt>{copyText("Liên hệ snapshot")}</dt><dd>{selected.recipient_contact_snapshot || '—'}</dd></div><div><dt>{copyText("Unit ID")}</dt><dd><code>{shortId(selected.unit_id)}</code><button type="button" className="parcel-copy" aria-label={copyText("Sao chép Unit ID")} onClick={() => copyScopeId(selected.unit_id)}><Copy size={13} aria-hidden="true" /></button></dd></div><div><dt>{copyText("Vị trí lưu")}</dt><dd>{selected.storage_location || '—'}</dd></div><div><dt>{copyText("Đã sẵn sàng lúc")}</dt><dd>{formatTime(selected.ready_for_pickup_at)}</dd></div><div><dt>{copyText("Bàn giao lúc")}</dt><dd>{formatTime(selected.handed_over_at)}</dd></div></dl><p className="parcel-snapshot-note"><CheckCircle2 size={16} aria-hidden="true" /><span>{copyText("Snapshot lịch sử không đổi sau khi bàn giao. PIN attempts hiện tại: ")}<strong>{selected.pin_attempt_count}</strong>{selected.pin_locked_until ? phrase(" · khóa tới {0}", formatTime(selected.pin_locked_until)) : ''}.</span></p>
           <div className="parcel-actions" aria-label={copyText("Thao tác bưu phẩm")}>
             {selected.status === 'RECEIVED' && <button type="button" className="button-primary" disabled={Boolean(busy)} onClick={markReady}><CheckCircle2 size={16} aria-hidden="true" />{copyText("Đánh dấu sẵn sàng")}</button>}
             {selected.status === 'READY_FOR_PICKUP' && <form className="parcel-handover-form" onSubmit={handover}><label htmlFor="parcel-handover-pin"><KeyRound size={15} aria-hidden="true" />{copyText("PIN người nhận")}<input id="parcel-handover-pin" type="password" inputMode="numeric" autoComplete="one-time-code" value={handoverPin} onChange={event => { setHandoverPin(event.target.value); clearIntent(`handover:${selected.id}`); }} placeholder={copyText("Nhập PIN tại quầy")} /></label><button type="submit" className="button-primary" disabled={Boolean(busy)}><UserRoundCheck size={16} aria-hidden="true" />{busy === `handover:${selected.id}` ? copyText("Đang xác minh…") : copyText("Xác nhận bàn giao")}</button></form>}

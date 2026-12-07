@@ -163,8 +163,23 @@ class ReportExport(IdentityTimestampMixin, PortalScope, Base):
 
 class AccountInvitation(IdentityTimestampMixin, PortalScope, Base):
     __tablename__ = "account_invitations"
-    __table_args__ = portal_scope(__tablename__)
+    __table_args__ = portal_scope(__tablename__) + (
+        CheckConstraint(
+            "invitation_kind IN ('STAFF','ADMIN','RESIDENT','MERCHANT')",
+            name="account_invitations_kind",
+        ),
+        Index(
+            "uq_account_invitations_active_business",
+            "business_id",
+            unique=True,
+            postgresql_where=text("business_id IS NOT NULL AND status IN ('PENDING','SENT')"),
+        ),
+    )
     target_account_id: Mapped[UUID] = mapped_column(ForeignKey("greencity.accounts.id"))
+    business_id: Mapped[UUID | None] = mapped_column(
+        ForeignKey("greencity.commercial_businesses.id", ondelete="RESTRICT"), nullable=True
+    )
+    invitation_kind: Mapped[str] = mapped_column(String(24), nullable=False, default="STAFF", server_default="STAFF")
     email: Mapped[str] = mapped_column(String(254))
     verification_reference: Mapped[str] = mapped_column(String(300))
     token_hash: Mapped[str | None] = mapped_column(String(64), nullable=True)

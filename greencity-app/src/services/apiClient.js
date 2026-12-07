@@ -810,7 +810,13 @@ const briefSnapshotMetrics = ['sla_overdue', 'maintenance_due', 'open_incidents'
 const briefWeeklyMetrics = ['weekly_cleaning_task_rework', 'weekly_cleaning_request_rework'];
 const briefAdditionalMetrics = ['sla_overdue_rate', 'weekly_request_increase', 'weekly_debt_recovery', 'weekly_high_incidents'];
 const briefRateMetrics = new Set(['sla_overdue_rate', 'weekly_debt_recovery']);
-const dashboardSourceMetrics = new Set([...briefSnapshotMetrics, ...briefWeeklyMetrics, ...briefAdditionalMetrics, 'cleaning_rework']);
+const dashboardSourceMetrics = new Set([
+  ...briefSnapshotMetrics,
+  ...briefWeeklyMetrics,
+  ...briefAdditionalMetrics,
+  'cleaning_rework',
+  'ar_overdue',
+]);
 
 function assertDashboardDrillDownItem(item, correlationId = '') {
   if (!item || !dashboardSourceMetrics.has(item.metric)
@@ -1371,6 +1377,12 @@ export function createApiClient({
       return assertParcelList(result.payload, result.correlationId);
     },
 
+    async getParcel(parcelId, { signal } = {}) {
+      if (!parcelId) throw new TypeError('parcelId is required');
+      const result = await request(`/parcels/${encodeURIComponent(parcelId)}`, { signal });
+      return assertParcel(result.payload, result.correlationId);
+    },
+
     async getParcelLabelOptions({ signal } = {}) {
       const { payload, correlationId } = await request('/ai/parcels/extract-label', { signal });
       if (typeof payload?.enabled !== 'boolean' || !Array.isArray(payload.buildings)
@@ -1788,7 +1800,9 @@ export function createApiClient({
     },
 
     async translateRecord({ resourceType, resourceId, targetLanguage, unitId, signal } = {}) {
-      const validTypes = new Set(['SERVICE_REQUEST', 'REQUEST_MESSAGE', 'PORTAL_CONTENT']);
+      const validTypes = new Set([
+        'SERVICE_REQUEST', 'REQUEST_MESSAGE', 'PORTAL_CONTENT', 'COMMERCIAL_BUSINESS', 'AMENITY_PROPOSAL',
+      ]);
       const validLangs = new Set(['vi', 'en', 'ko', 'ja', 'zh', 'ru', 'fr']);
       const validDetected = new Set(['vi', 'en', 'ko', 'ja', 'zh', 'ru', 'fr', 'other']);
       if (!validTypes.has(resourceType) || !resourceId) throw new TypeError('resourceType and resourceId are required');
@@ -2164,6 +2178,16 @@ export function createApiClient({
       if (!buildingId) throw new TypeError('buildingId is required');
       const result = await request(`/maintenance/occurrences?building_id=${encodeURIComponent(buildingId)}`, { signal });
       return assertMaintenanceOccurrences(result.payload, result.correlationId);
+    },
+
+    async getMaintenanceOccurrence(occurrenceId, { signal } = {}) {
+      if (!occurrenceId) throw new TypeError('occurrenceId is required');
+      const result = await request(`/maintenance/occurrences/${encodeURIComponent(occurrenceId)}`, { signal });
+      const item = result.payload;
+      if (!item || typeof item.id !== 'string' || typeof item.building_id !== 'string' || typeof item.asset_id !== 'string') {
+        throw new ApiError('Phản hồi hạng mục bảo trì không đúng định dạng.', { code: 'ERR-INVALID-RESPONSE', correlationId: result.correlationId });
+      }
+      return item;
     },
 
     async runMaintenanceScheduler(asOf, { idempotencyKey, signal } = {}) {
@@ -2894,8 +2918,10 @@ export function createApiClient({
       return assertOutboxEvent(result.payload, result.correlationId);
     },
 
-    async getStaffOverview(role, { period = 7, signal } = {}) {
+    async getStaffOverview(role, { period = 7, chartOnly = false, buildingId, signal } = {}) {
       const query = new URLSearchParams({ role, period: String(period) });
+      if (chartOnly) query.set('chart_only', 'true');
+      if (buildingId) query.set('building_id', buildingId);
       const { payload, correlationId } = await request(`/staff/overview?${query}`, { signal });
       if (payload?.role !== role || !payload.queues || !Array.isArray(payload.team)
         || !Array.isArray(payload.productivity) || payload.productivity.length !== Number(period)) {
@@ -2904,8 +2930,9 @@ export function createApiClient({
       return payload;
     },
 
-    async getStaffOverviewQueue(role, key, page, { signal } = {}) {
+    async getStaffOverviewQueue(role, key, page, { buildingId, signal } = {}) {
       const query = new URLSearchParams({ role, page: String(page) });
+      if (buildingId) query.set('building_id', buildingId);
       const { payload, correlationId } = await request(`/staff/overview/queues/${encodeURIComponent(key)}?${query}`, { signal });
       if (payload?.key !== key || !Array.isArray(payload.items) || !Number.isInteger(payload.total)
         || payload.page !== page || !Number.isInteger(payload.page_size) || payload.page_size < 1) {
@@ -2926,18 +2953,23 @@ export function createApiClient({
       return payload;
     },
 
-    async getDashboard({ asOf, signal } = {}) {
+    async getDashboard({ asOf, buildingId, includeContext = false, signal } = {}) {
       if (!asOf) throw new TypeError('asOf is required');
-      const result = await request(`/dashboard?as_of=${encodeURIComponent(asOf)}`, { signal });
+      const params = new URLSearchParams({ as_of: asOf });
+      if (buildingId) params.set('building_id', buildingId);
+      if (includeContext) params.set('include_context', 'true');
+      const result = await request(`/dashboard?${params}`, { signal });
       return assertDashboardView(result.payload, result.correlationId);
     },
 
-    async getDashboardDrillDown(metric, { asOf, buildingId, categoryId, signal } = {}) {
+    async getDashboardDrillDown(metric, { asOf, buildingId, categoryId, page, pageSize, signal } = {}) {
       if (!metric) throw new TypeError('metric is required');
       if (!asOf) throw new TypeError('asOf is required');
       const params = new URLSearchParams({ as_of: asOf });
       if (buildingId) params.set('building_id', buildingId);
       if (categoryId) params.set('category_id', categoryId);
+      if (page != null) params.set('page', String(page));
+      if (pageSize != null) params.set('page_size', String(pageSize));
       const result = await request(`/dashboard/drill-down/${encodeURIComponent(metric)}?${params}`, { signal });
       return assertDashboardDrillDownResponse(result.payload, result.correlationId);
     },
@@ -2986,6 +3018,301 @@ export function createApiClient({
       const query = params.toString() ? `?${params.toString()}` : '';
       const result = await request(`/audit-events${query}`, { signal });
       return assertAuditEventList(result.payload, result.correlationId);
+    },
+
+    // --- Commercial Business, Merchant Portal & Resident Commercial Directory/Voting ---
+    async getCommercialOptions({ signal } = {}) {
+      const { payload } = await request('/commercial/options', { signal });
+      return payload;
+    },
+
+    async listCommercialPolicies({ category, buildingId, signal } = {}) {
+      const params = new URLSearchParams();
+      if (category) params.set('category', category);
+      if (buildingId) params.set('building_id', buildingId);
+      const { payload } = await request(`/commercial/policies${params.size ? `?${params}` : ''}`, { signal });
+      return payload;
+    },
+
+    async createCommercialPolicy(values, { idempotencyKey, signal } = {}) {
+      const { payload } = await request('/commercial/policies', {
+        method: 'POST', body: values, idempotencyKey: idempotencyKey || `pol-${crypto.randomUUID()}`, signal,
+      });
+      return payload;
+    },
+
+    async actionCommercialPolicy(policyId, values, { idempotencyKey, signal } = {}) {
+      const { payload } = await request(`/commercial/policies/${encodeURIComponent(policyId)}/actions`, {
+        method: 'POST', body: values, idempotencyKey: idempotencyKey || `pol-act-${crypto.randomUUID()}`, signal,
+      });
+      return payload;
+    },
+
+    async listCommercialBusinesses({ buildingId, status, category, signal } = {}) {
+      const params = new URLSearchParams();
+      if (buildingId) params.set('building_id', buildingId);
+      if (status) params.set('status', status);
+      if (category) params.set('category', category);
+      const { payload } = await request(`/commercial/businesses${params.size ? `?${params}` : ''}`, { signal });
+      return payload;
+    },
+
+    async createCommercialBusiness(values, { idempotencyKey, signal } = {}) {
+      const { payload } = await request('/commercial/businesses', {
+        method: 'POST', body: values, idempotencyKey: idempotencyKey || `biz-${crypto.randomUUID()}`, signal,
+      });
+      return payload;
+    },
+
+    async getCommercialBusinessDetail(businessId, { signal } = {}) {
+      const { payload } = await request(`/commercial/businesses/${encodeURIComponent(businessId)}`, { signal });
+      return payload;
+    },
+
+    async updateCommercialBusiness(businessId, values, { idempotencyKey, signal } = {}) {
+      const { payload } = await request(`/commercial/businesses/${encodeURIComponent(businessId)}`, {
+        method: 'PATCH', body: values, idempotencyKey: idempotencyKey || `biz-upd-${crypto.randomUUID()}`, signal,
+      });
+      return payload;
+    },
+
+    async issueCommercialInvitation(businessId, values, { idempotencyKey, signal } = {}) {
+      const { payload } = await request(`/commercial/businesses/${encodeURIComponent(businessId)}/invitations`, {
+        method: 'POST', body: values, idempotencyKey: idempotencyKey || `biz-inv-${crypto.randomUUID()}`, signal,
+      });
+      return payload;
+    },
+
+    async actionCommercialInvitation(businessId, invitationId, values, { idempotencyKey, signal } = {}) {
+      const { payload } = await request(
+        `/commercial/businesses/${encodeURIComponent(businessId)}/invitations/${encodeURIComponent(invitationId)}/actions`,
+        { method: 'POST', body: values, idempotencyKey: idempotencyKey || `biz-inv-act-${crypto.randomUUID()}`, signal },
+      );
+      return payload;
+    },
+
+    async changeCommercialRepresentative(businessId, values, { idempotencyKey, signal } = {}) {
+      const { payload } = await request(
+        `/commercial/businesses/${encodeURIComponent(businessId)}/change-representative`,
+        { method: 'POST', body: values, idempotencyKey: idempotencyKey || `biz-rep-${crypto.randomUUID()}`, signal },
+      );
+      return payload;
+    },
+
+    async actionCommercialBusiness(businessId, values, { idempotencyKey, signal } = {}) {
+      const { payload } = await request(`/commercial/businesses/${encodeURIComponent(businessId)}/actions`, {
+        method: 'POST', body: values, idempotencyKey: idempotencyKey || `biz-act-${crypto.randomUUID()}`, signal,
+      });
+      return payload;
+    },
+
+    async getCommercialLeaseLedger(businessId, { signal } = {}) {
+      const { payload } = await request(`/commercial/businesses/${encodeURIComponent(businessId)}/lease-ledger`, { signal });
+      return payload;
+    },
+
+    async runCommercialBusinessCopilot(businessId, { signal } = {}) {
+      const { payload } = await request(`/commercial/businesses/${encodeURIComponent(businessId)}/ai-copilot`, {
+        method: 'POST', signal,
+      });
+      return payload;
+    },
+
+    async uploadCommercialDocument(businessId, file, { title = 'Chứng từ kinh doanh', docCategory = 'PERMIT', replacesId, idempotencyKey, signal } = {}) {
+      const params = new URLSearchParams({ title, doc_category: docCategory });
+      if (replacesId) params.set('replaces_id', replacesId);
+      const { payload } = await request(`/commercial/businesses/${encodeURIComponent(businessId)}/documents?${params}`, {
+        method: 'POST',
+        rawBody: file,
+        contentType: file.type || 'application/pdf',
+        extraHeaders: { 'X-File-Name': encodeURIComponent(file.name || 'document.pdf') },
+        idempotencyKey: idempotencyKey || `biz-doc-${crypto.randomUUID()}`,
+        signal,
+      });
+      return payload;
+    },
+
+    async downloadCommercialDocument(documentId, { signal } = {}) {
+      const linked = await request(`/commercial/documents/${encodeURIComponent(documentId)}/signed-link`, { signal });
+      const query = new URLSearchParams({ token: linked.payload.token });
+      return downloadFile(`/commercial/documents/${encodeURIComponent(documentId)}/download?${query}`, {
+        signal, fallbackFilename: 'chung-tu-thuong-mai',
+      });
+    },
+
+    async actionCommercialDocument(documentId, values, { idempotencyKey, signal } = {}) {
+      const { payload } = await request(`/commercial/documents/${encodeURIComponent(documentId)}/actions`, {
+        method: 'POST', body: values, idempotencyKey: idempotencyKey || `doc-act-${crypto.randomUUID()}`, signal,
+      });
+      return payload;
+    },
+
+    async createCommercialLicense(businessId, values, { idempotencyKey, signal } = {}) {
+      const { payload } = await request(`/commercial/businesses/${encodeURIComponent(businessId)}/licenses`, {
+        method: 'POST', body: values, idempotencyKey: idempotencyKey || `lic-${crypto.randomUUID()}`, signal,
+      });
+      return payload;
+    },
+
+    async actionCommercialLicense(licenseId, values, { idempotencyKey, signal } = {}) {
+      const { payload } = await request(`/commercial/licenses/${encodeURIComponent(licenseId)}/actions`, {
+        method: 'POST', body: values, idempotencyKey: idempotencyKey || `lic-act-${crypto.randomUUID()}`, signal,
+      });
+      return payload;
+    },
+
+    async runCommercialLicensePreflight(licenseId, { signal } = {}) {
+      const { payload } = await request(`/commercial/licenses/${encodeURIComponent(licenseId)}/preflight`, {
+        method: 'POST', signal,
+      });
+      return payload;
+    },
+
+    async listCommercialComplianceTasks({ status = 'OPEN', buildingId, signal } = {}) {
+      const params = new URLSearchParams();
+      if (status) params.set('status', status);
+      if (buildingId) params.set('building_id', buildingId);
+      const { payload } = await request(`/commercial/compliance-tasks${params.size ? `?${params}` : ''}`, { signal });
+      return payload;
+    },
+
+    async actionCommercialComplianceTask(taskId, values, { idempotencyKey, signal } = {}) {
+      const { payload } = await request(`/commercial/compliance-tasks/${encodeURIComponent(taskId)}/actions`, {
+        method: 'POST', body: values, idempotencyKey: idempotencyKey || `ctask-${crypto.randomUUID()}`, signal,
+      });
+      return payload;
+    },
+
+    async listCommercialFitouts({ businessId, status, signal } = {}) {
+      const params = new URLSearchParams();
+      if (businessId) params.set('business_id', businessId);
+      if (status) params.set('status', status);
+      const { payload } = await request(`/commercial/fitouts${params.size ? `?${params}` : ''}`, { signal });
+      return payload;
+    },
+
+    async createCommercialFitout(businessId, values, { idempotencyKey, signal } = {}) {
+      const { payload } = await request(`/commercial/businesses/${encodeURIComponent(businessId)}/fitouts`, {
+        method: 'POST', body: values, idempotencyKey: idempotencyKey || `fit-${crypto.randomUUID()}`, signal,
+      });
+      return payload;
+    },
+
+    async actionCommercialFitout(fitoutId, values, { idempotencyKey, signal } = {}) {
+      const { payload } = await request(`/commercial/fitouts/${encodeURIComponent(fitoutId)}/actions`, {
+        method: 'POST', body: values, idempotencyKey: idempotencyKey || `fit-act-${crypto.randomUUID()}`, signal,
+      });
+      return payload;
+    },
+
+    async runCommercialFitoutCopilot(fitoutId, { signal } = {}) {
+      const { payload } = await request(`/commercial/fitouts/${encodeURIComponent(fitoutId)}/ai-copilot`, {
+        method: 'POST', signal,
+      });
+      return payload;
+    },
+
+    async listCommercialStaffCards({ businessId, q, status, signal } = {}) {
+      const params = new URLSearchParams();
+      if (businessId) params.set('business_id', businessId);
+      if (q) params.set('q', q);
+      if (status) params.set('status', status);
+      const { payload } = await request(`/commercial/staff-cards${params.size ? `?${params}` : ''}`, { signal });
+      return payload;
+    },
+
+    async createCommercialStaffCard(businessId, values, { idempotencyKey, signal } = {}) {
+      const { payload } = await request(`/commercial/businesses/${encodeURIComponent(businessId)}/staff-cards`, {
+        method: 'POST', body: values, idempotencyKey: idempotencyKey || `msc-${crypto.randomUUID()}`, signal,
+      });
+      return payload;
+    },
+
+    async actionCommercialStaffCard(cardId, values, { idempotencyKey, signal } = {}) {
+      const { payload } = await request(`/commercial/staff-cards/${encodeURIComponent(cardId)}/actions`, {
+        method: 'POST', body: values, idempotencyKey: idempotencyKey || `msc-act-${crypto.randomUUID()}`, signal,
+      });
+      return payload;
+    },
+
+    async listStaffAmenityProposals({ targetBuildingId, status, signal } = {}) {
+      const params = new URLSearchParams();
+      if (targetBuildingId) params.set('target_building_id', targetBuildingId);
+      if (status) params.set('status', status);
+      const { payload } = await request(`/commercial/amenity-proposals${params.size ? `?${params}` : ''}`, { signal });
+      return payload;
+    },
+
+    async actionStaffAmenityProposal(proposalId, values, { idempotencyKey, signal } = {}) {
+      const { payload } = await request(`/commercial/amenity-proposals/${encodeURIComponent(proposalId)}/actions`, {
+        method: 'POST', body: values, idempotencyKey: idempotencyKey || `prop-act-${crypto.randomUUID()}`, signal,
+      });
+      return payload;
+    },
+
+    async getAmenityDemandSummary({ targetBuildingId, signal } = {}) {
+      const params = new URLSearchParams();
+      if (targetBuildingId) params.set('target_building_id', targetBuildingId);
+      const { payload } = await request(`/commercial/amenity-proposals/ai-summary${params.size ? `?${params}` : ''}`, { signal });
+      return payload;
+    },
+
+    async listResidentBusinesses({ category, buildingId, q, signal } = {}) {
+      const params = new URLSearchParams();
+      if (category) params.set('category', category);
+      if (buildingId) params.set('building_id', buildingId);
+      if (q) params.set('q', q);
+      const { payload } = await request(`/resident/businesses${params.size ? `?${params}` : ''}`, { signal });
+      return payload;
+    },
+
+    async getResidentBusinessRecommendations({ unitId, limit = 4, signal } = {}) {
+      const params = new URLSearchParams({ limit: String(limit) });
+      if (unitId) params.set('unit_id', unitId);
+      const { payload } = await request(`/resident/businesses/recommendations?${params}`, { signal });
+      return payload;
+    },
+
+    async getResidentBusinessDetail(businessId, { signal } = {}) {
+      const { payload } = await request(`/resident/businesses/${encodeURIComponent(businessId)}`, { signal });
+      return payload;
+    },
+
+    async listResidentAmenityProposals({ unitId, targetBuildingId, status, signal } = {}) {
+      const params = new URLSearchParams();
+      if (unitId) params.set('unit_id', unitId);
+      if (targetBuildingId) params.set('target_building_id', targetBuildingId);
+      if (status) params.set('status', status);
+      const { payload } = await request(`/resident/amenity-proposals${params.size ? `?${params}` : ''}`, { signal });
+      return payload;
+    },
+
+    async checkSimilarAmenityProposals(values, { signal } = {}) {
+      const { payload } = await request('/resident/amenity-proposals/check-similar', {
+        method: 'POST', body: values, signal,
+      });
+      return payload;
+    },
+
+    async createResidentAmenityProposal(values, { idempotencyKey, signal } = {}) {
+      const { payload } = await request('/resident/amenity-proposals', {
+        method: 'POST', body: values, idempotencyKey: idempotencyKey || `prop-${crypto.randomUUID()}`, signal,
+      });
+      return payload;
+    },
+
+    async castResidentAmenityVote(proposalId, unitId, { idempotencyKey, signal } = {}) {
+      const { payload } = await request(`/resident/amenity-proposals/${encodeURIComponent(proposalId)}/votes`, {
+        method: 'POST', body: { unit_id: unitId }, idempotencyKey: idempotencyKey || `vote-${crypto.randomUUID()}`, signal,
+      });
+      return payload;
+    },
+
+    async withdrawResidentAmenityVote(proposalId, unitId, { idempotencyKey, signal } = {}) {
+      const { payload } = await request(`/resident/amenity-proposals/${encodeURIComponent(proposalId)}/votes/withdraw`, {
+        method: 'POST', body: { unit_id: unitId }, idempotencyKey: idempotencyKey || `unvote-${crypto.randomUUID()}`, signal,
+      });
+      return payload;
     },
 
     clearSession,

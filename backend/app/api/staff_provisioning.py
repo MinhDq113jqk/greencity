@@ -101,7 +101,9 @@ def invitations(request: Request, username: str | None = Query(None, max_length=
         query = select(AccountInvitation, Account.username, Account.full_name, Building.name, Account.is_active).join(
             Account, Account.id == AccountInvitation.target_account_id).join(
             Building, Building.id == AccountInvitation.building_id).where(
-                *context.scope_conditions(AccountInvitation), or_(*allowed),
+                *context.scope_conditions(AccountInvitation),
+                AccountInvitation.invitation_kind == "STAFF",
+                or_(*allowed),
             )
         if username:
             query = query.where(Account.username == username.strip())

@@ -13,8 +13,9 @@ Combines:
 
 from __future__ import annotations
 
-from collections import Counter, OrderedDict
+from collections import Counter, OrderedDict, defaultdict
 from dataclasses import dataclass, field
+import heapq
 import math
 import re
 from typing import TYPE_CHECKING, Any, Callable, Iterable
@@ -344,6 +345,51 @@ COLLOQUIAL_PERSPECTIVE_RULES: tuple[tuple[re.Pattern[str], str, str], ...] = (
         "buu pham hong that lac chua duoc giao bao tai quay ma theo doi lap ho so tra soat",
         "tra soat buu pham bi hong hoac that lac",
     ),
+    # Nhóm 04.05 [QD-0412]: Mở phòng gym thương mại chống rung sàn / 55 dBA / Spa vs thẩm mỹ xâm lấn / chất thải y tế
+    (
+        re.compile(
+            r"(?:(?:mo|dang\s+ky|kinh\s+doanh).*(?:phong\s+gym|phong\s+tap|yoga|fitness).*(?:chong\s+rung|cach\s+am|dba|tieng\s+on|san\s+cao\s+su)|"
+            r"(?:chong\s+rung|giam\s+chan|55\s*dba).*(?:phong\s+gym|phong\s+tap|shophouse))"
+        ),
+        "dieu kien doi voi phong gym yoga pilates san giam chan cao su 25mm 50mm 55 dba qcvn 26 2010",
+        "quy dinh dang ky cap phep van hanh co so gym fitness chong rung cach am",
+    ),
+    (
+        re.compile(
+            r"(?:(?:spa|tham\s+my|phong\s+kham|nha\s+thuoc).*(?:xam\s+lan|laser|chat\s+thai\s+y\s+te|giay\s+phep\s+kham|gpp)|"
+            r"spa\s+khong\s+xam\s+lan|rac\s+thai\s+y\s+te.*(?:spa|tham\s+my|phong\s+kham))"
+        ),
+        "phan tach spa cham soc sac dep khong xam lan phong kham tham my xam lan nha thuoc chat thai y te gpp",
+        "quy dinh phan tach spa khong xam lan phong kham tham my va nha thuoc",
+    ),
+    # Nhóm 04.05 [SOP-0413] & [FM-0404]: Đăng ký hộ kinh doanh tại quầy / mã mời mở tài khoản merchant / đổi đại diện
+    (
+        re.compile(
+            r"(?:(?:dang\s+ky|mo\s+tai\s+khoan).*(?:ho\s+kinh\s+doanh|co\s+so\s+kinh\s+doanh|merchant|cua\s+hang).*(?:tai\s+quay|ma\s+moi|kich\s+hoat)|"
+            r"ma\s+moi.*(?:merchant|kinh\s+doanh|counter)|doi\s+nguoi\s+dai\s+dien.*(?:co\s+so|kinh\s+doanh|ben\s+thue))"
+        ),
+        "tiep nhan dang ky truc tiep tai quay cap ma moi merchant counter 72 gio kich hoat doi nguoi dai dien ben thue moi",
+        "quy trinh tiep nhan dang ky truc tiep cap ma moi merchant va cap phep hoat dong",
+    ),
+    # Nhóm 04.05 [SOP-0415]: Thẻ nhân sự cửa hàng MSC-... / hạn mức thẻ nhân viên kinh doanh
+    (
+        re.compile(
+            r"(?:the\s+nhan\s+(?:su|vien).*(?:cua\s+hang|co\s+so\s+kinh\s+doanh|shophouse|merchant)|"
+            r"han\s+muc\s+the\s+nhan\s+su|ma\s+the\s+msc)"
+        ),
+        "cap phat gia han thu hoi the nhan su co so kinh doanh msc max staff cards nhac han truoc 7 ngay",
+        "quy trinh cap phat gia han va thu hoi the nhan su co so kinh doanh",
+    ),
+    # Nhóm 04.05 [SOP-0416] & [QD-0413]: Đề xuất mở thêm tiện ích / bình chọn 1 căn hộ 1 phiếu / mốc khảo sát 20 căn hộ
+    (
+        re.compile(
+            r"(?:de\s+xuat\s+mo\s+(?:them\s+)?(?:tien\s+ich|cua\s+hang|sieu\s+thi|nha\s+thuoc)|"
+            r"(?:binh\s+chon|ung\s+ho).*moc\s+khao\s+sat|moc\s+khao\s+sat\s+20\s+can\s+ho|"
+            r"mot\s+can\s+ho\s+mot\s+phieu.*tien\s+ich)"
+        ),
+        "tiep nhan de xuat mo tien ich binh chon nhu cau cu dan 01 can ho 01 phieu moc khao sat 20 can ho",
+        "quy trinh tiep nhan de xuat mo tien ich va binh chon nhu cau cu dan",
+    ),
 )
 
 _CACHED_INDEXES: OrderedDict[tuple[Any, ...], "_CorpusIndex"] = OrderedDict()
@@ -558,18 +604,23 @@ class _CorpusIndex:
         self.doc_code_by_guide: dict[Any, str | None] = {}
         self.subject_mask: list[set[str]] = []
 
-        bm25_tf: list[Counter[str]] = []
+        if not self.large_corpus:
+            self._init_small_corpus()
+        else:
+            self._init_large_corpus()
+
+    def _init_small_corpus(self) -> None:
+        bm25_tf: list[dict[str, int]] = []
         bm25_doc_len: list[int] = []
         bm25_df: Counter[str] = Counter()
-
-        raw_dense_tf: list[Counter[str]] = []
+        raw_dense_tf: list[dict[str, float]] = []
         dense_df: Counter[str] = Counter()
-
         lex_df: Counter[str] = Counter()
-        self.lex_body_postings: dict[str, list[int]] = {}
-        self.lex_head_postings: dict[str, list[int]] = {}
-        self.lex_title_postings: dict[str, list[int]] = {}
-        self.lex_phrase_postings: dict[tuple[str, str], list[int]] = {}
+
+        self.lex_body_postings = defaultdict(list)
+        self.lex_head_postings = defaultdict(list)
+        self.lex_title_postings = defaultdict(list)
+        self.lex_phrase_postings = defaultdict(list)
 
         for idx, p in enumerate(self.passages):
             gid = getattr(p.guide, "id", id(p.guide))
@@ -582,102 +633,271 @@ class _CorpusIndex:
                 m_code = DOC_CODE_QUERY_RE.search(folded_title)
                 self.doc_code_by_guide[gid] = f"{m_code.group(1)}-{m_code.group(2)}" if m_code else None
             t_terms = self.title_terms_by_guide[gid]
-            t_phrases = self.title_phrases_by_guide[gid]
             d_code = self.doc_code_by_guide[gid]
 
             self.subject_mask.append((NAMED_SUBJECTS & p.body_terms) or p.heading_terms)
-
-            lex_terms_union = (
-                (p.body_terms | p.heading_terms | t_terms)
-                if self.large_corpus
-                else (p.body_terms | p.heading_terms)
-            )
-            for term in lex_terms_union:
-                lex_df[term] += 1
+            lex_df.update(p.body_terms | p.heading_terms)
             for term in p.body_terms:
-                self.lex_body_postings.setdefault(term, []).append(idx)
+                self.lex_body_postings[term].append(idx)
             for term in p.heading_terms:
-                self.lex_head_postings.setdefault(term, []).append(idx)
-            if self.large_corpus:
-                for term in t_terms - p.heading_terms:
-                    self.lex_title_postings.setdefault(term, []).append(idx)
-            for phr in (p.phrases | t_phrases) if self.large_corpus else p.phrases:
-                self.lex_phrase_postings.setdefault(phr, []).append(idx)
+                self.lex_head_postings[term].append(idx)
+            for phr in p.phrases:
+                self.lex_phrase_postings[phr].append(idx)
 
-            # Sparse BM25 document bag (weighted: heading x2, title x1..2, body x1)
-            sparse_bag: Counter[str] = Counter()
+            sparse_bag: dict[str, int] = {}
             for term in p.body_terms:
-                sparse_bag[term] += 1
+                sparse_bag[term] = 1
             for term in p.heading_terms:
-                sparse_bag[term] += 2
+                sparse_bag[term] = sparse_bag.get(term, 0) + 2
             for term in t_terms:
-                sparse_bag[term] += 2 if self.large_corpus else 1
-            for phrase in (p.phrases | t_phrases) if self.large_corpus else p.phrases:
-                sparse_bag[f"{phrase[0]}_{phrase[1]}"] += 1
+                sparse_bag[term] = sparse_bag.get(term, 0) + 1
+            for a, b in p.phrases:
+                pk = f"{a}_{b}"
+                sparse_bag[pk] = sparse_bag.get(pk, 0) + 1
             if d_code:
-                sparse_bag[f"doccode:{d_code}"] += 6
+                dk = f"doccode:{d_code}"
+                sparse_bag[dk] = sparse_bag.get(dk, 0) + 6
             bm25_tf.append(sparse_bag)
-            doc_len = sum(sparse_bag.values()) or 1
-            bm25_doc_len.append(doc_len)
-            for term in sparse_bag:
-                bm25_df[term] += 1
+            bm25_doc_len.append(sum(sparse_bag.values()) or 1)
+            bm25_df.update(sparse_bag.keys())
 
-            # Dense Concept + Subword/Bigram vector components
-            dense_terms = p.body_terms | p.heading_terms | t_terms
-            dense_bag: Counter[str] = Counter()
-            if self.large_corpus:
-                for term in dense_terms:
-                    dense_bag[f"tok:{term}"] += 2.2
-                    if len(term) >= 4 and " " not in term:
-                        dense_bag[f"p4:{term[:4]}"] += 0.7
-                for a, b in p.phrases | t_phrases:
-                    dense_bag[f"bg:{a}_{b}"] += 1.4
-                if d_code:
-                    dense_bag[f"code:{d_code}"] += 4.5
-            else:
-                folded_full = fold(
-                    f"{getattr(p.guide, 'title', '') or ''} {p.section or ''} {p.text}"
-                )
-                for gram in _char_ngrams(folded_full):
-                    dense_bag[gram] += 0.6
-                for term in dense_terms:
-                    dense_bag[f"tok:{term}"] += 2.0
-                if d_code:
-                    dense_bag[f"code:{d_code}"] += 4.0
+            dense_bag: dict[str, float] = {}
+            folded_full = fold(f"{getattr(p.guide, 'title', '') or ''} {p.section or ''} {p.text}")
+            for gram in _char_ngrams(folded_full):
+                dense_bag[gram] = dense_bag.get(gram, 0.0) + 0.6
+            for term in p.body_terms | p.heading_terms | t_terms:
+                dense_bag[f"tok:{term}"] = 2.0
+            if d_code:
+                dense_bag[f"code:{d_code}"] = 4.0
             raw_dense_tf.append(dense_bag)
-            for feat in dense_bag:
-                dense_df[feat] += 1
+            dense_df.update(dense_bag.keys())
 
         n_docs = max(len(self.passages), 1)
         avg_doc_len = (sum(bm25_doc_len) / n_docs) if self.passages else 1.0
-        self.bm25_idf: dict[str, float] = {
+        self.bm25_idf = {
             term: math.log((n_docs - df + 0.5) / (df + 0.5) + 1.0)
             for term, df in bm25_df.items()
         }
-        self.dense_idf: dict[str, float] = {
+        self.dense_idf = {
             feat: math.log((n_docs + 1.0) / (df + 1.0)) + 1.0
             for feat, df in dense_df.items()
         }
-        self.lex_weights: dict[str, float] = {
+        self.lex_weights = {
             term: (1.0 + math.log((1.0 + n_docs) / (1.0 + df))) * (2.0 if term in CONCEPTS else 1.0)
             for term, df in lex_df.items()
         }
 
         k1, b = 1.5, 0.75
-        self.bm25_postings: dict[str, list[tuple[int, float]]] = {}
+        self.bm25_postings = defaultdict(list)
         for idx, tf_map in enumerate(bm25_tf):
-            dl = bm25_doc_len[idx]
-            norm_k = k1 * (1.0 - b + b * dl / avg_doc_len)
+            norm_k = k1 * (1.0 - b + b * bm25_doc_len[idx] / avg_doc_len)
             for term, tf in tf_map.items():
-                w = self.bm25_idf[term] * (tf * (k1 + 1.0)) / (tf + norm_k)
-                self.bm25_postings.setdefault(term, []).append((idx, w))
+                w = self.bm25_idf[term] * (tf * 2.5) / (tf + norm_k)
+                self.bm25_postings[term].append((idx, w))
 
-        self.dense_postings: dict[str, list[tuple[int, float]]] = {}
+        self.dense_postings = defaultdict(list)
         for idx, bag in enumerate(raw_dense_tf):
             vec = {feat: tf * self.dense_idf[feat] for feat, tf in bag.items()}
             norm = math.sqrt(sum(v * v for v in vec.values())) or 1.0
             for feat, val in vec.items():
-                self.dense_postings.setdefault(feat, []).append((idx, val / norm))
+                self.dense_postings[feat].append((idx, val / norm))
+
+    def _init_large_corpus(self) -> None:
+        self.guide_spans: dict[Any, list[int]] = defaultdict(list)
+        self.passage_gid: list[Any] = []
+        self.lex_body_postings: dict[str, list[int]] = defaultdict(list)
+        self.lex_head_postings: dict[str, list[int]] = defaultdict(list)
+        self.passage_p4_postings: dict[str, list[tuple[int, int]]] = defaultdict(list)
+        self.title_guide_postings: dict[str, list[Any]] = defaultdict(list)
+        self.title_phrase_guide_postings: dict[tuple[str, str], list[Any]] = defaultdict(list)
+        self.title_p4_guide_postings: dict[str, list[tuple[Any, int]]] = defaultdict(list)
+        self.code_guide_postings: dict[str, list[Any]] = defaultdict(list)
+
+        term_df: Counter[str] = Counter()
+        p4_df: Counter[str] = Counter()
+        code_df: Counter[str] = Counter()
+        doc_lens: list[int] = [1] * len(self.passages)
+        guide_title_p4_counts: dict[Any, Counter[str]] = {}
+        passage_extra_terms: list[set[str]] = []
+        passage_extra_phr_cnt: list[int] = []
+        passage_p4_counts: list[dict[str, int]] = []
+
+        lex_body = self.lex_body_postings
+        lex_head = self.lex_head_postings
+        p4_post = self.passage_p4_postings
+        sub_mask = self.subject_mask
+        p_gids = self.passage_gid
+        g_spans = self.guide_spans
+
+        # Step 1: Per-guide metadata (~377 guides)
+        seen_guides: set[Any] = set()
+        for idx, p in enumerate(self.passages):
+            gid = getattr(p.guide, "id", id(p.guide))
+            p_gids.append(gid)
+            g_spans[gid].append(idx)
+            if gid not in seen_guides:
+                seen_guides.add(gid)
+                raw_title = getattr(p.guide, "title", "") or ""
+                folded_title = fold(raw_title)
+                t_toks = terms_in(SECTION_NUMBER.sub("", folded_title)) if raw_title else []
+                t_set = set(t_toks)
+                t_phr = set(zip(t_toks, t_toks[1:]))
+                m_code = DOC_CODE_QUERY_RE.search(folded_title)
+                d_code = f"{m_code.group(1)}-{m_code.group(2)}" if m_code else None
+                self.title_terms_by_guide[gid] = t_set
+                self.title_phrases_by_guide[gid] = t_phr
+                self.doc_code_by_guide[gid] = d_code
+                t_p4_cnt = Counter(t[:4] for t in t_set if len(t) >= 4 and " " not in t)
+                guide_title_p4_counts[gid] = t_p4_cnt
+                for t in t_set:
+                    self.title_guide_postings[t].append(gid)
+                for phr in t_phr:
+                    self.title_phrase_guide_postings[phr].append(gid)
+                for p4, cnt in t_p4_cnt.items():
+                    self.title_p4_guide_postings[p4].append((gid, cnt))
+                if d_code:
+                    self.code_guide_postings[d_code].append(gid)
+
+        # Step 2: Guide-level DF contributions (+m once per guide)
+        for gid, span in g_spans.items():
+            m = len(span)
+            for t in self.title_terms_by_guide[gid]:
+                term_df[t] += m
+            for p4 in guide_title_p4_counts[gid]:
+                p4_df[p4] += m
+            d_code = self.doc_code_by_guide[gid]
+            if d_code:
+                code_df[d_code] += m
+
+        # Step 3: Single pass over passages (zero bigram-set iteration!)
+        for idx, p in enumerate(self.passages):
+            gid = p_gids[idx]
+            t_set = self.title_terms_by_guide[gid]
+            t_phr = self.title_phrases_by_guide[gid]
+            t_p4_cnt = guide_title_p4_counts[gid]
+            d_code = self.doc_code_by_guide[gid]
+
+            b_terms = p.body_terms
+            h_terms = p.heading_terms
+            p_phr = p.phrases
+            sub_mask.append((NAMED_SUBJECTS & b_terms) or h_terms)
+
+            for term in b_terms:
+                lex_body[term].append(idx)
+            for term in h_terms:
+                lex_head[term].append(idx)
+
+            extra_terms = (b_terms | h_terms) - t_set
+            passage_extra_terms.append(extra_terms)
+            p4_extra_map: dict[str, int] = {}
+            if extra_terms:
+                term_df.update(extra_terms)
+                for t in extra_terms:
+                    if len(t) >= 4 and " " not in t:
+                        p4 = t[:4]
+                        p4_extra_map[p4] = p4_extra_map.get(p4, 0) + 1
+                for p4, cnt in p4_extra_map.items():
+                    p4_post[p4].append((idx, cnt))
+                    if p4 not in t_p4_cnt:
+                        p4_df[p4] += 1
+            passage_p4_counts.append(p4_extra_map)
+
+            overlap_phr = sum(1 for tp in t_phr if tp in p_phr) if t_phr else 0
+            ex_phr_n = len(p_phr) - overlap_phr
+            passage_extra_phr_cnt.append(ex_phr_n)
+
+            dl = (
+                len(b_terms)
+                + 2 * len(h_terms)
+                + 2 * len(t_set)
+                + len(t_phr)
+                + ex_phr_n
+                + (6 if d_code else 0)
+            )
+            doc_lens[idx] = dl or 1
+
+        n_docs = max(len(self.passages), 1)
+        self.n_docs = n_docs
+        avg_doc_len = (sum(doc_lens) / n_docs) if self.passages else 1.0
+        self.bm25_norm_k = [1.5 * (0.25 + 0.75 * dl / avg_doc_len) for dl in doc_lens]
+        log_fn = math.log
+        sqrt_fn = math.sqrt
+        self.term_df = term_df
+        self.p4_df = p4_df
+        self.code_df = code_df
+        self.lex_weights = {
+            term: (1.0 + log_fn((1.0 + n_docs) / (1.0 + df))) * (2.0 if term in CONCEPTS else 1.0)
+            for term, df in term_df.items()
+        }
+
+        # Step 4: Precompute scalar dense L2 inverse norm per passage
+        tok_idf = {t: log_fn((n_docs + 1.0) / (df + 1.0)) + 1.0 for t, df in term_df.items()}
+        p4_idf = {p4: log_fn((n_docs + 1.0) / (df + 1.0)) + 1.0 for p4, df in p4_df.items()}
+        code_idf = {c: log_fn((n_docs + 1.0) / (df + 1.0)) + 1.0 for c, df in code_df.items()}
+        self.tok_idf = tok_idf
+        self.p4_idf = p4_idf
+        self.code_idf = code_idf
+        self.bg_unit_idf = log_fn((n_docs + 1.0) / 4.0) + 1.0
+
+        tok_sq = {t: (2.2 * v) ** 2 for t, v in tok_idf.items()}
+        bg_unit_sq = (1.4 * self.bg_unit_idf) ** 2
+        p4_unit_sq = {p4: (0.7 * v) ** 2 for p4, v in p4_idf.items()}
+        code_sq = {c: (4.5 * v) ** 2 for c, v in code_idf.items()}
+
+        guide_base_sq: dict[Any, float] = {}
+        guide_p4_base_sq: dict[Any, float] = {}
+        for gid in seen_guides:
+            d_code = self.doc_code_by_guide[gid]
+            t_p4_cnt = guide_title_p4_counts[gid]
+            guide_p4_base_sq[gid] = sum((cnt * cnt) * p4_unit_sq[p4] for p4, cnt in t_p4_cnt.items())
+            guide_base_sq[gid] = (
+                sum(tok_sq[t] for t in self.title_terms_by_guide[gid])
+                + len(self.title_phrases_by_guide[gid]) * bg_unit_sq
+                + (code_sq[d_code] if d_code else 0.0)
+            )
+
+        inv_norms: list[float] = [1.0] * len(self.passages)
+        for idx in range(len(self.passages)):
+            gid = p_gids[idx]
+            nsq = guide_base_sq[gid] + passage_extra_phr_cnt[idx] * bg_unit_sq + guide_p4_base_sq[gid]
+            ex_t = passage_extra_terms[idx]
+            if ex_t:
+                nsq += sum(tok_sq[t] for t in ex_t)
+            p4_ex = passage_p4_counts[idx]
+            if p4_ex:
+                t_p4_cnt = guide_title_p4_counts[gid]
+                for p4, ex_c in p4_ex.items():
+                    base_c = t_p4_cnt.get(p4, 0)
+                    tot_c = base_c + ex_c
+                    nsq += (tot_c * tot_c - base_c * base_c) * p4_unit_sq[p4]
+            inv_norms[idx] = 1.0 / (sqrt_fn(nsq) or 1.0)
+        self.dense_inv_norm = inv_norms
+        self._bigram_cache: dict[tuple[str, str], frozenset[int]] = {}
+
+    def _passage_bigram_hits(self, phr: tuple[str, str]) -> set[int]:
+        cached = getattr(self, "_bigram_cache", None)
+        if cached is not None and phr in cached:
+            return set(cached[phr])
+        a, b = phr
+        sa = set(self.lex_body_postings.get(a, ())) | set(self.lex_head_postings.get(a, ()))
+        if not sa:
+            if cached is not None:
+                cached[phr] = frozenset()
+            return set()
+        sb = set(self.lex_body_postings.get(b, ())) | set(self.lex_head_postings.get(b, ()))
+        cands = sa & sb
+        if not cands:
+            if cached is not None:
+                cached[phr] = frozenset()
+            return set()
+        passages = self.passages
+        res = frozenset(idx for idx in cands if phr in passages[idx].phrases)
+        if cached is not None:
+            cached[phr] = res
+        return set(res)
+
+    def _bm25_idf_from_df(self, df: int) -> float:
+        return math.log((self.n_docs - df + 0.5) / (df + 0.5) + 1.0)
 
     def search_bm25(
         self,
@@ -689,21 +909,73 @@ class _CorpusIndex:
     ) -> list[tuple[int, float]]:
         if not self.passages or not query_tokens:
             return []
-        q_terms = list(query_tokens)
-        q_terms.extend(f"{a}_{b}" for a, b in zip(query_tokens, query_tokens[1:]))
-        for m in DOC_CODE_QUERY_RE.finditer(raw_text):
-            q_terms.append(f"doccode:{m.group(1).lower()}-{m.group(2)}")
+        if not self.large_corpus:
+            q_terms = list(query_tokens)
+            q_terms.extend(f"{a}_{b}" for a, b in zip(query_tokens, query_tokens[1:]))
+            for m in DOC_CODE_QUERY_RE.finditer(raw_text):
+                q_terms.append(f"doccode:{m.group(1).lower()}-{m.group(2)}")
+            acc: dict[int, float] = {}
+            for term in q_terms:
+                for idx, weight in self.bm25_postings.get(term, ()):
+                    if allowed_subjects and not (allowed_subjects & self.subject_mask[idx]):
+                        continue
+                    acc[idx] = acc.get(idx, 0.0) + weight
+            if not acc:
+                return []
+            return sorted(acc.items(), key=lambda item: (-item[1], item[0]))[:top_k]
 
         acc: dict[int, float] = {}
-        for term in q_terms:
-            for idx, weight in self.bm25_postings.get(term, ()):
-                if allowed_subjects and not (allowed_subjects & self.subject_mask[idx]):
+        norm_k = self.bm25_norm_k
+        sub_mask = self.subject_mask
+        g_spans = self.guide_spans
+
+        tok_q_mult = Counter(query_tokens)
+        for tok, q_mult in tok_q_mult.items():
+            df = self.term_df.get(tok, 0)
+            if not df:
+                continue
+            idf = self._bm25_idf_from_df(df) * q_mult
+            tf_map: dict[int, int] = {}
+            for idx in self.lex_body_postings.get(tok, ()):
+                tf_map[idx] = 1
+            for idx in self.lex_head_postings.get(tok, ()):
+                tf_map[idx] = tf_map.get(idx, 0) + 2
+            for gid in self.title_guide_postings.get(tok, ()):
+                for idx in g_spans[gid]:
+                    tf_map[idx] = tf_map.get(idx, 0) + 2
+            for idx, tf in tf_map.items():
+                if allowed_subjects and not (allowed_subjects & sub_mask[idx]):
                     continue
-                acc[idx] = acc.get(idx, 0.0) + weight
+                acc[idx] = acc.get(idx, 0.0) + idf * (tf * 2.5) / (tf + norm_k[idx])
+
+        phr_q_mult = Counter(zip(query_tokens, query_tokens[1:]))
+        for phr, q_mult in phr_q_mult.items():
+            hit_set = self._passage_bigram_hits(phr)
+            for gid in self.title_phrase_guide_postings.get(phr, ()):
+                hit_set.update(g_spans[gid])
+            if not hit_set:
+                continue
+            idf = self._bm25_idf_from_df(len(hit_set)) * q_mult
+            for idx in hit_set:
+                if allowed_subjects and not (allowed_subjects & sub_mask[idx]):
+                    continue
+                acc[idx] = acc.get(idx, 0.0) + idf * 2.5 / (1.0 + norm_k[idx])
+
+        for m in DOC_CODE_QUERY_RE.finditer(raw_text):
+            c = f"{m.group(1).lower()}-{m.group(2)}"
+            df = self.code_df.get(c, 0)
+            if not df:
+                continue
+            idf = self._bm25_idf_from_df(df)
+            for gid in self.code_guide_postings.get(c, ()):
+                for idx in g_spans[gid]:
+                    if allowed_subjects and not (allowed_subjects & sub_mask[idx]):
+                        continue
+                    acc[idx] = acc.get(idx, 0.0) + idf * 15.0 / (6.0 + norm_k[idx])
+
         if not acc:
             return []
-        scored = sorted(acc.items(), key=lambda item: (-item[1], item[0]))
-        return scored[:top_k]
+        return heapq.nsmallest(top_k, acc.items(), key=lambda item: (-item[1], item[0]))
 
     def search_dense(
         self,
@@ -716,38 +988,111 @@ class _CorpusIndex:
     ) -> list[tuple[int, float]]:
         if not self.passages:
             return []
-        q_bag: Counter[str] = Counter()
-        if self.large_corpus:
-            for tok in query_tokens:
-                q_bag[f"tok:{tok}"] += 2.2
-                if len(tok) >= 4 and " " not in tok:
-                    q_bag[f"p4:{tok[:4]}"] += 0.7
-            for a, b in zip(query_tokens, query_tokens[1:]):
-                q_bag[f"bg:{a}_{b}"] += 1.4
-        else:
+        if not self.large_corpus:
+            q_bag: Counter[str] = Counter()
             for gram in _char_ngrams(folded_text):
                 q_bag[gram] += 0.6
             for tok in query_tokens:
                 q_bag[f"tok:{tok}"] += 2.0
+            for m in DOC_CODE_QUERY_RE.finditer(folded_text):
+                q_bag[f"code:{m.group(1).lower()}-{m.group(2)}"] += 4.5
+            q_vec = {feat: weight * self.dense_idf.get(feat, 1.0) for feat, weight in q_bag.items() if feat in self.dense_postings}
+            q_norm = math.sqrt(sum(v * v for v in q_vec.values()))
+            if q_norm <= 0.0:
+                return []
+            acc_s: dict[int, float] = {}
+            for feat, w in q_vec.items():
+                qn = w / q_norm
+                for idx, d_val in self.dense_postings[feat]:
+                    if allowed_subjects and not (allowed_subjects & self.subject_mask[idx]):
+                        continue
+                    acc_s[idx] = acc_s.get(idx, 0.0) + qn * d_val
+            scored_small = [(idx, dot) for idx, dot in acc_s.items() if dot >= min_cosine]
+            scored_small.sort(key=lambda item: (-item[1], item[0]))
+            return scored_small[:top_k]
+
+        q_tok_w: dict[str, float] = {}
+        q_p4_w: dict[str, float] = {}
+        q_bg_w: dict[tuple[str, str], float] = {}
+        q_code_w: dict[str, float] = {}
+
+        for tok in query_tokens:
+            if tok in self.tok_idf:
+                q_tok_w[tok] = q_tok_w.get(tok, 0.0) + 2.2
+            if len(tok) >= 4 and " " not in tok:
+                p4 = tok[:4]
+                if p4 in self.p4_idf:
+                    q_p4_w[p4] = q_p4_w.get(p4, 0.0) + 0.7
+        q_bg_hits: dict[tuple[str, str], set[int]] = {}
+        for phr in zip(query_tokens, query_tokens[1:]):
+            if phr not in q_bg_hits:
+                hits = self._passage_bigram_hits(phr)
+                for gid in self.title_phrase_guide_postings.get(phr, ()):
+                    hits.update(self.guide_spans[gid])
+                q_bg_hits[phr] = hits
+            if q_bg_hits[phr]:
+                q_bg_w[phr] = q_bg_w.get(phr, 0.0) + 1.4
         for m in DOC_CODE_QUERY_RE.finditer(folded_text):
-            q_bag[f"code:{m.group(1).lower()}-{m.group(2)}"] += 4.5
+            c = f"{m.group(1).lower()}-{m.group(2)}"
+            if c in self.code_idf:
+                q_code_w[c] = q_code_w.get(c, 0.0) + 4.5
 
-        q_vec = {feat: weight * self.dense_idf.get(feat, 1.0) for feat, weight in q_bag.items() if feat in self.dense_postings}
-        q_norm = math.sqrt(sum(v * v for v in q_vec.values()))
-        if q_norm <= 0.0:
+        bg_idf_val = self.bg_unit_idf
+        q_norm_sq = (
+            sum((w * self.tok_idf[t]) ** 2 for t, w in q_tok_w.items())
+            + sum((w * self.p4_idf[p4]) ** 2 for p4, w in q_p4_w.items())
+            + sum((w * bg_idf_val) ** 2 for w in q_bg_w.values())
+            + sum((w * self.code_idf[c]) ** 2 for c, w in q_code_w.items())
+        )
+        if q_norm_sq <= 0.0:
             return []
+        inv_q_norm = 1.0 / math.sqrt(q_norm_sq)
 
-        acc: dict[int, float] = {}
-        for feat, w in q_vec.items():
-            qn = w / q_norm
-            for idx, d_val in self.dense_postings[feat]:
-                if allowed_subjects and not (allowed_subjects & self.subject_mask[idx]):
-                    continue
-                acc[idx] = acc.get(idx, 0.0) + qn * d_val
+        raw_dot: dict[int, float] = {}
+        g_spans = self.guide_spans
+        for tok, qw in q_tok_w.items():
+            idf = self.tok_idf[tok]
+            prod = (qw * idf * inv_q_norm) * (2.2 * idf)
+            hit_set = set(self.lex_body_postings.get(tok, ()))
+            hit_set.update(self.lex_head_postings.get(tok, ()))
+            for gid in self.title_guide_postings.get(tok, ()):
+                hit_set.update(g_spans[gid])
+            for idx in hit_set:
+                raw_dot[idx] = raw_dot.get(idx, 0.0) + prod
 
-        scored = [(idx, dot) for idx, dot in acc.items() if dot >= min_cosine]
-        scored.sort(key=lambda item: (-item[1], item[0]))
-        return scored[:top_k]
+        for p4, qw in q_p4_w.items():
+            idf = self.p4_idf[p4]
+            unit_prod = (qw * idf * inv_q_norm) * (0.7 * idf)
+            for gid, cnt in self.title_p4_guide_postings.get(p4, ()):
+                add_v = unit_prod * cnt
+                for idx in g_spans[gid]:
+                    raw_dot[idx] = raw_dot.get(idx, 0.0) + add_v
+            for idx, cnt in self.passage_p4_postings.get(p4, ()):
+                raw_dot[idx] = raw_dot.get(idx, 0.0) + unit_prod * cnt
+
+        for phr, qw in q_bg_w.items():
+            prod = (qw * bg_idf_val * inv_q_norm) * (1.4 * bg_idf_val)
+            for idx in q_bg_hits[phr]:
+                raw_dot[idx] = raw_dot.get(idx, 0.0) + prod
+
+        for c, qw in q_code_w.items():
+            idf = self.code_idf[c]
+            prod = (qw * idf * inv_q_norm) * (4.5 * idf)
+            for gid in self.code_guide_postings.get(c, ()):
+                for idx in g_spans[gid]:
+                    raw_dot[idx] = raw_dot.get(idx, 0.0) + prod
+
+        inv_d = self.dense_inv_norm
+        sub_mask = self.subject_mask
+        scored: list[tuple[int, float]] = []
+        for idx, val in raw_dot.items():
+            if allowed_subjects and not (allowed_subjects & sub_mask[idx]):
+                continue
+            cos = val * inv_d[idx]
+            if cos >= min_cosine:
+                scored.append((idx, cos))
+        scored = heapq.nsmallest(top_k, scored, key=lambda item: (-item[1], item[0]))
+        return scored
 
     def search_lexical(
         self,
@@ -769,32 +1114,42 @@ class _CorpusIndex:
         n_docs = len(self.passages)
         default_w = 1.0 + math.log(1.0 + n_docs)
         scores: dict[int, float] = {}
-        seen_union: dict[int, set[str]] = {}
+        g_spans = self.guide_spans if self.large_corpus else None
         for term in topic_terms:
             w = self.lex_weights.get(term, default_w * (2.0 if term in CONCEPTS else 1.0))
+            w2 = 2.0 * w
+            w3 = 3.0 * w
+            head_list = self.lex_head_postings.get(term, ())
+            head_lookup = set(head_list) if head_list else ()
+            t_scores: dict[int, float] = {}
             for idx in self.lex_body_postings.get(term, ()):
-                scores[idx] = scores.get(idx, 0.0) + 2.0 * w
-                seen_union.setdefault(idx, set()).add(term)
-            for idx in self.lex_head_postings.get(term, ()):
-                scores[idx] = scores.get(idx, 0.0) + 2.0 * w
-                seen_union.setdefault(idx, set()).add(term)
+                t_scores[idx] = w3
+            for idx in head_list:
+                t_scores[idx] = t_scores[idx] + w2 if idx in t_scores else w3
             if self.large_corpus:
-                for idx in self.lex_title_postings.get(term, ()):
-                    scores[idx] = scores.get(idx, 0.0) + 0.75 * w
-                    seen_union.setdefault(idx, set()).add(term)
-
-        for idx, matched_terms in seen_union.items():
-            scores[idx] += sum(
-                self.lex_weights.get(t, default_w * (2.0 if t in CONCEPTS else 1.0))
-                for t in matched_terms
-            )
+                w_title_only = 1.75 * w
+                w_title_extra = 0.75 * w
+                for gid in self.title_guide_postings.get(term, ()):
+                    for idx in g_spans[gid]:
+                        if idx not in head_lookup:
+                            t_scores[idx] = t_scores[idx] + w_title_extra if idx in t_scores else w_title_only
+            for idx, delta in t_scores.items():
+                scores[idx] = scores.get(idx, 0.0) + delta
 
         for phr in set(zip(query_tokens, query_tokens[1:])):
-            for idx in self.lex_phrase_postings.get(phr, ()):
-                if idx in scores:
-                    scores[idx] += 3.0
+            if not self.large_corpus:
+                for idx in self.lex_phrase_postings.get(phr, ()):
+                    if idx in scores:
+                        scores[idx] += 3.0
+            else:
+                hit_phr = self._passage_bigram_hits(phr)
+                for gid in self.title_phrase_guide_postings.get(phr, ()):
+                    hit_phr.update(g_spans[gid])
+                for idx in hit_phr:
+                    if idx in scores:
+                        scores[idx] += 3.0
 
-        ranked_idx = sorted(scores.items(), key=lambda item: (-item[1], item[0]))[:top_k]
+        ranked_idx = heapq.nsmallest(top_k, scores.items(), key=lambda item: (-item[1], item[0]))
         return [self.passages[idx] for idx, _ in ranked_idx]
 
 

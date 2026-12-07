@@ -9,7 +9,7 @@ import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import {
   ArrowUpRight, Bell, BookOpen, Bot, Building2, CalendarClock, Car, CheckCircle2, CircleAlert,
   ClipboardList, FileCheck2, FileImage, FileText, FolderOpen, Home, Link2, LoaderCircle, LogOut, Paperclip, ReceiptText, RefreshCw,
-  Send, ShieldCheck, Sparkles, WalletCards, X,
+  Send, ShieldCheck, Sparkles, Store, WalletCards, X,
 } from 'lucide-react';
 import { NotificationAcknowledgement } from './NotificationAcknowledgement';
 import { GreenCityLogo } from './GreenCityLogo';
@@ -21,6 +21,7 @@ import { ResidentProfilePanel, DossiersPanel, VehiclesPanel, BookingsPanel, Requ
 import { RequestPhoto } from './RequestPhoto';
 import { ServicesPanel, PaymentsPanel, DepositsPanel, DocumentsPanel, ContentPanel, SettingsPanel, InvoiceDownloads } from './PortalExtraPanels';
 import { DraftTranslationBar, TranslatedRecord } from './TranslationControls';
+import { ResidentCommercialPanel, ResidentCommercialQuickStrip } from './ResidentCommercialPanel';
 
 const STATUS_LABELS = {
   NEW: 'Mới tiếp nhận',
@@ -72,7 +73,7 @@ const formatVnd = value => new Intl.NumberFormat(messageLocale(), {
   style: 'currency', currency: 'VND', maximumFractionDigits: 0,
 }).format(Number(value || 0));
 const formatTime = value => value ? new Intl.DateTimeFormat(messageLocale(), {
-  dateStyle: 'medium', timeStyle: 'short',
+  dateStyle: 'medium', timeStyle: 'short', timeZone: 'Asia/Ho_Chi_Minh',
 }).format(new Date(value)) : '—';
 const formatDate = value => value ? new Intl.DateTimeFormat(messageLocale(), {
   dateStyle: 'medium',
@@ -297,7 +298,7 @@ function ResidentRequestsPanel({
     <div className="resident-request-layout">
       {!requestState.loading && !requestState.error && <section className="surface resident-list-card" aria-label={copyText("Danh sách yêu cầu")}>
         <div className="resident-card-heading"><div><h2>{copyText("Yêu cầu của tôi")}</h2><p>{phrase("{0} hồ sơ trong phạm vi hiện tại", requestState.total)}</p></div><span className="resident-count-badge">{requestState.total}</span></div>
-        {requestState.items.length === 0 ? <div className="resident-empty"><ClipboardEmpty /><h3>{copyText("Chưa có yêu cầu nào")}</h3><p>{copyText("Gửi yêu cầu đầu tiên để Ban quản lý có thể hỗ trợ bạn.")}</p><button type="button" className="button-secondary" onClick={() => setShowCreate(true)}>{copyText("Tạo yêu cầu")}</button></div> : <div className="resident-request-list">{requestState.items.map(item => <button key={item.id} type="button" className={`resident-request-row ${selectedRequestId === item.id ? 'is-selected' : ''}`} onClick={() => setSelectedRequestId(item.id)}><div><strong>{item.title}</strong><span>{item.code} · {formatTime(item.created_at)}</span></div><div><RequestStatus status={item.status} /><small>{copyText("Hạn SLA ")}{formatTime(item.sla_deadline)}</small></div></button>)}</div>}
+        {requestState.items.length === 0 ? <div className="resident-empty"><ClipboardEmpty /><h3>{copyText(requestState.total > 0 ? "Không có yêu cầu trên trang hiện tại" : "Chưa có yêu cầu nào")}</h3><p>{copyText(requestState.total > 0 ? "Các hồ sơ nằm ngoài trang danh sách đầu tiên. Bạn có thể tải lại danh sách để cập nhật." : "Gửi yêu cầu đầu tiên để Ban quản lý có thể hỗ trợ bạn.")}</p><button type="button" className="button-secondary" onClick={() => (requestState.total > 0 ? onRetry() : setShowCreate(true))}>{copyText(requestState.total > 0 ? "Tải lại danh sách" : "Tạo yêu cầu")}</button></div> : <div className="resident-request-list">{requestState.items.map(item => <button key={item.id} type="button" className={`resident-request-row ${selectedRequestId === item.id ? 'is-selected' : ''}`} onClick={() => setSelectedRequestId(item.id)}><div><strong>{item.title}</strong><span>{item.code} · {formatTime(item.created_at)}</span></div><div><RequestStatus status={item.status} /><small>{copyText("Hạn SLA ")}{formatTime(item.sla_deadline)}</small></div></button>)}</div>}
       </section>}
       <section className="surface resident-detail-card" aria-label={copyText("Chi tiết yêu cầu")}>
         {!selectedRequestId && <div className="resident-detail-empty"><ArrowUpRight size={28} aria-hidden="true" /><h2>{copyText("Chọn một yêu cầu")}</h2><p>{copyText("Chi tiết, lịch sử và ảnh bằng chứng sẽ hiển thị ở đây.")}</p></div>}
@@ -329,7 +330,7 @@ function ClipboardEmpty() {
   return <div className="resident-empty-icon"><ReceiptText size={25} aria-hidden="true" /></div>;
 }
 
-function ResidentDebtReminder({ client, units, unitId, revision, onOpen }) {
+function ResidentDebtReminder({ client, units, unitId, revision, onOpen, onBalancesChange }) {
   const [balances, setBalances] = useState(null);
   useEffect(() => {
     const controller = new AbortController();
@@ -340,10 +341,15 @@ function ResidentDebtReminder({ client, units, unitId, revision, onOpen }) {
       try {
         const result = await client.portalGet('/payment-reminders', {}, { signal: controller.signal });
         if (!controller.signal.aborted && Array.isArray(result.items)) {
-          setBalances({ client, items: result.items });
+          const next = { client, items: result.items };
+          setBalances(next);
+          onBalancesChange?.(next);
         }
       } catch (error) {
-        if (!controller.signal.aborted && [401, 403, 404].includes(error.status)) setBalances(null);
+        if (!controller.signal.aborted && [401, 403, 404].includes(error.status)) {
+          setBalances(null);
+          onBalancesChange?.(null);
+        }
       } finally {
         inFlight = false;
       }
@@ -356,7 +362,7 @@ function ResidentDebtReminder({ client, units, unitId, revision, onOpen }) {
       clearInterval(timer);
       document.removeEventListener('visibilitychange', check);
     };
-  }, [client, revision]);
+  }, [client, revision, onBalancesChange]);
 
   if (!units?.length || balances?.client !== client) return null;
   const amounts = new Map(balances.items.map(row => [row.unit_id, row.outstanding_vnd]));
@@ -389,26 +395,32 @@ const counterPaymentStatuses = {
 
 function ResidentBillingPanel({ billingState, onRetry, asOf, client, unitNumber, payableInvoices, onOpenPayment }) {
   const payableById = new Map((payableInvoices.data?.items || []).map(invoice => [invoice.id, invoice]));
+  const allFailed = Boolean(billingState.summaryError && billingState.invoicesError && billingState.paymentsError);
   return <div className="resident-page">
     <div className="resident-page-heading">
       <h1>{copyText('Công nợ & hóa đơn')}</h1>
-      <span className="resident-asof"><CalendarClock size={15} aria-hidden="true" />{phrase('Số liệu đến {0}', formatTime(asOf))}</span>
+      <span className="resident-asof"><CalendarClock size={15} aria-hidden="true" />{phrase('Số liệu đến {0} (Giờ VN)', formatTime(asOf))}</span>
     </div>
-    {billingState.error && <ResidentError title={copyText("Không tải được dữ liệu tài chính")} error={billingState.error} onRetry={onRetry} />}
+    {(billingState.error || allFailed) && <ResidentError title={copyText("Không tải được dữ liệu tài chính")} error={billingState.error || billingState.summaryError} onRetry={onRetry} />}
     {billingState.loading && <div className="resident-loading" role="status"><LoaderCircle className="request-spinner" size={20} aria-hidden="true" />{copyText('Đang tải công nợ…')}</div>}
-    {!billingState.loading && !billingState.error && <>
-      <section className="resident-billing-hero">
-        <div><p>{copyText('Tổng công nợ')}</p><strong>{formatVnd(billingState.summary?.total_ar_balance_vnd)}</strong>
-          {unitNumber && <span>{phrase('Căn {0}', unitNumber)}</span>}</div>
-        <WalletCards size={38} aria-hidden="true" />
-      </section>
+    {!billingState.loading && !billingState.error && !allFailed && <>
+      {billingState.summaryError ? (
+        <ResidentError title={copyText('Chưa tải được tổng công nợ')} error={billingState.summaryError} onRetry={onRetry} />
+      ) : (
+        <section className="resident-billing-hero">
+          <div><p>{copyText('Tổng dư nợ phải trả')}</p><strong>{formatVnd(billingState.summary?.total_ar_balance_vnd)}</strong>
+            {unitNumber && <span>{phrase('Căn {0}', unitNumber)}</span>}</div>
+          <WalletCards size={38} aria-hidden="true" />
+        </section>
+      )}
       <section className="surface resident-table-card" aria-label={copyText('Hóa đơn của tôi')}>
         <div className="resident-card-heading">
           <div><h2>{copyText('Hóa đơn đã phát hành')}</h2></div>
           <span className="resident-count-badge">{billingState.invoices.length}</span>
         </div>
-        {payableInvoices.error && <div className="resident-invoice-list"><State state={payableInvoices} /></div>}
-        {billingState.invoices.length ? <div className="resident-invoice-list">{billingState.invoices.map(invoice => {
+        {billingState.invoicesError && <ResidentError title={copyText('Chưa tải được danh sách hóa đơn')} error={billingState.invoicesError} onRetry={onRetry} />}
+        {!billingState.invoicesError && payableInvoices.error && <div className="resident-invoice-list"><State state={payableInvoices} /></div>}
+        {!billingState.invoicesError && (billingState.invoices.length ? <div className="resident-invoice-list">{billingState.invoices.map(invoice => {
           const payable = payableById.get(invoice.id);
           return <article key={invoice.id} className="resident-invoice">
             <div className="resident-invoice-head">
@@ -427,25 +439,142 @@ function ResidentBillingPanel({ billingState, onRetry, asOf, client, unitNumber,
             </div>}
             <InvoiceDownloads client={client} invoice={invoice} />
           </article>;
-        })}</div> : <p className="resident-muted resident-table-empty">{copyText('Chưa có hóa đơn phát hành.')}</p>}
+        })}</div> : <p className="resident-muted resident-table-empty">{copyText('Chưa có hóa đơn phát hành.')}</p>)}
       </section>
       <section className="surface resident-table-card" aria-label={copyText('Khoản thu đã ghi nhận')}>
         <div className="resident-card-heading"><h2>{copyText('Khoản thu đã ghi nhận')}</h2></div>
-        {billingState.payments.some(item => ['RECEIVED', 'ALLOCATING', 'PARTIALLY_ALLOCATED'].includes(item.processing_status)) &&
-          <p className="resident-muted resident-table-empty">{copyText('Công nợ cập nhật khi khoản thu được phân bổ vào hóa đơn.')}</p>}
-        {billingState.payments.length ? <table className="resident-table">
-          <thead><tr><th>{copyText('Biên lai')}</th><th>{copyText('Phương thức thanh toán')}</th><th className="numeric">{copyText('Số tiền')}</th></tr></thead>
-          <tbody>{billingState.payments.map(item => <tr key={item.id}>
-            <td><strong>{item.receipt_number}</strong><small>{formatTime(item.received_at)}</small>
-              {counterPaymentStatuses[item.processing_status] &&
-                <small>{copyText(counterPaymentStatuses[item.processing_status])}</small>}</td>
-            <td>{item.payment_source === 'GATEWAY' ? copyText('Thanh toán trực tuyến') : codeLabel(item.payment_source)}</td>
-            <td className="numeric">{formatVnd(item.amount_vnd)}</td>
-          </tr>)}</tbody>
-        </table> : <p className="resident-muted resident-table-empty">{copyText('Chưa có khoản thu được ghi nhận.')}</p>}
+        {billingState.paymentsError ? (
+          <ResidentError title={copyText('Chưa tải được khoản thu đã ghi nhận')} error={billingState.paymentsError} onRetry={onRetry} />
+        ) : <>
+          {billingState.payments.some(item => ['RECEIVED', 'ALLOCATING', 'PARTIALLY_ALLOCATED'].includes(item.processing_status)) &&
+            <p className="resident-muted resident-table-empty">{copyText('Công nợ cập nhật khi khoản thu được phân bổ vào hóa đơn.')}</p>}
+          {billingState.payments.length ? <table className="resident-table">
+            <thead><tr><th>{copyText('Biên lai')}</th><th>{copyText('Phương thức thanh toán')}</th><th className="numeric">{copyText('Số tiền')}</th></tr></thead>
+            <tbody>{billingState.payments.map(item => <tr key={item.id}>
+              <td><strong>{item.receipt_number}</strong><small>{formatTime(item.received_at)}</small>
+                {counterPaymentStatuses[item.processing_status] &&
+                  <small>{copyText(counterPaymentStatuses[item.processing_status])}</small>}</td>
+              <td>{item.payment_source === 'GATEWAY' ? copyText('Thanh toán trực tuyến') : codeLabel(item.payment_source)}</td>
+              <td className="numeric">{formatVnd(item.amount_vnd)}</td>
+            </tr>)}</tbody>
+          </table> : <p className="resident-muted resident-table-empty">{copyText('Chưa có khoản thu được ghi nhận.')}</p>}
+        </>}
       </section>
     </>}
   </div>;
+}
+
+function ResidentHomeActionStrip({
+  client,
+  balances,
+  profileLoading,
+  profileError,
+  unitId,
+  selectedUnit,
+  permitted,
+  requestState,
+  notificationState,
+  onNavigateSection,
+  onStartNewRequest,
+}) {
+  if (profileLoading || profileError) return null;
+  if (!unitId) {
+    return (
+      <section className="surface portal-stack" style={{ marginBottom: 16 }} aria-label={copyText('Hướng dẫn bước đầu cho cư dân')}>
+        <h2>{copyText('Bước đầu: Liên kết căn hộ của bạn')}</h2>
+        <p>{copyText('Tài khoản hiện chưa gắn với căn hộ có hiệu lực. Hãy nhập mã kích hoạt nhận tại quầy hoặc gửi hồ sơ liên kết căn hộ để sử dụng Yêu cầu dịch vụ và tra cứu Công nợ.')}</p>
+        <div className="portal-actions">
+          <button type="button" className="resident-primary" onClick={() => onNavigateSection('registration')}>
+            <Link2 size={16} aria-hidden="true" /> {copyText('Liên kết căn hộ ngay')}
+          </button>
+        </div>
+      </section>
+    );
+  }
+  const waitingReplyCount = (requestState.items || []).filter(item => item.status === 'WAITING_INFO').length;
+  const openRequestCount = (requestState.items || []).filter(item => !['CLOSED', 'CANCELLED'].includes(item.status)).length;
+  const unitDebtVnd = balances && balances.client === client && Array.isArray(balances.items)
+    ? Number(balances.items.find(row => row.unit_id === unitId)?.outstanding_vnd || 0)
+    : null;
+  return (
+    <section className="surface portal-stack" style={{ marginBottom: 16 }} aria-label={copyText('Việc cần chú ý của căn hộ')}>
+      <div style={{ display: 'flex', flexWrap: 'wrap', justifyContent: 'space-between', alignItems: 'center', gap: 8 }}>
+        <div>
+          <h2>{phrase('Tổng quan nhanh · Căn {0}', selectedUnit?.unit_number || '')}</h2>
+          <p className="resident-muted">{copyText('Truy cập nhanh các mục cần phản hồi hoặc theo dõi định kỳ.')}</p>
+        </div>
+      </div>
+      <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(min(100%, 210px), 1fr))', gap: 12 }}>
+        {permitted('requests') && (
+          <article className="portal-record" style={{ padding: 14, display: 'grid', gap: 6 }}>
+            <strong>
+              {waitingReplyCount > 0
+                ? phrase('{0} phản ánh chờ bạn bổ sung', waitingReplyCount)
+                : openRequestCount > 0
+                  ? phrase('{0} phản ánh đang xử lý', openRequestCount)
+                  : copyText('Yêu cầu hỗ trợ căn hộ')}
+            </strong>
+            <span className="resident-muted">
+              {waitingReplyCount > 0
+                ? copyText('Ban quản lý đang chờ thêm thông tin từ bạn.')
+                : copyText('Gửi phản ánh kỹ thuật, vệ sinh hoặc theo dõi tiến độ.')}
+            </span>
+            <div className="portal-actions">
+              <button
+                type="button"
+                className={waitingReplyCount > 0 ? 'resident-primary' : 'button-secondary'}
+                onClick={() => (openRequestCount > 0 || waitingReplyCount > 0 ? onNavigateSection('requests') : onStartNewRequest())}
+              >
+                {openRequestCount > 0 || waitingReplyCount > 0 ? copyText('Xem yêu cầu dịch vụ') : copyText('Gửi phản ánh mới')}
+              </button>
+            </div>
+          </article>
+        )}
+        <article className="portal-record" style={{ padding: 14, display: 'grid', gap: 6 }}>
+          <strong>
+            {notificationState.unreadCount > 0
+              ? phrase('{0} thông báo chưa đọc', notificationState.unreadCount)
+              : copyText('Hộp thư thông báo')}
+          </strong>
+          <span className="resident-muted">
+            {notificationState.unreadCount > 0
+              ? copyText('Kiểm tra thông báo mới từ Ban quản lý khu đô thị.')
+              : copyText('Hiện không có thông báo chưa đọc.')}
+          </span>
+          <div className="portal-actions">
+            <button type="button" className="button-secondary" onClick={() => onNavigateSection('notifications')}>
+              {copyText('Mở hộp thư thông báo')}
+            </button>
+          </div>
+        </article>
+        {(permitted('finance') || permitted('payment')) && (
+          <article className="portal-record" style={{ padding: 14, display: 'grid', gap: 6 }}>
+            <strong>
+              {unitDebtVnd > 0
+                ? phrase('Còn phải trả {0}', formatVnd(unitDebtVnd))
+                : copyText('Công nợ & Hóa đơn tháng')}
+            </strong>
+            <span className="resident-muted">
+              {unitDebtVnd > 0
+                ? copyText('Căn hộ đang có khoản phí cần thanh toán · Đối chiếu hóa đơn và thanh toán ngay.')
+                : unitDebtVnd === 0
+                  ? copyText('Hiện không còn khoản phải trả tồn đọng · Xem lịch sử hóa đơn và biên lai.')
+                  : copyText('Đối chiếu hóa đơn phát hành, biên lai và thanh toán trực tuyến.')}
+            </span>
+            <div className="portal-actions">
+              <button
+                type="button"
+                className={unitDebtVnd > 0 ? 'resident-primary' : 'button-secondary'}
+                onClick={() => onNavigateSection(permitted('finance') ? 'billing' : 'payments')}
+              >
+                {copyText(permitted('finance') ? 'Mở công nợ & hóa đơn' : 'Mở thanh toán')}
+              </button>
+            </div>
+          </article>
+        )}
+      </div>
+    </section>
+  );
 }
 
 const followUpActions = {
@@ -523,10 +652,20 @@ export function ResidentPortalView({ onChangePassword, passwordChangeError, onLo
   const [options, setOptions] = useState({ buildings: [], categories: [], units: [] });
   const [optionsError, setOptionsError] = useState(null);
   const [requestState, setRequestState] = useState({ items: [], total: 0, loading: true, error: null });
-  const [billingState, setBillingState] = useState({ summary: null, invoices: [], payments: [], loading: true, error: null });
+  const [billingState, setBillingState] = useState({
+    summary: null,
+    summaryError: null,
+    invoices: [],
+    invoicesError: null,
+    payments: [],
+    paymentsError: null,
+    loading: false,
+    error: null,
+  });
   const [paymentTarget, setPaymentTarget] = useState(null);
   const [trackedPayment, setTrackedPayment] = useState(null);
   const [debtRevision, setDebtRevision] = useState(0);
+  const [debtBalances, setDebtBalances] = useState(null);
   const [notificationState, setNotificationState] = useState({ items: [], unreadCount: 0, loading: true, error: null });
   const [notificationRevision, setNotificationRevision] = useState(0);
   const [detail, setDetail] = useState({ item: null, timeline: [], evidence: [], loading: false, error: null });
@@ -614,15 +753,34 @@ export function ResidentPortalView({ onChangePassword, passwordChangeError, onLo
   }, [client, refreshKey, unitId, permissions.join()]);
 
   useEffect(() => {
+    if (!viewingBilling) return undefined;
     const controller = new AbortController();
-    setBillingState({ summary: null, invoices: [], payments: [], loading: true, error: null });
-    if (!unitId || !permitted('finance')) { setBillingState({ summary: null, invoices: [], payments: [], loading: false }); return () => controller.abort(); }
-    Promise.all([
+    if (!unitId || !permitted('finance')) {
+      setBillingState({
+        summary: null, summaryError: null, invoices: [], invoicesError: null, payments: [], paymentsError: null,
+        loading: false, error: null,
+      });
+      return () => controller.abort();
+    }
+    setBillingState(previous => ({ ...previous, loading: true, error: null, summaryError: null, invoicesError: null, paymentsError: null }));
+    Promise.allSettled([
       client.getResidentBillingSummary(asOf, { unitId, signal: controller.signal }),
       client.listResidentBillingInvoices(asOf, { unitId, signal: controller.signal }),
       client.listResidentBillingPayments(asOf, { unitId, signal: controller.signal }),
-    ]).then(([summary, invoices, payments]) => setBillingState({ summary, invoices: invoices.items, payments: payments.items, loading: false, error: null }))
-      .catch(error => { if (error?.name !== 'AbortError') setBillingState(previous => ({ ...previous, loading: false, error })); });
+    ]).then(([sumRes, invRes, payRes]) => {
+      if (controller.signal.aborted) return;
+      const cleanErr = res => (res.status === 'rejected' && res.reason?.name !== 'AbortError' ? res.reason : null);
+      setBillingState(previous => ({
+        summary: sumRes.status === 'fulfilled' ? sumRes.value : previous.summary,
+        summaryError: cleanErr(sumRes),
+        invoices: invRes.status === 'fulfilled' ? invRes.value.items : previous.invoices,
+        invoicesError: cleanErr(invRes),
+        payments: payRes.status === 'fulfilled' ? payRes.value.items : previous.payments,
+        paymentsError: cleanErr(payRes),
+        loading: false,
+        error: null,
+      }));
+    });
     return () => controller.abort();
   }, [asOf, client, refreshKey, unitId, permissions.join(), viewingBilling]);
 
@@ -727,6 +885,7 @@ export function ResidentPortalView({ onChangePassword, passwordChangeError, onLo
 
   const sections = [
     { id: 'profile', label: 'Hồ sơ & căn hộ', icon: Home },
+    { id: 'commercial', label: 'Tiện ích & Cửa hàng', icon: Store },
     { id: 'registration', label: 'Liên kết căn hộ', icon: Link2 },
     ...(permitted('profile') ? [{ id: 'property', label: 'Hợp đồng & lịch sử', icon: FileCheck2 }, { id: 'dossiers', label: 'Hồ sơ đăng ký', icon: FolderOpen }] : []),
     ...(permitted('parking') ? [{ id: 'vehicles', label: 'Xe & thẻ', icon: Car }] : []),
@@ -765,9 +924,9 @@ export function ResidentPortalView({ onChangePassword, passwordChangeError, onLo
 
   return <div className="resident-shell">
     <header className="resident-header"><div className="resident-brand"><GreenCityLogo /><span className="resident-brand-divider" /><div><strong>{copyText("Cổng cư dân")}</strong></div></div><div className="resident-header-scope"><Building2 size={17} aria-hidden="true" /><label htmlFor="resident-site-select">{copyText("Site hiện hành")}</label><select id="resident-site-select" value={account.activeSiteId || ''} disabled={isSwitchingSite || account.allowedSites.length < 2} onChange={event => onSwitchSite?.(event.target.value)}>{account.allowedSites.map(site => <option key={site.id} value={site.id}>{site.name}</option>)}</select>{siteSwitchError && <small role="alert">{copyText(errorText(siteSwitchError))}</small>}</div><div className="resident-header-user"><LanguageSelect /><ThemeToggle /><div><strong>{account.name}</strong><span>{copyText(account.site)}</span></div><button type="button" className="resident-logout" onClick={onLogout}><LogOut size={16} aria-hidden="true" />{copyText("Đăng xuất")}</button></div></header>
-<div className="portal-unit-selector"><label>{copyText("Căn hộ đang xem")}<select aria-label={copyText('Căn hộ đang xem')} value={unitId} disabled={profile.loading} onChange={event => { setUnitId(event.target.value); setActiveSection("profile"); selectRequest(null); setShowCreate(false); setFeedback(null); setForm({ unit_id: event.target.value, category_id: "", title: "", description: "", priority: "MEDIUM" }); }}>{profile.data?.units?.map(u => <option key={u.id} value={u.id}>{u.unit_number} · {u.building_name}</option>)}</select></label><State state={profile} /></div>
-    <ResidentDebtReminder key={account.activeSiteId} client={client} units={profile.data?.units} unitId={unitId} revision={debtRevision} onOpen={openPayment} />
-    <div className="resident-body"><aside className="resident-nav" aria-label={copyText("Điều hướng cổng cư dân")}>{sections.map(section => { const Icon = section.icon; return <button key={section.id} type="button" role="tab" data-section={section.id} aria-selected={activeSection === section.id} className={activeSection === section.id ? 'is-active' : ''} onPointerEnter={section.id === 'assistant' ? () => setAssistantNavHover(value => value + 1) : undefined} onClick={() => navigateSection(section.id)}>{section.id === 'assistant' ? <GreenPet className="nav-assistant-logo" hoverSignal={assistantNavHover} /> : <Icon size={18} aria-hidden="true" />}<span>{copyText(section.label)}</span>{section.count > 0 && <b>{section.count}</b>}</button>; })}<div className="resident-nav-note"><ShieldCheck size={18} aria-hidden="true" /><p><strong>{copyText("Dữ liệu riêng tư")}</strong>{copyText("Danh tính và căn hộ được đối chiếu ở máy chủ cho mỗi request.")}</p></div></aside><main className="resident-main" role="tabpanel" tabIndex={-1}><div key={`${unitId}:${activeSection}`}>{coreUnavailable && accessNotice}{activeSection === 'registration' && <ResidentRegistrationWorkspace client={client} unitId={unitId} apartmentCode={apartmentCode} isOwner={Boolean(unitId && profile.data?.selected_unit_id === unitId && profile.data.relationships?.some(relationship => relationship.relationship_type === 'owner'))} />}{activeSection === 'assistant' && <GroundedAssistantPanel client={client} unitId={unitId} roles={account.roles} />}{activeSection === 'profile' && <ResidentProfilePanel profile={profile.data} unitId={unitId} onOpenDossiers={permitted("profile") ? () => setActiveSection("dossiers") : undefined} />}{activeSection === 'settings' && <><State state={{ error: passwordChangeError }} /><SettingsPanel client={client} onChangePassword={onChangePassword} onLogoutAll={onLogoutAll} /></>}{unitId && <>{activeSection === 'property' && permitted('profile') && <PropertyWorkflowPanel client={client} unitId={unitId} profile={profile.data} />}{activeSection === 'dossiers' && permitted('profile') && <DossiersPanel client={client} unitId={unitId} profile={profile.data} />}{activeSection === 'vehicles' && permitted('parking') && <VehiclesPanel client={client} unitId={unitId} />}{activeSection === 'bookings' && permitted('booking') && <BookingsPanel client={client} unitId={unitId} />}{activeSection === 'services' && permitted('finance') && <ServicesPanel client={client} unitId={unitId} />}{activeSection === 'payments' && (permitted('finance') || permitted('payment')) && <PaymentsPanel client={client} unitId={unitId} paymentOnly={!permitted('finance')} focusedInvoiceId={paymentTarget?.unitId === unitId ? paymentTarget.invoiceId : undefined} trackedPaymentId={trackedPayment?.unitId === unitId ? trackedPayment.id : undefined} onTrackPayment={setTrackedPayment} onDebtChange={refreshDebt} />}{activeSection === 'deposits' && permitted('finance') && <DepositsPanel client={client} unitId={unitId} />}{activeSection === 'documents' && permitted('documents') && <DocumentsPanel client={client} unitId={unitId} />}{activeSection === 'content' && permitted('documents') && <ContentPanel client={client} unitId={unitId} />}</>}{activeSection === 'requests' && permitted('requests') && <ResidentRequestsPanel client={client} account={account} options={{ ...options, units: options.units.filter(u => u.id === unitId) }} optionsError={optionsError} requestState={requestState} selectedRequestId={selectedRequestId} setSelectedRequestId={selectRequest} noticeTarget={noticeTarget} detail={detail} showCreate={showCreate} setShowCreate={setShowCreate} form={form} setForm={setForm} createErrors={createErrors} setCreateErrors={setCreateErrors} createErrorSummaryRef={createErrorSummaryRef} busy={busy} feedback={feedback} setFeedback={setFeedback} onCreate={createRequest} onUpdate={updateRequest} editForm={editForm} setEditForm={setEditForm} evidenceFile={evidenceFile} setEvidenceFile={setEvidenceFile} onUploadEvidence={uploadEvidence} onRetry={retryAll} onRefreshDetail={() => setDetailRevision(value => value + 1)} />}{activeSection === 'billing' && permitted('finance') && <><ResidentBillingPanel billingState={billingState} asOf={asOf} onRetry={retryAll} client={client} unitNumber={selectedUnit?.unit_number} payableInvoices={payableInvoices} onOpenPayment={invoiceId => openPayment(unitId, invoiceId)} /><ReceivablePanel client={client} unitId={unitId} /></>}{activeSection === 'notifications' && <ResidentNotificationsPanel client={client} notificationState={notificationState} showRead={showRead} setShowRead={setShowRead} onMarkRead={markRead} onRetry={retryAll} onOpenRequest={openRequestNotice} />}</div></main></div>
+<div className="portal-unit-selector"><label>{copyText("Căn hộ đang xem")}<select aria-label={copyText('Căn hộ đang xem')} value={unitId} disabled={profile.loading} onChange={event => { setUnitId(event.target.value); if (activeSection !== 'commercial') setActiveSection("profile"); selectRequest(null); setShowCreate(false); setFeedback(null); setForm({ unit_id: event.target.value, category_id: "", title: "", description: "", priority: "MEDIUM" }); }}>{profile.data?.units?.map(u => <option key={u.id} value={u.id}>{u.unit_number} · {u.building_name}</option>)}</select></label><State state={profile} /></div>
+    <ResidentDebtReminder key={account.activeSiteId} client={client} units={profile.data?.units} unitId={unitId} revision={debtRevision} onOpen={openPayment} onBalancesChange={setDebtBalances} />
+    <div className="resident-body"><aside className="resident-nav" aria-label={copyText("Điều hướng cổng cư dân")}>{sections.map(section => { const Icon = section.icon; return <button key={section.id} type="button" role="tab" data-section={section.id} aria-selected={activeSection === section.id} className={activeSection === section.id ? 'is-active' : ''} onPointerEnter={section.id === 'assistant' ? () => setAssistantNavHover(value => value + 1) : undefined} onClick={() => navigateSection(section.id)}>{section.id === 'assistant' ? <GreenPet className="nav-assistant-logo" hoverSignal={assistantNavHover} /> : <Icon size={18} aria-hidden="true" />}<span>{copyText(section.label)}</span>{section.count > 0 && <b>{section.count}</b>}</button>; })}<div className="resident-nav-note"><ShieldCheck size={18} aria-hidden="true" /><p><strong>{copyText("Dữ liệu riêng tư")}</strong>{copyText("Danh tính và căn hộ được đối chiếu ở máy chủ cho mỗi request.")}</p></div></aside><main className="resident-main" role="tabpanel" tabIndex={-1}>{activeSection === 'commercial' ? <div key="commercial"><ResidentCommercialPanel client={client} unitId={unitId} units={profile.data?.units || []} onSelectUnit={id => setUnitId(id)} onOpenAssistant={() => navigateSection('assistant')} onComplainAboutStore={store => { setActiveSection('requests'); setShowCreate(true); setForm(prev => ({ ...prev, unit_id: unitId || prev.unit_id, title: `[${store.code}] Phản ánh dịch vụ tại ${store.brand_name}`.slice(0, 200), description: `Cơ sở kinh doanh: ${store.brand_name} (${store.code})\nNội dung phản ánh: ` })); }} /></div> : <div key={`${unitId}:${activeSection}`}>{coreUnavailable && accessNotice}{activeSection === 'registration' && <ResidentRegistrationWorkspace client={client} unitId={unitId} apartmentCode={apartmentCode} isOwner={Boolean(unitId && profile.data?.selected_unit_id === unitId && profile.data.relationships?.some(relationship => relationship.relationship_type === 'owner'))} />}{activeSection === 'assistant' && <GroundedAssistantPanel client={client} unitId={unitId} roles={account.roles} />}{activeSection === 'profile' && <><ResidentHomeActionStrip client={client} balances={debtBalances} profileLoading={profile.loading} profileError={profile.error} unitId={unitId} selectedUnit={selectedUnit} permitted={permitted} requestState={requestState} notificationState={notificationState} onNavigateSection={navigateSection} onStartNewRequest={() => { setShowCreate(true); setForm(prev => ({ ...prev, unit_id: unitId || prev.unit_id })); navigateSection('requests'); }} /><ResidentProfilePanel profile={profile.data} unitId={unitId} onOpenDossiers={permitted("profile") ? () => setActiveSection("dossiers") : undefined} /><ResidentCommercialQuickStrip client={client} unitId={unitId} onOpenCommercial={() => navigateSection('commercial')} /></>}{activeSection === 'settings' && <><State state={{ error: passwordChangeError }} /><SettingsPanel client={client} onChangePassword={onChangePassword} onLogoutAll={onLogoutAll} /></>}{unitId && <>{activeSection === 'property' && permitted('profile') && <PropertyWorkflowPanel client={client} unitId={unitId} profile={profile.data} />}{activeSection === 'dossiers' && permitted('profile') && <DossiersPanel client={client} unitId={unitId} profile={profile.data} />}{activeSection === 'vehicles' && permitted('parking') && <VehiclesPanel client={client} unitId={unitId} />}{activeSection === 'bookings' && permitted('booking') && <BookingsPanel client={client} unitId={unitId} />}{activeSection === 'services' && permitted('finance') && <ServicesPanel client={client} unitId={unitId} />}{activeSection === 'payments' && (permitted('finance') || permitted('payment')) && <PaymentsPanel client={client} unitId={unitId} paymentOnly={!permitted('finance')} focusedInvoiceId={paymentTarget?.unitId === unitId ? paymentTarget.invoiceId : undefined} trackedPaymentId={trackedPayment?.unitId === unitId ? trackedPayment.id : undefined} onTrackPayment={setTrackedPayment} onDebtChange={refreshDebt} />}{activeSection === 'deposits' && permitted('finance') && <DepositsPanel client={client} unitId={unitId} />}{activeSection === 'documents' && permitted('documents') && <DocumentsPanel client={client} unitId={unitId} />}{activeSection === 'content' && permitted('documents') && <ContentPanel client={client} unitId={unitId} />}</>}{activeSection === 'requests' && permitted('requests') && <ResidentRequestsPanel client={client} account={account} options={{ ...options, units: options.units.filter(u => u.id === unitId) }} optionsError={optionsError} requestState={requestState} selectedRequestId={selectedRequestId} setSelectedRequestId={selectRequest} noticeTarget={noticeTarget} detail={detail} showCreate={showCreate} setShowCreate={setShowCreate} form={form} setForm={setForm} createErrors={createErrors} setCreateErrors={setCreateErrors} createErrorSummaryRef={createErrorSummaryRef} busy={busy} feedback={feedback} setFeedback={setFeedback} onCreate={createRequest} onUpdate={updateRequest} editForm={editForm} setEditForm={setEditForm} evidenceFile={evidenceFile} setEvidenceFile={setEvidenceFile} onUploadEvidence={uploadEvidence} onRetry={retryAll} onRefreshDetail={() => setDetailRevision(value => value + 1)} />}{activeSection === 'billing' && permitted('finance') && <><ResidentBillingPanel billingState={billingState} asOf={asOf} onRetry={retryAll} client={client} unitNumber={selectedUnit?.unit_number} payableInvoices={payableInvoices} onOpenPayment={invoiceId => openPayment(unitId, invoiceId)} /><ReceivablePanel client={client} unitId={unitId} /></>}{activeSection === 'notifications' && <ResidentNotificationsPanel client={client} notificationState={notificationState} showRead={showRead} setShowRead={setShowRead} onMarkRead={markRead} onRetry={retryAll} onOpenRequest={openRequestNotice} />}</div>}</main></div>
     <footer className="resident-footer"><span>{copyText("GreenCity · Phiên cư dân đã xác minh")}</span><span>{copyText("Scope: ")}{copyText(account.site)}</span></footer>
     <GreenAssistant
       accountId={account.accountId || 'resident'}
@@ -776,10 +935,14 @@ export function ResidentPortalView({ onChangePassword, passwordChangeError, onLo
       launcherLabel="Trò chuyện nhanh GreenAssistant"
       historyKey={`${ASSISTANT_STORAGE_KEY}:${account.workspaceKey || account.accountId || 'resident'}`}
       requestReply={assistantReply}
-      suggestions={['Kiểm tra công nợ căn hộ', 'Bưu phẩm chờ nhận', 'Giờ mở cửa hồ bơi', 'Báo sự cố kỹ thuật']}
+      suggestions={['Kiểm tra công nợ căn hộ', 'Bưu phẩm chờ nhận', 'Giờ mở cửa hồ bơi', 'Cửa hàng nội khu đang mở cửa', 'Báo sự cố kỹ thuật']}
       onOpenTab={sectionId => navigateSection(sectionId)}
       onApplyProposedRequest={proposal => {
         if (proposal.unit_id) setUnitId(proposal.unit_id);
+        if (proposal.kind === 'CREATE_AMENITY_PROPOSAL') {
+          navigateSection('commercial');
+          return;
+        }
         setActiveSection('requests');
         setShowCreate(true);
         setForm(prev => ({

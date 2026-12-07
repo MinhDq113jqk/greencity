@@ -48,6 +48,7 @@ SENTENCE_SPLIT_RE = re.compile(r"(?<=[.!?;])\s+")
 ALL_STAFF_ROLES: tuple[str, ...] = (
     "admin",
     "director",
+    "commercial_manager",
     "cskh",
     "accountant",
     "technical_lead",
@@ -61,17 +62,30 @@ ACRONYMS = frozenset({
     "BMS", "IOC", "SOC", "PMS", "ERP", "LPR", "ETC", "QR", "APP", "ISO",
     "P1", "P2", "P3", "P4", "5S", "3D", "24/7", "WWTP", "F&B", "FNB", "VIP",
     "PDF", "XML", "CCCD", "CMND", "API", "RBAC", "VNĐ", "VND", "KWH", "M2", "M3",
+    "ATTP", "GPP", "KBCB", "SOD", "OCR",
 })
 INTERNAL_ONLY_CODES = frozenset({
     "QD-0302", "SOP-0305", "TB-0303", "WI-0301", "BC-0302",
-    "SOP-1008", "SOP-0412", "BC-0401",
+    "SOP-1008", "SOP-0412", "BC-0401", "CL-0403", "BC-0402",
 })
 ALWAYS_RESIDENT_CODES = frozenset({
     "QD-0101", "QD-0102", "QD-0103", "QD-0104", "QD-0105", "QD-0106",
     "PL-0301", "TB-0301", "QD-0301", "QD-0303", "QD-0304", "QD-0305", "QD-0306",
     "SOP-0306", "SOP-0307", "SOP-0308", "SOP-0309", "SOP-0310", "SOP-0312", "SOP-0314", "SOP-0317",
     "QD-0402", "SOP-0402", "SOP-0403", "PL-0403", "QD-0409", "QD-0410", "QD-0411", "SOP-0409", "SOP-0411",
+    "QD-0412", "PL-0404", "QD-0413", "SOP-0416",
     "PL-0502",
+})
+MERCHANT_STAFF_ONLY_CODES = frozenset({
+    "SOP-0413", "SOP-0414", "FM-0404", "SOP-0415",
+})
+MERCHANT_ALLOWED_CODES = frozenset({
+    "QD-0104", "QD-0305", "QD-0403", "QD-0404", "QD-0405", "QD-0406",
+    "QD-0407", "QD-0408", "QD-0412", "QD-0413",
+    "PL-0401", "PL-0402", "PL-0404",
+    "SOP-0404", "SOP-0405", "SOP-0406", "SOP-0407",
+    "SOP-0413", "SOP-0414", "SOP-0415",
+    "FM-0404", "HD-0401", "HD-0402", "HD-0403",
 })
 
 
@@ -150,6 +164,23 @@ def infer_allowed_roles(
         "household",
     )
     is_internal_artifact = dtype in {"BC", "CL", "WI"} or code in INTERNAL_ONLY_CODES
+    if code in {"CL-0403", "BC-0402"}:
+        roles.update(ALL_STAFF_ROLES)
+        return tuple(sorted(roles))
+
+    if code in MERCHANT_STAFF_ONLY_CODES:
+        roles.add("merchant")
+        roles.update(ALL_STAFF_ROLES)
+        return tuple(sorted(roles))
+
+    merchant_cues = ("merchant", "don vi kinh doanh", "ho kinh doanh", "ben thue mat bang")
+    if (
+        not is_internal_artifact
+        and code not in {"INDEX-0000", "SOP-0416"}
+        and (code in MERCHANT_ALLOWED_CODES or any(cue in aud for cue in merchant_cues))
+    ):
+        roles.add("merchant")
+
     if code in ALWAYS_RESIDENT_CODES or (
         not is_internal_artifact and any(cue in aud for cue in resident_cues)
     ):
@@ -163,6 +194,10 @@ def infer_allowed_roles(
         roles.update(ALL_STAFF_ROLES)
         return tuple(sorted(roles))
 
+    if grp in {"01", "02", "03", "04", "05", "10"} or any(
+        k in aud for k in ("kinh doanh", "thuong mai", "shophouse", "mat bang", "ban hang", "khai thac")
+    ):
+        roles.add("commercial_manager")
     if grp in {"01", "02", "03", "04", "10", "11"} or any(
         k in aud for k in ("cskh", "le tan", "tong dai", "cham soc khach hang", "hanh chinh")
     ):

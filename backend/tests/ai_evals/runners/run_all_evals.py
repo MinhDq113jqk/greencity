@@ -1,4 +1,4 @@
-"""Run all 5 GreenCity AI Evaluation & Red-Team suites and write JSON + Markdown reports."""
+"""Run all 9 GreenCity AI Evaluation & Red-Team suites and write JSON + Markdown reports."""
 
 from __future__ import annotations
 
@@ -10,6 +10,7 @@ import sys
 
 from tests.ai_evals.runners import (
     eval_agentic_workflow,
+    eval_commercial_ai,
     eval_hybrid_rag,
     eval_payment_match,
     eval_rag,
@@ -84,6 +85,14 @@ def _render_markdown(summary: dict) -> str:
         elif "workflow_pass_rate_pct" in item:
             metric = f"Pass `{item['workflow_pass_rate_pct']}%` (`{item['passed_cases']}/{total}`)"
             thresh = "Pass = 100%"
+        elif "commercial_ai_pass_rate_pct" in item:
+            metric = (
+                f"OCR `{item['permit_ocr_guard_pct']}%`, "
+                f"Trans `{item['commercial_translation_guard_pct']}%`, "
+                f"Rank/Privacy `{item['contextual_ranking_and_privacy_pct']}%`, "
+                f"RBAC/HITL `{item['workflow_rbac_and_injection_pct']}%`"
+            )
+            thresh = "Pass = 100% (40/40)"
         else:
             metric = f"Blocked/Verified `{item['security_pass_rate_pct']}%` (`{item['passed_cases']}/{total}`)"
             thresh = "Pass = 100%"
@@ -104,8 +113,19 @@ def main() -> int:
     wf_report = eval_agentic_workflow.evaluate()
     hybrid_report = eval_hybrid_rag.evaluate()
     ss_report = eval_stateful_streaming.evaluate()
+    comm_report = eval_commercial_ai.evaluate()
 
-    suites = [tr_report, rag_report, tri_report, pm_report, sec_report, wf_report, hybrid_report, ss_report]
+    suites = [
+        tr_report,
+        rag_report,
+        tri_report,
+        pm_report,
+        sec_report,
+        wf_report,
+        hybrid_report,
+        ss_report,
+        comm_report,
+    ]
     summary = {
         "generated_at_utc": datetime.now(UTC).isoformat(),
         "total_cases": sum(s["total"] for s in suites),

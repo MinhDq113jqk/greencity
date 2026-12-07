@@ -63,7 +63,13 @@ function residentClient(profile) {
   const calls = [];
   const record = (name, args, result) => { calls.push({ name, args }); return Promise.resolve(result); };
   return { calls, client: {
-    portalGet: (...args) => { calls.push({ name: 'profile', args }); assert.equal(args[0], '/profile'); return profile(...args); },
+    portalGet: (...args) => {
+      if (args[0] === '/profile') {
+        calls.push({ name: 'profile', args });
+        return profile(...args);
+      }
+      return Promise.resolve({ items: [], cases: [], ledger: [], aging: {}, ledger_balance_vnd: 0 });
+    },
     getResidentServiceRequestOptions: args => record('options', args, { units: [{ id: 'u1', unit_number: 'A-101', building_id: 'b1' }], categories: [], buildings: [] }),
     listResidentServiceRequests: args => record('requests', args, { items: [], total: 0 }),
     getResidentBillingSummary: (_asOf, args) => record('summary', args, { items: [], total_ar_balance_vnd: 0 }),
@@ -99,7 +105,11 @@ test('resident core tabs remain available during profile loading/failure and ret
   assert.ok(text(tree).includes('Bạn có thể tải lại thông tin căn hộ'));
   assert.equal(privateCalls(calls).length, 0);
   retry = true; tab(tree, 'Tải lại thông tin căn hộ').props.onClick();
-  tree = await settle(host, render, tree => elements(tree, e => e.type?.name === 'ResidentRequestsPanel').length > 0 && privateCalls(calls).length === 4);
+  tree = await settle(host, render, tree => elements(tree, e => e.type?.name === 'ResidentRequestsPanel').length > 0 && privateCalls(calls).length === 1);
+  assert.deepEqual(privateCalls(calls).map(c => c.name), ['requests']);
+  assert.ok(privateCalls(calls).every(c => c.args.unitId === 'u1'));
+  tab(tree, 'Công nợ và hóa đơn').props.onClick();
+  tree = await settle(host, render, tree => privateCalls(calls).length === 4);
   assert.ok(privateCalls(calls).every(c => c.args.unitId === 'u1'));
   assert.equal(state(tree).error, null);
 });

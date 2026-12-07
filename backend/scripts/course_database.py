@@ -100,7 +100,7 @@ def initialize(config):
             accounts = [{'username': usernames.get(u, u), 'password': p} for u,p in credentials.items()]
             (LOCAL / 'accounts.json').write_text(json.dumps(accounts, ensure_ascii=False, indent=2), encoding='utf-8')
             with database.get_session() as session:
-                seed_database(session, credentials, account_usernames=usernames); session.commit()
+                seed_database(session, credentials, account_usernames=usernames, private_storage_path=LOCAL / 'documents'); session.commit()
             config['seeded'] = True; CONFIG.write_text(json.dumps(config), encoding='utf-8')
         with database.engine.connect() as conn:
             revision = conn.scalar(text('SELECT version_num FROM greencity.alembic_version'))

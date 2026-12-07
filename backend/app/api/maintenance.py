@@ -254,6 +254,43 @@ def list_maintenance_occurrences(
         ])
 
 
+@router.get("/maintenance/occurrences/{occurrence_id}")
+def get_maintenance_occurrence(
+    occurrence_id: UUID,
+    request: Request,
+    current_user: UserContext = Depends(get_current_user_context),
+):
+    with request.app.state.database.get_session() as session:
+        row = session.execute(
+            select(MaintenanceOccurrence, MaintenancePlan.asset_id, MaintenancePlan.code, MaintenancePlan.title, WorkOrder.id)
+            .join(MaintenancePlan, MaintenancePlan.id == MaintenanceOccurrence.plan_id)
+            .outerjoin(WorkOrder, WorkOrder.maintenance_occurrence_id == MaintenanceOccurrence.id)
+            .where(
+                MaintenanceOccurrence.id == occurrence_id,
+                *current_user.scope_conditions(MaintenanceOccurrence),
+            )
+        ).first()
+        if row is None:
+            raise scope_not_found()
+        occurrence, asset_id, plan_code, plan_title, work_order_id = row
+        current_user.assert_building_role(occurrence.building_id, "technical_lead", "director")
+        return {
+            "id": occurrence.id,
+            "building_id": occurrence.building_id,
+            "asset_id": asset_id,
+            "plan_id": occurrence.plan_id,
+            "plan_code": plan_code,
+            "plan_title": plan_title,
+            "due_at": occurrence.due_at,
+            "status": occurrence.status,
+            "defer_until": occurrence.defer_until,
+            "defer_reason": occurrence.defer_reason,
+            "completed_at": occurrence.completed_at,
+            "work_order_id": work_order_id,
+            "version": occurrence.version,
+        }
+
+
 @router.post("/assets", response_model=AssetView, status_code=201)
 def create_asset(
     request: Request,

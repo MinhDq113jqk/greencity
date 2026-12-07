@@ -4,6 +4,7 @@ from enum import StrEnum
 class RoleEnum(StrEnum):
     ADMIN = "admin"
     DIRECTOR = "director"
+    COMMERCIAL_MANAGER = "commercial_manager"
     CSKH = "cskh"
     ACCOUNTANT = "accountant"
     TECHNICAL_LEAD = "technical_lead"
@@ -11,6 +12,7 @@ class RoleEnum(StrEnum):
     CLEANING = "cleaning"
     SECURITY = "security"
     RESIDENT = "resident"
+    MERCHANT = "merchant"
 
 
 class DomainEventDeliveryStatusEnum(StrEnum):

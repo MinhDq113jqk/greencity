@@ -76,14 +76,22 @@ def approved_guides(session, context, unit_id, guide_ids=None, *, building_id=No
 
     if resident(context) and unit_id is None and not context.resident_units_for("documents"):
         return []
+    if context.is_merchant() and unit_id is not None:
+        return []
     now = utc_now()
-    if not isinstance(session, MagicMock) and not resident(context) and unit_id is None and building_id is None:
+    if (
+        not isinstance(session, MagicMock)
+        and not resident(context)
+        and not context.is_merchant()
+        and unit_id is None
+        and building_id is None
+    ):
         from sqlalchemy import or_, select
         from app.services.grounded_assistant import superseded_guide_ids
         from app.services.operational_control import MANAGEMENT
         from app.services.resident_portal import staff_conditions
 
-        staff_roles = (*MANAGEMENT, "technical_lead", "accountant", "security", "cleaning", "technician")
+        staff_roles = (*MANAGEMENT, "commercial_manager", "technical_lead", "accountant", "security", "cleaning", "technician")
         staff_scope = staff_conditions(context, PortalContent, staff_roles)
         statement = select(PortalContent).where(
             *context.scope_conditions(PortalContent),

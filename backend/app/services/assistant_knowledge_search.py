@@ -16,6 +16,7 @@ SECTION_NUMBER = re.compile(r"^(?:dieu|muc|chuong|khoan)\s+\d+(?:\.\d+)*\W*")
 ARTICLE = re.compile(r"^Điều\s+\d+\b", re.IGNORECASE)
 SUBSECTION = re.compile(r"^Khoản\s+\d+\b", re.IGNORECASE)
 TOKEN = re.compile(r"[a-z0-9\u0400-\u04ff\u3040-\u30ff\u4e00-\u9fff\uac00-\ud7af]+")
+ASCII_TOKEN = re.compile(r"[a-z0-9]+")
 NON_LATIN_SCRIPT_RE = re.compile(r"[\u0400-\u04ff\u3040-\u30ff\u4e00-\u9fff\uac00-\ud7af]")
 STOP_TERMS = set(
     "ban bang bi cac can cho co con cua da dang day do duoc dau den di "
@@ -516,6 +517,16 @@ SCRIPT_PARTICLES_NOISE = re.compile(
 
 ALIASES = {tuple(phrase.split()): group[0] for group in EQUIVALENT_PHRASES for phrase in group}
 MAX_ALIAS_LENGTH = max(map(len, ALIASES))
+_ALIAS_TRIE: dict[str, dict] = {}
+for _alias_seq, _alias_concept in ALIASES.items():
+    _cur = _ALIAS_TRIE
+    for _tok in _alias_seq:
+        _nxt = _cur.get(_tok)
+        if _nxt is None:
+            _nxt = {}
+            _cur[_tok] = _nxt
+        _cur = _nxt
+    _cur[""] = _alias_concept
 CONCEPTS = {group[0] for group in EQUIVALENT_PHRASES}
 FACILITIES = {
     "ho boi", "phong doc sach", "phong sinh hoat chung", "phong tap the hinh",
@@ -549,16 +560,28 @@ _LATIN_PHRASE_PATTERNS: tuple[tuple[re.Pattern[str], str], ...] = tuple(
 )
 
 
+def _build_fold_translate_table() -> dict[int, str | None]:
+    table: dict[int, str | None] = {ord("đ"): "d", ord("Đ"): "d"}
+    for cp in (*range(0x00C0, 0x0250), *range(0x1E00, 0x1F00)):
+        ch = chr(cp).lower()
+        if ch == "đ":
+            table[cp] = "d"
+            continue
+        decomposed = unicodedata.normalize("NFD", ch)
+        stripped = "".join(c for c in decomposed if unicodedata.category(c) != "Mn")
+        if stripped != ch:
+            table[cp] = stripped
+    # Also strip Latin combining diacritical marks (U+0300..U+036F) while leaving Kana dakuten (U+3099/U+309A) intact
+    for cp in range(0x0300, 0x0370):
+        table[cp] = None
+    return table
+
+
+_FOLD_TRANSLATE_TABLE = _build_fold_translate_table()
+
+
 def fold(text: str) -> str:
-    lowered = text.lower().replace("đ", "d")
-    out = []
-    for char in lowered:
-        if "a" <= char <= "z" or "\u00c0" <= char <= "\u024f" or "\u1e00" <= char <= "\u1eff":
-            decomposed = unicodedata.normalize("NFD", char)
-            out.extend(c for c in decomposed if unicodedata.category(c) != "Mn")
-        else:
-            out.append(char)
-    return "".join(out)
+    return text.lower().translate(_FOLD_TRANSLATE_TABLE)
 
 
 def _has_vietnamese_diacritics(text: str) -> bool:
@@ -631,24 +654,40 @@ def expand_query_for_vietnamese_search(query: str) -> tuple[str, bool]:
 
 
 def terms_in(folded_text: str) -> list[str]:
-    tokens = TOKEN.findall(folded_text)
-    terms = []
+    tokens = ASCII_TOKEN.findall(folded_text) if folded_text.isascii() else TOKEN.findall(folded_text)
+    terms: list[str] = []
     covered_until = 0
+    n_tokens = len(tokens)
+    trie_get = _ALIAS_TRIE.get
+    named = NAMED_SUBJECTS
+    stops = STOP_TERMS
     for offset, token in enumerate(tokens):
-        for length in range(min(MAX_ALIAS_LENGTH, len(tokens) - offset), 0, -1):
-            end = offset + length
-            concept = ALIASES.get(tuple(tokens[offset:end]))
-            # Preserve the subject when it shares a word with the action,
-            # as in "gui xe hoi" (parking and car).
-            if concept is not None and (
-                offset >= covered_until or (concept in NAMED_SUBJECTS and end > covered_until)
-            ):
-                terms.append(concept)
-                covered_until = end
-                break
-        else:
-            if offset >= covered_until and len(token) > 1 and token not in STOP_TERMS:
+        node = trie_get(token)
+        if node is not None:
+            best_concept: str | None = None
+            best_end = offset
+            cur = offset
+            cur_node = node
+            while True:
+                end = cur + 1
+                concept = cur_node.get("")
+                if concept is not None and (offset >= covered_until or (concept in named and end > covered_until)):
+                    best_concept = concept
+                    best_end = end
+                if end >= n_tokens:
+                    break
+                nxt = cur_node.get(tokens[end])
+                if nxt is None:
+                    break
+                cur = end
+                cur_node = nxt
+            if best_concept is not None:
+                terms.append(best_concept)
+                covered_until = best_end
+            elif offset >= covered_until and len(token) > 1 and token not in stops:
                 terms.append(token)
+        elif offset >= covered_until and len(token) > 1 and token not in stops:
+            terms.append(token)
     return terms
 
 
@@ -668,29 +707,44 @@ _MAX_GUIDE_BODY_CACHE = 1024
 
 
 def _parse_guide_body_rows(body: str):
+    if not body:
+        return ()
+    raw_lines = body.splitlines()
+    folded_lines = fold("\n".join(raw_lines)).split("\n")
     rows = []
     section = None
     article = None
+    article_tokens: list[str] = []
     section_number = 0
     heading_terms: set[str] = set()
     heading_phrases: set[tuple[str, str]] = set()
-    for line_number, line in enumerate(body.splitlines()):
-        line = line.strip()
-        heading = HEADING.match(line)
+    heading_prefixes = ("#", "dieu ", "muc ", "chuong ", "khoan ")
+    for line_number, (raw_line, folded_raw) in enumerate(zip(raw_lines, folded_lines)):
+        line = raw_line.strip()
+        if not line:
+            continue
+        f_line = folded_raw.strip()
+        heading = HEADING.match(line) if f_line.startswith(heading_prefixes) else None
         if heading:
             label = line[heading.end():]
+            f_label = SECTION_NUMBER.sub("", fold(label))
             section_number = line_number
-            heading_tokens = terms_in(SECTION_NUMBER.sub("", fold(label)))
+            heading_tokens = terms_in(f_label)
             section = label
             if article and SUBSECTION.match(label):
                 section = f"{article} · {label}"
-                heading_tokens = terms_in(SECTION_NUMBER.sub("", fold(article))) + heading_tokens
+                heading_tokens = article_tokens + heading_tokens
             else:
-                article = label if ARTICLE.match(label) else None
+                if ARTICLE.match(label):
+                    article = label
+                    article_tokens = heading_tokens
+                else:
+                    article = None
+                    article_tokens = []
             heading_terms = set(heading_tokens)
             heading_phrases = set(zip(heading_tokens, heading_tokens[1:]))
         elif 3 <= len(line) <= 750:
-            body_tokens = terms_in(fold(line))
+            body_tokens = terms_in(f_line)
             rows.append(
                 (
                     section,

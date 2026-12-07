@@ -8,8 +8,23 @@ from app.models.resident_portal import PortalScope, portal_scope
 
 SUPPORTED_LANGUAGES = ("vi", "en", "ko", "ja", "zh", "ru", "fr")
 DETECTED_LANGUAGES = (*SUPPORTED_LANGUAGES, "other")
-TRANSLATABLE_RESOURCES = ("SERVICE_REQUEST", "REQUEST_MESSAGE", "PORTAL_CONTENT")
-TRANSLATABLE_FIELDS = ("title", "description", "resident_result", "message", "body")
+TRANSLATABLE_RESOURCES = (
+    "SERVICE_REQUEST",
+    "REQUEST_MESSAGE",
+    "PORTAL_CONTENT",
+    "COMMERCIAL_BUSINESS",
+    "AMENITY_PROPOSAL",
+)
+TRANSLATABLE_FIELDS = (
+    "title",
+    "description",
+    "resident_result",
+    "message",
+    "body",
+    "resident_perk",
+    "wayfinding_note",
+    "staff_response_note",
+)
 
 
 class AiTranslation(IdentityTimestampMixin, PortalScope, Base):
@@ -21,11 +36,11 @@ class AiTranslation(IdentityTimestampMixin, PortalScope, Base):
             name="uq_ai_translations_lookup",
         ),
         CheckConstraint(
-            "resource_type IN ('SERVICE_REQUEST','REQUEST_MESSAGE','PORTAL_CONTENT')",
+            "resource_type IN ('SERVICE_REQUEST','REQUEST_MESSAGE','PORTAL_CONTENT','COMMERCIAL_BUSINESS','AMENITY_PROPOSAL')",
             name="ai_translations_resource_type",
         ),
         CheckConstraint(
-            "field_name IN ('title','description','resident_result','message','body')",
+            "field_name IN ('title','description','resident_result','message','body','resident_perk','wayfinding_note','staff_response_note')",
             name="ai_translations_field_name",
         ),
         CheckConstraint("source_version > 0", name="ai_translations_source_version"),

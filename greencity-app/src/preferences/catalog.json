@@ -2078,7 +2078,8 @@
   "Đầu mối bảo hành": "\"Pression Lines\"",
   "Đầu mối liên hệ": "Contacts",
   "Đầu mối xử lý:": "Dealing lead:",
-  "Đầu ngày UTC": "Early UTC",
+  "Đầu ngày UTC": "Start of day (UTC)",
+  "Đầu ngày (GMT+7)": "Start of day (GMT+7)",
   "Đề nghị chi & công nợ NCC": [
     "Đề nghị chi và công nợ nhà cung cấp",
     "NCC offer of whatever and dues"
@@ -4438,7 +4439,10 @@
   "Tổng": "Total",
   "Tổng bản ghi": "Total Log",
   "Tổng công nợ cộng gộp:{0}": "Total Public Accounts: {0}",
-  "Tổng công nợ quá hạn (AR)": "Total dues expired (AR)",
+  "Tổng công nợ quá hạn (AR)": "Total accounts receivable (AR)",
+  "Tổng dư nợ phải thu": "Total accounts receivable",
+  "Hóa đơn quá hạn thanh toán": "Overdue invoices",
+  "Tải thành công lúc": "Last loaded at",
   "Tổng công nợ tại mốc xem": "Let's see the total credit.",
   "Tổng hợp theo tài sản": "Composite after Asset",
   "Tổng quan": "Overview",

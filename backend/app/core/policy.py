@@ -25,6 +25,7 @@ SITE_WIDE_UNIT_ROLES = frozenset({"admin", "director", "accountant"})
 BUILDING_UNIT_ROLES = frozenset({"cskh", "technical_lead", "security"})
 RESIDENT_READ_ROLES = frozenset({"admin", "director", "cskh", "accountant"})
 RESIDENT_ROLE = RoleEnum.RESIDENT.value
+MERCHANT_ROLE = RoleEnum.MERCHANT.value
 PASSWORD_CHANGE_ALLOWED_ROUTES = frozenset({
     "/auth/me", "/auth/change-password", "/auth/logout",
 })
@@ -62,13 +63,22 @@ class UserContext:
     def is_admin(self) -> bool:
         return "admin" in self.roles
 
+    def is_merchant(self) -> bool:
+        return MERCHANT_ROLE in self.roles and all(role == MERCHANT_ROLE for role in self.roles)
+
     def resident_units_for(self, permission: str) -> tuple[UUID, ...]:
         direct = self.resident_unit_ids
-        if permission in {"finance", "documents", "payment"}:
+        if permission in {"finance", "documents", "payment", "amenity_proposal"}:
             direct = tuple(unit for unit in direct if unit not in self.resident_limited_unit_ids)
+        accepted = (
+            {"amenity_proposal", "requests", "booking"}
+            if permission == "amenity_proposal"
+            else {permission}
+        )
         return tuple(dict.fromkeys((*direct, *(
             unit_id for unit_id, permissions in self.resident_delegations
-            if permission in permissions and (permission != "payment" or unit_id in self.resident_unit_ids)
+            if any(p in permissions for p in accepted)
+            and (permission != "payment" or unit_id in self.resident_unit_ids)
         ))))
 
     def can_access_site(self, site_id: UUID) -> bool:
@@ -241,6 +251,13 @@ def context_for_account(session: Session, account: Account,
     role_names = {grant.role for grant in roles}
     if resident_unit_ids or resident_delegations:
         role_names.add(RESIDENT_ROLE)
+    if MERCHANT_ROLE in role_names and (
+        len(role_names) > 1
+        or account.person_id is not None
+        or bool(resident_unit_ids)
+        or bool(delegation_rows)
+    ):
+        raise AppError("ERR-ROLE-CONFLICT", "Tài khoản đơn vị kinh doanh không được kiêm nhiệm vai trò khác.", 403)
     role_grants = tuple(UnitGrant(grant.role, grant.building_id) for grant in roles)
     unit_grants = tuple(UnitGrant(grant.role, grant.building_id) for grant in roles
                         if grant.role in SITE_WIDE_UNIT_ROLES

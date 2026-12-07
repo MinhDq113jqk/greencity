@@ -1,9 +1,9 @@
-import React, { useEffect, useState } from 'react';
-import { ArrowRight, BarChart3, BriefcaseBusiness, MapPin, RefreshCw } from 'lucide-react';
+import React, { useEffect, useMemo, useState } from 'react';
+import { AlertTriangle, ArrowRight, BarChart3, BriefcaseBusiness, CheckCircle2, Clock, ListFilter, MapPin, RefreshCw } from 'lucide-react';
 import { errorMessage, message as copyText, messageLocale, phrase } from '../../preferences/messages.js';
 import { staffOverviews } from '../../data/staffOverview.js';
 import { WorkOrderDetailDialog } from '../WorkOrderDetailDialog';
-import { OverviewQueue } from './OverviewQueue';
+import { formatOverviewItemName, OverviewQueue } from './OverviewQueue';
 import { OverviewProductivity } from './OverviewProductivity';
 import { RecommendedWork } from './RecommendedWork';
 import './staff-overview.css';
@@ -12,58 +12,171 @@ const formatQueueValue = (key, value) => value == null ? '—'
   : key === 'outstanding_debt' ? new Intl.NumberFormat(messageLocale(), { style: 'currency', currency: 'VND' }).format(value)
     : new Intl.NumberFormat(messageLocale()).format(value);
 
+const INFORMATIONAL_KEYS = new Set(['outstanding_debt', 'team_orders', 'security_active', 'security_planned', 'commercial_fitout_active']);
+
 const queueTones = {
   staff_review: 'waiting',
   rules_review: 'waiting',
   resident_review: 'waiting',
+  account_recovery: 'urgent',
+  access_reviews: 'urgent',
+  content_review: 'waiting',
   billing_review: 'waiting',
   finance_review: 'waiting',
+  fee_publication: 'waiting',
   outstanding_debt: 'info',
+  commercial_approval: 'waiting',
+  commercial_fitout_approval: 'waiting',
+  commercial_compliance: 'urgent',
+  commercial_policy_draft: 'waiting',
+  commercial_submitted: 'waiting',
+  license_pending: 'waiting',
+  fitout_pending: 'waiting',
+  staff_cards_pending: 'waiting',
+  amenity_proposals_open: 'info',
+  commercial_tech_review: 'waiting',
+  commercial_fitout_tech: 'waiting',
+  maintenance_due: 'urgent',
+  commercial_fitout_deposit: 'waiting',
+  portal_deposits: 'waiting',
+  payment_reconciliation: 'urgent',
+  portal_dossiers: 'waiting',
+  vehicle_registrations: 'waiting',
+  facility_bookings: 'info',
+  service_enrollments: 'waiting',
+  parcels_pending: 'info',
+  parking_discrepancies: 'urgent',
   assignments_pending: 'waiting',
   pending_acceptance: 'waiting',
   team_orders: 'info',
   payment_match: 'waiting',
-  request_complaint: 'waiting',
-  request_attention: 'waiting',
+  billing_followup: 'waiting',
+  finance_followup: 'waiting',
+  request_complaint: 'urgent',
+  request_attention: 'urgent',
+  request_recheck: 'waiting',
   request_followup: 'waiting',
   my_pending_offers: 'waiting',
   active_orders: 'info',
   submitted_orders: 'waiting',
+  cleaning_rework: 'urgent',
   cleaning_active: 'info',
   cleaning_submitted: 'waiting',
   security_active: 'info',
+  security_incidents_open: 'urgent',
+  commercial_fitout_active: 'info',
 };
 
 export function StaffOverview({ account, client, selectedRole, onRoleChange, onNavigate, onFilterTasks, onOpenRequest, requestRevision }) {
   const roles = Object.keys(staffOverviews).filter(role => account.roles.includes(role));
   const [state, setState] = useState(null);
+  const [chartState, setChartState] = useState(null);
   const [reload, setReload] = useState(0);
   const [period, setPeriod] = useState(7);
   const [openQueue, setOpenQueue] = useState(null);
+  const [onlyPending, setOnlyPending] = useState(false);
   const [activeOrder, setActiveOrder] = useState(null);
+  const [buildingByScope, setBuildingByScope] = useState({});
   const role = roles.includes(selectedRole) ? selectedRole : roles[0];
+  const scopeKey = `${account.activeSiteId || ''}:${role || ''}`;
+  const selectedBuildingId = buildingByScope[scopeKey] || '';
+  const setSelectedBuildingId = value => setBuildingByScope(prev => ({ ...prev, [scopeKey]: value }));
   const overview = staffOverviews[role];
-  const current = state?.role === role ? state : null;
+  const current = state?.role === role && (state.buildingId || '') === selectedBuildingId ? state : null;
   const data = current?.data;
+  const buildings = Array.isArray(data?.buildings)
+    ? data.buildings
+    : (state?.role === role && Array.isArray(state.data?.buildings) ? state.data.buildings : []);
   const revision = `${reload}:${requestRevision}`;
   const refresh = () => setReload(value => value + 1);
   const visibleActions = (overview?.actions || []).filter(([, tab]) => account.menu.includes(tab));
 
+  // Snapshot effect: loads live queues ("Hiện trạng") and default 7-day chart WITHOUT reloading when period changes.
   useEffect(() => {
     if (!role || !account.activeSiteId) return undefined;
     const controller = new AbortController();
-    client.getStaffOverview(role, { period, signal: controller.signal }).then(result => {
-      if (!controller.signal.aborted) setState({ role, data: result, revision, period });
+    client.getStaffOverview(role, {
+      period: 7,
+      buildingId: selectedBuildingId || undefined,
+      signal: controller.signal,
+    }).then(result => {
+      if (!controller.signal.aborted) setState({ role, buildingId: selectedBuildingId, data: result, revision });
     }).catch(error => {
-      if (!controller.signal.aborted) setState(previous => ({ role, error, revision, period,
-        data: previous?.role === role ? previous.data : undefined }));
+      if (!controller.signal.aborted) setState(previous => ({ role, buildingId: selectedBuildingId, error, revision,
+        data: previous?.role === role && (previous.buildingId || '') === selectedBuildingId ? previous.data : undefined }));
     });
+    return () => controller.abort();
+  }, [client, account.workspaceKey, account.activeSiteId, role, selectedBuildingId, revision]);
+
+  // Independent personal productivity period effect ("Kỳ thống kê"): only runs when period !== 7.
+  useEffect(() => {
+    if (!role || !account.activeSiteId || period === 7) return undefined;
+    const controller = new AbortController();
+    client.getStaffOverview(role, { period, chartOnly: true, signal: controller.signal }).then(result => {
+      if (!controller.signal.aborted) {
+        setChartState({
+          role,
+          period,
+          revision,
+          productivity: result.productivity,
+          previous_productivity: result.previous_productivity,
+        });
+      }
+    }).catch(() => {});
     return () => controller.abort();
   }, [client, account.workspaceKey, account.activeSiteId, role, revision, period]);
 
-  const loading = Boolean(account.activeSiteId && (current?.revision !== revision || current.period !== period));
-  const queueOptions = (overview?.queues ?? []).filter(([key]) => key !== 'outstanding_debt');
-  const activeQueue = openQueue || queueOptions.find(([key]) => data?.queues[key] > 0)?.[0] || queueOptions[0]?.[0];
+  const loading = Boolean(account.activeSiteId && current?.revision !== revision);
+  const chartMatch = period === 7
+    ? (data ? { productivity: data.productivity, previous_productivity: data.previous_productivity } : null)
+    : (chartState?.role === role && chartState.period === period && chartState.revision === revision ? chartState : null);
+  const chartLoading = Boolean(data && !chartMatch);
+  const chartDays = chartMatch?.productivity || data?.productivity || [];
+  const chartPrevious = chartMatch ? chartMatch.previous_productivity : data?.previous_productivity;
+  const vnTimeFormatter = useMemo(
+    () => new Intl.DateTimeFormat(messageLocale(), { dateStyle: 'short', timeStyle: 'short', timeZone: 'Asia/Ho_Chi_Minh' }),
+    [],
+  );
+  const formatVnTime = value => (value ? vnTimeFormatter.format(new Date(value)) : '—');
+  const queueOptions = useMemo(
+    () => (overview?.queues ?? []).filter(([key]) => key !== 'outstanding_debt'),
+    [overview],
+  );
+  const validOpenQueue = queueOptions.some(([key]) => key === openQueue) ? openQueue : null;
+  const activeQueue = validOpenQueue || queueOptions.find(([key]) => (data?.queues[key] ?? 0) > 0)?.[0] || queueOptions[0]?.[0];
+
+  const totalPendingWork = useMemo(() => {
+    if (!data?.queues || !overview?.queues) return null;
+    return overview.queues.reduce((sum, [key]) => {
+      if (INFORMATIONAL_KEYS.has(key)) return sum;
+      return sum + Number(data.queues[key] || 0);
+    }, 0);
+  }, [data, overview]);
+
+  const activeQueueCount = useMemo(() => {
+    if (!data?.queues || !overview?.queues) return 0;
+    return overview.queues.filter(([key]) => key !== 'outstanding_debt' && Number(data.queues[key] || 0) > 0).length;
+  }, [data, overview]);
+
+  const groupedQueues = useMemo(() => {
+    const entries = overview?.queues ?? [];
+    const filtered = onlyPending && data?.queues
+      ? entries.filter(([key]) => key === 'outstanding_debt' || Number(data.queues[key] || 0) > 0)
+      : entries;
+    const groups = [];
+    const byName = new Map();
+    for (const entry of filtered) {
+      const groupName = entry[5] || '';
+      if (!byName.has(groupName)) {
+        const bucket = { name: groupName, items: [] };
+        byName.set(groupName, bucket);
+        groups.push(bucket);
+      }
+      byName.get(groupName).items.push(entry);
+    }
+    return groups;
+  }, [overview, onlyPending, data]);
+
   const showTaskQueue = key => {
     setOpenQueue(key);
     const heading = document.getElementById('overview-worklist-heading');
@@ -71,29 +184,78 @@ export function StaffOverview({ account, client, selectedRole, onRoleChange, onN
     heading?.scrollIntoView({ block: 'start' });
   };
   const openRecord = (item, key) => {
-    const [, , , tab, section] = queueOptions.find(([queueKey]) => key === queueKey);
+    const match = queueOptions.find(([queueKey]) => key === queueKey);
+    if (!match) return;
+    const [, , , tab, section] = match;
     if (!tab) setActiveOrder({ id: item.target_id, assignmentId: key === 'my_pending_offers' ? item.id : undefined });
     else if (tab === 'tasks') onOpenRequest(item);
     else if (key === 'fee_publication' && item.building_id) onNavigate(tab, `costs:${item.building_id}:${item.target_id}`);
     else if (key === 'patrol_waiting') onNavigate(tab, `${item.target_id}:${item.id}`);
+    else if (key === 'parcels_pending') onNavigate('parcels', item.target_id);
+    else if (key === 'maintenance_due') onNavigate('maintenance', item.building_id ? `${item.building_id}:${item.target_id}` : item.target_id);
+    else if (key === 'security_incidents_open') onNavigate('security', `incident:${item.target_id}`);
     else onNavigate(tab, section ? `${section}:${item.target_id}` : item.target_id);
   };
+
+  const openQueueModule = key => {
+    const match = queueOptions.find(([queueKey]) => key === queueKey);
+    if (!match) return;
+    const [, , , tab, section] = match;
+    if (tab === 'tasks' && section) onFilterTasks(section);
+    else if (tab && account.menu.includes(tab)) onNavigate(tab, section || '');
+  };
+
+  const priorityItems = Array.isArray(data?.priority_items) ? data.priority_items : [];
+  const criticalCountByQueue = useMemo(() => {
+    const counts = new Map();
+    for (const item of priorityItems) {
+      if (item.urgency === 'critical') {
+        counts.set(item.queue_key, (counts.get(item.queue_key) || 0) + 1);
+      }
+    }
+    return counts;
+  }, [priorityItems]);
 
   return <div className="desktop-page role-overview">
     <header className="overview-hero">
       <div>
         <p className="overview-eyebrow">{copyText('Tổng quan')} <span aria-hidden="true">/</span> {copyText(overview?.roleLabel || 'Nhân viên')}</p>
         <h1>{copyText(overview?.title || 'Không gian làm việc')}</h1>
-        <p className="overview-identity">{account.name}<span aria-hidden="true">·</span><MapPin size={15} aria-hidden="true" />{copyText(account.site)}</p>
+        <p className="overview-identity">
+          {account.name}<span aria-hidden="true">·</span><MapPin size={15} aria-hidden="true" />{copyText(account.site)}
+          {totalPendingWork != null && (
+            <span className="overview-workload-pill" data-has-work={totalPendingWork > 0 ? 'true' : 'false'}>
+              {totalPendingWork > 0
+                ? phrase('{0} việc cần xử lý · {1} nhóm đang có việc', totalPendingWork, activeQueueCount)
+                : copyText('Không có công việc tồn đọng')}
+            </span>
+          )}
+        </p>
         {overview && <p className="overview-responsibility">{copyText(overview.responsibility)}</p>}
       </div>
       <div className="overview-controls">
         {roles.length > 1 && <label>{copyText('Vai trò hiển thị')}
           <select value={role} onChange={event => {
             setOpenQueue(null);
+            setOnlyPending(false);
             onRoleChange(event.target.value);
           }}>
             {roles.map(value => <option key={value} value={value}>{copyText(staffOverviews[value].roleLabel)}</option>)}
+          </select>
+        </label>}
+        {buildings.length > 1 && <label>{copyText('Phạm vi tòa nhà')}
+          <select
+            aria-label={copyText('Phạm vi tòa nhà')}
+            value={selectedBuildingId}
+            onChange={event => {
+              setOpenQueue(null);
+              setSelectedBuildingId(event.target.value);
+            }}
+          >
+            <option value="">{copyText('Tất cả tòa được phân công')}</option>
+            {buildings.map(item => (
+              <option key={item.id} value={item.id}>{item.code} · {item.name}</option>
+            ))}
           </select>
         </label>}
         {overview && account.activeSiteId && <button type="button" className="button-secondary" onClick={refresh} disabled={loading}>
@@ -107,29 +269,195 @@ export function StaffOverview({ account, client, selectedRole, onRoleChange, onN
       </div>
     </header>
 
-    {!account.activeSiteId && <p className="surface overview-status" role="status">{copyText('Chọn khu đô thị đang làm việc để xem Tổng quan.')}</p>}
+    {!account.activeSiteId && (
+      <section className="surface overview-status" role="status">
+        <strong>{copyText('Chưa chọn khu đô thị làm việc')}</strong>
+        <p>{copyText('Chọn khu đô thị ở thanh điều hướng bên trái để tải hàng đợi công việc của bạn.')}</p>
+      </section>
+    )}
     {!overview && account.activeSiteId && <p className="surface overview-status" role="status">{copyText('Tài khoản này chưa được cấp vai trò có trang Tổng quan.')}</p>}
     {overview && account.activeSiteId && <>
-      <section aria-labelledby="overview-queues-heading" aria-busy={Boolean(loading)}>
-        <h2 id="overview-queues-heading">{copyText('Việc cần theo dõi')}</h2>
-        <div className="overview-queues">
-          {overview.queues.map(([key, label, action, tab, section]) => <article key={key} className="surface overview-queue"
-            data-tone={queueTones[key]}>
-            <h3>{copyText(label)}</h3>
-            <strong className="overview-count">{formatQueueValue(key, data?.queues[key])}</strong>
-            {key === 'outstanding_debt' && data?.queues.debtor_accounts != null && <p className="overview-muted">
-              {phrase('{0} tài khoản còn dư nợ', data.queues.debtor_accounts)}
-            </p>}
-            {(!tab || account.menu.includes(tab)) && <button type="button" className="button-text"
-              disabled={(!tab || (tab === 'tasks' && !section)) && !data}
-              aria-controls={tab && !(tab === 'tasks' && !section) ? undefined : 'overview-worklist-heading'}
-              onClick={() => tab === 'tasks' && !section ? showTaskQueue(key)
-                : tab === 'tasks' ? onFilterTasks(section)
-                : tab ? onNavigate(tab, section) : setOpenQueue(key)}>
-              {copyText(action)}<ArrowRight size={16} aria-hidden="true" />
-            </button>}
-          </article>)}
+      {current?.error && data && !loading && (
+        <div className="surface overview-stale-banner" role="alert">
+          <AlertTriangle size={19} aria-hidden="true" />
+          <div>
+            <strong>{phrase('Làm mới chưa thành công · Đang hiển thị số liệu cũ tính đến {0} (Giờ VN)', formatVnTime(data.as_of))}</strong>
+            <p>{errorMessage(current.error)}</p>
+          </div>
+          <button className="button-secondary" type="button" onClick={refresh}>{copyText('Thử lại')}</button>
         </div>
+      )}
+
+      {priorityItems.length > 0 && (
+        <section className="surface overview-priority-strip" aria-labelledby="overview-priority-heading">
+          <div className="overview-priority-head">
+            <div>
+              <h2 id="overview-priority-heading">{copyText('Cần xử lý trước')}</h2>
+              <p>{copyText('Sắp xếp tự động các hồ sơ quá hạn, mức nghiêm trọng cao hoặc đến hạn sớm nhất trong phạm vi của bạn.')}</p>
+            </div>
+            <span className="overview-priority-count">{phrase('{0} việc ưu tiên', priorityItems.length)}</span>
+          </div>
+          <ol className="overview-priority-list">
+            {priorityItems.map(item => {
+              const queueLabel = queueOptions.find(([key]) => key === item.queue_key)?.[1] || '';
+              const deadlineCopy = item.due_at
+                ? phrase('Hạn xử lý {0}', formatVnTime(item.due_at))
+                : phrase('Tiếp nhận {0}', formatVnTime(item.since));
+              const urgencyLabel = item.urgency === 'critical'
+                ? copyText('Quá hạn / Khẩn')
+                : item.urgency === 'high'
+                  ? copyText('Cần ưu tiên')
+                  : copyText('Chờ xử lý');
+              return (
+                <li key={`${item.queue_key}:${item.id}`} className={`overview-priority-item is-${item.urgency || 'normal'}`}>
+                  <div className="overview-priority-main">
+                    <div className="overview-priority-badges">
+                      <span className={`overview-urgency-tag is-${item.urgency || 'normal'}`}>{urgencyLabel}</span>
+                      {queueLabel && <span className="overview-priority-queue-name">{copyText(queueLabel)}</span>}
+                    </div>
+                    <strong>{formatOverviewItemName(item, item.queue_key)}</strong>
+                    <p className="overview-priority-reason">{copyText(item.reason)}</p>
+                    <span className="overview-priority-meta">
+                      {[item.building, deadlineCopy].filter(Boolean).join(' · ')}
+                    </span>
+                  </div>
+                  <button
+                    type="button"
+                    className="button-primary"
+                    onClick={() => openRecord(item, item.queue_key)}
+                  >
+                    {copyText('Mở hồ sơ')}
+                  </button>
+                </li>
+              );
+            })}
+          </ol>
+        </section>
+      )}
+
+      <section aria-labelledby="overview-queues-heading" aria-busy={Boolean(loading)}>
+        <div className="overview-queues-header">
+          <div className="overview-queues-title-row">
+            <h2 id="overview-queues-heading">{copyText('Việc cần theo dõi')}</h2>
+            {data?.as_of && (
+              <span className="overview-asof-stamp">
+                <Clock size={13} aria-hidden="true" />
+                {phrase('Hiện trạng · Tính đến {0} (Giờ VN)', formatVnTime(data.as_of))}
+              </span>
+            )}
+          </div>
+          {overview.queues.length > 4 && data && (
+            <div className="overview-filter-group" role="group" aria-label={copyText('Lọc nhóm công việc')}>
+              <button
+                type="button"
+                className={!onlyPending ? 'button-primary' : 'button-secondary'}
+                aria-pressed={!onlyPending}
+                onClick={() => setOnlyPending(false)}
+              >
+                <ListFilter size={14} aria-hidden="true" />
+                {phrase('Tất cả ({0})', overview.queues.length)}
+              </button>
+              <button
+                type="button"
+                className={onlyPending ? 'button-primary' : 'button-secondary'}
+                aria-pressed={onlyPending}
+                onClick={() => setOnlyPending(true)}
+              >
+                <CheckCircle2 size={14} aria-hidden="true" />
+                {phrase('Đang có việc ({0})', activeQueueCount)}
+              </button>
+            </div>
+          )}
+        </div>
+
+        {groupedQueues.length === 0 ? (
+          <div className="surface overview-status" role="status">
+            <strong>{copyText('Đã xử lý hết công việc tồn đọng trong phạm vi hiện tại.')}</strong>
+            <p className="overview-muted">{copyText('Bạn có thể xóa bộ lọc để xem toàn bộ nhóm theo dõi hoặc mở lịch làm việc cá nhân.')}</p>
+            <div className="overview-empty-actions">
+              {onlyPending && (
+                <button type="button" className="button-secondary" onClick={() => setOnlyPending(false)}>
+                  {copyText('Xóa bộ lọc')}
+                </button>
+              )}
+              {account.menu.includes('schedule') && (
+                <button type="button" className="button-secondary" onClick={() => onNavigate('schedule')}>
+                  {copyText('Mở lịch cá nhân')}
+                </button>
+              )}
+            </div>
+          </div>
+        ) : (
+          <div className="overview-queue-groups" data-dense={overview.queues.length > 6 ? 'true' : 'false'}>
+            {groupedQueues.map(group => {
+              const groupPending = group.items.reduce(
+                (acc, [key]) => acc + (INFORMATIONAL_KEYS.has(key) ? 0 : Number(data?.queues[key] || 0)),
+                0,
+              );
+              return (
+                <div key={group.name || 'default'} className="overview-queue-group">
+                  {group.name && (
+                    <div className="overview-queue-group-heading">
+                      <h3>{copyText(group.name)}</h3>
+                      {data && groupPending > 0 && (
+                        <span className="overview-group-badge">{phrase('{0} cần xử lý', groupPending)}</span>
+                      )}
+                    </div>
+                  )}
+                  <div className="overview-queues">
+                    {group.items.map(([key, label, action, tab, section]) => {
+                      const rawCount = data?.queues[key];
+                      const isEmpty = rawCount == null || (key !== 'outstanding_debt' && Number(rawCount) === 0);
+                      const isSelected = activeQueue === key;
+                      const canInspectInline = key !== 'outstanding_debt';
+                      const criticalInQueue = !isEmpty ? (criticalCountByQueue.get(key) || 0) : 0;
+                      return (
+                        <article
+                          key={key}
+                          className="surface overview-queue"
+                          data-tone={isEmpty ? 'clear' : (queueTones[key] || 'default')}
+                          data-empty={isEmpty ? 'true' : 'false'}
+                          data-selected={isSelected ? 'true' : 'false'}
+                        >
+                          <div className="overview-queue-top">
+                            <h4>{copyText(label)}</h4>
+                            {canInspectInline && data && Number(rawCount || 0) > 0 && (
+                              <button
+                                type="button"
+                                className="overview-queue-peek"
+                                onClick={() => showTaskQueue(key)}
+                                title={copyText('Xem danh sách ngay bên dưới')}
+                              >
+                                {copyText('Xem nhanh')}
+                              </button>
+                            )}
+                          </div>
+                          <strong className="overview-count">{formatQueueValue(key, rawCount)}</strong>
+                          {criticalInQueue > 0 && (
+                            <span className="overview-queue-subnote is-urgent">
+                              {phrase('Ít nhất {0} hồ sơ quá hạn / khẩn', criticalInQueue)}
+                            </span>
+                          )}
+                          {key === 'outstanding_debt' && data?.queues.debtor_accounts != null && <p className="overview-muted">
+                            {phrase('{0} tài khoản còn dư nợ', data.queues.debtor_accounts)}
+                          </p>}
+                          {(!tab || account.menu.includes(tab)) && <button type="button" className="button-text"
+                            disabled={(!tab || (tab === 'tasks' && !section)) && !data}
+                            aria-controls={tab && !(tab === 'tasks' && !section) ? undefined : 'overview-worklist-heading'}
+                            onClick={() => tab === 'tasks' && !section ? showTaskQueue(key)
+                              : tab === 'tasks' ? onFilterTasks(section)
+                              : tab ? onNavigate(tab, section) : setOpenQueue(key)}>
+                            {copyText(action)}<ArrowRight size={16} aria-hidden="true" />
+                          </button>}
+                        </article>
+                      );
+                    })}
+                  </div>
+                </div>
+              );
+            })}
+          </div>
+        )}
       </section>
       <div className="overview-body">
         <div className="overview-main">
@@ -140,14 +468,23 @@ export function StaffOverview({ account, client, selectedRole, onRoleChange, onN
               else if (role === 'technician') setActiveOrder({ id: item.target_id });
               else onNavigate(role, role === 'security' ? `${item.target_id}:${item.id}` : item.target_id);
             }} />}
+          {chartDays.length > 0 && <OverviewProductivity key={`productivity:${role}`} outcomes={overview.outcomes}
+            days={chartDays} previous={chartPrevious} period={period}
+            onPeriodChange={setPeriod} loading={chartLoading || loading} />}
           {data && activeQueue && <OverviewQueue key={`queue:${role}`} client={client} role={role} queues={queueOptions}
             counts={data.queues} activeKey={activeQueue} onSelect={setOpenQueue} asOf={data.as_of}
-            revision={revision} onOpenRecord={openRecord} />}
-          {data?.productivity.length > 0 && <OverviewProductivity key={`productivity:${role}`} outcomes={overview.outcomes}
-            days={data.productivity} previous={data.previous_productivity} period={period}
-            onPeriodChange={setPeriod} loading={loading} />}
-          {loading && !data && <p role="status" className="surface overview-status">{copyText('Đang tải số liệu Tổng quan…')}</p>}
-          {current?.error && !loading && <div className="surface overview-status" role="alert">
+            revision={revision} buildingId={selectedBuildingId} onOpenRecord={openRecord} onOpenModule={openQueueModule} />}
+          {loading && !data && (
+            <div role="status" aria-busy="true" className="surface overview-status overview-loading-skeleton">
+              <span>{copyText('Đang tải số liệu Tổng quan…')}</span>
+              <div className="overview-skeleton-bars" aria-hidden="true">
+                <span />
+                <span />
+                <span />
+              </div>
+            </div>
+          )}
+          {current?.error && !data && !loading && <div className="surface overview-status" role="alert">
             <strong>{copyText('Không tải được số liệu Tổng quan.')}</strong>
             <p>{errorMessage(current.error)}</p>
             <button className="button-secondary" type="button" onClick={refresh}>{copyText('Thử lại')}</button>

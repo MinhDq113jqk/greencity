@@ -19,15 +19,16 @@ from app.services.r2 import require_version, utc_now
 EXEC_MANAGEMENT = ('admin', 'director')
 PROJECT_ROLES = (*EXEC_MANAGEMENT, 'technical_lead')
 PROJECT_SETTLEMENT_ROLES = (*EXEC_MANAGEMENT, 'accountant', 'technical_lead')
-COMMERCIAL_ROLES = (*EXEC_MANAGEMENT, 'accountant')
-ROLES = (*EXEC_MANAGEMENT, 'accountant', 'technical_lead')
+COMMERCIAL_SPACE_ROLES = (*EXEC_MANAGEMENT, 'commercial_manager')
+COMMERCIAL_ROLES = (*EXEC_MANAGEMENT, 'accountant', 'commercial_manager')
+ROLES = (*EXEC_MANAGEMENT, 'accountant', 'technical_lead', 'commercial_manager')
 RECORDS = {
     'INSURANCE_POLICY': (s.InsurancePolicy, EXEC_MANAGEMENT), 'INSURANCE_CLAIM': (s.InsuranceClaim, EXEC_MANAGEMENT),
     'PROJECT': (s.Project, PROJECT_ROLES), 'PROJECT_CHANGE': (s.ProjectChange, PROJECT_ROLES),
     'PROJECT_ACCEPTANCE': (s.ProjectAcceptance, PROJECT_ROLES), 'PROJECT_HANDOVER': (s.ProjectHandover, PROJECT_ROLES),
     'PROJECT_PROGRESS': (s.ProjectProgress, PROJECT_ROLES), 'PROJECT_DEFECT_RESOLUTION': (s.ProjectDefectResolution, PROJECT_ROLES),
     'PROJECT_SETTLEMENT': (s.ProjectSettlement, PROJECT_SETTLEMENT_ROLES),
-    'COMMERCIAL_SPACE': (s.CommercialSpace, EXEC_MANAGEMENT), 'COMMERCIAL_PROPOSAL': (s.CommercialProposal, COMMERCIAL_ROLES),
+    'COMMERCIAL_SPACE': (s.CommercialSpace, COMMERCIAL_SPACE_ROLES), 'COMMERCIAL_PROPOSAL': (s.CommercialProposal, COMMERCIAL_ROLES),
     'COMMERCIAL_LEASE': (s.CommercialLease, COMMERCIAL_ROLES), 'LEASE_AMENDMENT': (s.LeaseAmendment, COMMERCIAL_ROLES),
     'COMMERCIAL_CHARGE': (s.CommercialCharge, FINANCIAL), 'COMMERCIAL_MOVEMENT': (s.CommercialMovement, FINANCIAL),
     'ENERGY_TARGET': (s.EnergyTarget, TECHNICAL), 'ENERGY_REPORT': (s.EnergyReport, TECHNICAL),
@@ -210,11 +211,14 @@ def validate(session, context, row):
         if kind == 'LEASE_AMENDMENT':
             lease = ref(session, context, row, d['lease_id'], 'COMMERCIAL_LEASE', ('APPROVED', 'IN_PROGRESS'))
             require_version(lease.version, d['expected_lease_version'])
-            if d['space_id'] != lease.data['agreement']['space_id']:
+            a = lease.data['agreement']
+            if d['space_id'] != a['space_id']:
                 fail('ERR-LEASE-SPACE', 'Phụ lục phải giữ vị trí khai thác nguồn.')
+            norm_ref = lambda v: ''.join(ch for ch in str(v or '').strip().upper() if ch.isalnum())
+            if d.get('party_kind') != a.get('party_kind') or norm_ref(d.get('legal_reference')) != norm_ref(a.get('legal_reference')):
+                fail('ERR-LEASE-PARTY', 'Phụ lục phải giữ nguyên loại và mã định danh pháp lý/MST của bên thuê nguồn.')
             if d['operation'] in ('AMEND','RENEW'):
                 check_space_overlap(session, context, row, d, lease.id)
-                a = lease.data['agreement']
                 if d['operation']=='RENEW' and d['starts_on'] != a['ends_on']:
                     fail('ERR-LEASE-RENEWAL', 'Kỳ gia hạn phải nối tiếp sau kỳ hợp đồng nguồn.')
                 if d['operation']=='AMEND' and not a['starts_on'] <= d['starts_on'] < a['ends_on']:
@@ -350,6 +354,8 @@ def approve(session, context, row):
             lease.data = {**lease.data,'closed_on':d['ends_on'],'return_condition':d['return_condition'],'closure_record_id':str(row.id)}
         else:
             agreement = {k: d[k] for k in s.CommercialProposal.model_fields}
+            agreement['party_kind'] = lease.data['agreement']['party_kind']
+            agreement['legal_reference'] = lease.data['agreement']['legal_reference']
             # Keep obligations already issued immutable; amended prices affect future periods only.
             if any(l.ends_on.isoformat() > d['starts_on'] for l in session.scalars(select(CommercialLedger).where(CommercialLedger.contract_id == lease.id, CommercialLedger.kind != 'DEPOSIT'))):
                 fail('ERR-LEASE-AMENDMENT', 'Phụ lục không được thay kỳ phí đã phát hành.')

@@ -5,6 +5,7 @@ import './StaffProvisioningPanel.css';
 
 const root = '/staff-provisioning';
 const roles = {
+  commercial_manager: 'Phòng Kinh doanh',
   cskh: 'Chăm sóc khách hàng', accountant: 'Kế toán', technical_lead: 'Trưởng kỹ thuật',
   technician: 'Kỹ thuật viên', security: 'An ninh', cleaning: 'Vệ sinh môi trường',
 };
@@ -257,6 +258,56 @@ export function initialStaffActivation() {
     identifier: /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(identifier) ? identifier : '',
     token: /^[A-Za-z0-9_\-]{32,200}$/.test(token) ? token : '',
   };
+}
+
+export function initialMerchantActivation() {
+  const fragment = globalThis.location?.hash || '';
+  if (!fragment.startsWith('#/merchant-activation?')) return null;
+  const params = new URLSearchParams(fragment.slice(fragment.indexOf('?') + 1));
+  const identifier = params.get('invitation') || '';
+  const token = params.get('token') || '';
+  return {
+    identifier: /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(identifier) ? identifier : '',
+    token: /^[A-Za-z0-9_\-]{32,200}$/.test(token) ? token : '',
+  };
+}
+
+export function MerchantInvitationActivation({ client, initial }) {
+  const [result, setResult] = useState(null);
+  const [state, setState] = useState({});
+  const [mismatch, setMismatch] = useState(false);
+  if (result) return <div className="staff-provisioning-stack" role="status">
+    <p>{copyText('Đã kích hoạt tài khoản kinh doanh và liên kết cơ sở thành công. Dùng tên đăng nhập và mật khẩu vừa đặt để vào Cổng Đơn vị kinh doanh.')}</p>
+    {result.username && <Field label="Tên đăng nhập đơn vị kinh doanh" readOnly value={result.username} />}
+  </div>;
+  return <form className="portal-form staff-provisioning-stack" onSubmit={async event => {
+    event.preventDefault();
+    if (state.loading) return;
+    const values = Object.fromEntries(new FormData(event.currentTarget));
+    setMismatch(values.password !== values.confirm);
+    if (values.password !== values.confirm) return;
+    let identifier = (values.identifier || '').trim();
+    let token = (values.token || '').trim();
+    if (identifier.includes(':') && !token) {
+      const [idPart, tokenPart] = identifier.split(':', 2);
+      identifier = idPart.trim();
+      token = (tokenPart || '').trim();
+    }
+    setState({ loading: true });
+    try { setResult(await client.acceptInvitation(identifier, token, values.password)); setState({}); }
+    catch (error) { setState({ error }); }
+  }}>
+    <p className="context-note">{copyText('Nhập Mã lời mời và Mã kích hoạt nhận trực tiếp trên Phiếu bàn giao tại quầy Phòng Kinh doanh.')}</p>
+    <State state={state} />
+    {mismatch && <p role="alert">{copyText('Mật khẩu nhập lại chưa khớp.')}</p>}
+    {initial?.identifier ? <input type="hidden" name="identifier" value={initial.identifier} />
+      : <Field label="Mã phiếu lời mời kinh doanh" name="identifier" required maxLength={250} />}
+    {initial?.token ? <input type="hidden" name="token" value={initial.token} />
+      : <Field label="Mã kích hoạt nhận tại quầy" name="token" type="password" autoComplete="off" minLength={32} maxLength={200} required />}
+    <Field label="Mật khẩu mới" name="password" type="password" autoComplete="new-password" minLength={12} maxLength={128} required />
+    <Field label="Nhập lại mật khẩu" name="confirm" type="password" autoComplete="new-password" minLength={12} maxLength={128} required />
+    <button type="submit" className="button-primary" disabled={state.loading}>{copyText('Kích hoạt tài khoản kinh doanh')}</button>
+  </form>;
 }
 
 export function StaffInvitationActivation({ client, initial }) {

@@ -1,5 +1,5 @@
 from app.services.sad_completion import sla_deadline
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, datetime, time, timedelta, timezone
 from uuid import UUID
 
 from fastapi import APIRouter, Depends, Query, Request, Response
@@ -10,7 +10,7 @@ from app.api.assistant import consume_request_budget
 from app.core.exceptions import AppError
 from app.core.policy import UserContext, get_current_user_context, scope_not_found
 from app.models.platform import AuditEvent, DomainEvent, NotificationReadModel
-from app.models.billing import ArLedgerEntry, BillingAccount
+from app.models.billing import ArLedgerEntry, BillingAccount, BillingInvoice, Payment, PaymentAllocation
 from app.models.financial_control import FinanceCommand
 from app.models.building import Building
 from app.models.maintenance import MaintenanceOccurrence, MaintenancePlan
@@ -19,9 +19,12 @@ from app.models.service import ServiceCategory, ServiceRequest, WorkOrder
 from app.schemas.r5 import (
     AuditEventListResponse,
     AuditEventView,
+    DashboardBuildingOption,
     DashboardDrillDownItem,
     DashboardDrillDownResponse,
     DashboardMetric,
+    DashboardPreviousSnapshot,
+    DashboardTrendPoint,
     DashboardView,
     DeliveryStatus,
     NotificationListResponse,
@@ -160,13 +163,43 @@ def _open_dashboard_requests(session, context: UserContext, as_of: datetime, bui
     return [record for record in records if record.id not in inactive]
 
 
+def _open_dashboard_request_count(session, context: UserContext, as_of: datetime, building_id=None) -> int:
+    request_ids = list(session.scalars(select(ServiceRequest.id).where(
+        *_dashboard_scope(context, ServiceRequest, building_id),
+        ServiceRequest.sla_started_at <= as_of,
+        or_(ServiceRequest.resolved_at.is_(None), ServiceRequest.resolved_at > as_of),
+        or_(ServiceRequest.closed_at.is_(None), ServiceRequest.closed_at > as_of),
+    )).all())
+    if not request_ids:
+        return 0
+    inactive = _inactive_requests_at(session, context, as_of, request_ids)
+    return len(request_ids) - len(inactive)
+
+
 def _dashboard_requests(session, context: UserContext, as_of: datetime, building_id=None) -> list[ServiceRequest]:
-    return [record for record in _open_dashboard_requests(session, context, as_of, building_id)
-            if sla_deadline(record, as_of=as_of) <= as_of]
+    # Mathematical lower bound: sla_deadline(record) >= sla_started_at + sla_duration_minutes
+    # because working hours <= 24h/day and pauses only extend the deadline.
+    min_elapsed_deadline = ServiceRequest.sla_started_at + func.make_interval(
+        0, 0, 0, 0, 0, ServiceRequest.sla_duration_minutes,
+    )
+    candidates = session.scalars(select(ServiceRequest).where(
+        *_dashboard_scope(context, ServiceRequest, building_id),
+        ServiceRequest.sla_started_at <= as_of,
+        min_elapsed_deadline <= as_of,
+        or_(ServiceRequest.resolved_at.is_(None), ServiceRequest.resolved_at > as_of),
+        or_(ServiceRequest.closed_at.is_(None), ServiceRequest.closed_at > as_of),
+    )).all()
+    if not candidates:
+        return []
+    inactive = _inactive_requests_at(session, context, as_of, [record.id for record in candidates])
+    return [
+        record for record in candidates
+        if record.id not in inactive and sla_deadline(record, as_of=as_of) <= as_of
+    ]
 
 
-def _dashboard_maintenance(session, context: UserContext, as_of: datetime, building_id=None):
-    return session.execute(select(MaintenanceOccurrence, MaintenancePlan).join(
+def _dashboard_maintenance_query(context: UserContext, as_of: datetime, building_id=None):
+    return select(MaintenanceOccurrence, MaintenancePlan).join(
         MaintenancePlan, MaintenancePlan.id == MaintenanceOccurrence.plan_id,
     ).where(
         *_dashboard_scope(context, MaintenanceOccurrence, building_id),
@@ -174,7 +207,11 @@ def _dashboard_maintenance(session, context: UserContext, as_of: datetime, build
         MaintenanceOccurrence.created_at <= as_of,
         MaintenanceOccurrence.due_at <= as_of,
         or_(MaintenanceOccurrence.completed_at.is_(None), MaintenanceOccurrence.completed_at > as_of),
-    ).order_by(MaintenanceOccurrence.due_at, MaintenanceOccurrence.id)).all()
+    ).order_by(MaintenanceOccurrence.due_at, MaintenanceOccurrence.id)
+
+
+def _dashboard_maintenance(session, context: UserContext, as_of: datetime, building_id=None):
+    return session.execute(_dashboard_maintenance_query(context, as_of, building_id)).all()
 
 
 def _cleaning_rework_query(context: UserContext, as_of: datetime, building_id):
@@ -212,25 +249,284 @@ def _weekly_cleaning_request_rework(context, cutoff, building_id):
     )).where(*_dashboard_scope(context, ServiceRequest, building_id))
 
 
-def _dashboard_incidents(session, context: UserContext, as_of: datetime, building_id=None) -> list[SecurityIncident]:
-    return session.scalars(select(SecurityIncident).where(
+def _dashboard_incidents_query(context: UserContext, as_of: datetime, building_id=None):
+    return select(SecurityIncident).where(
         *_dashboard_scope(context, SecurityIncident, building_id),
         SecurityIncident.created_at <= as_of,
         or_(SecurityIncident.resolved_at.is_(None), SecurityIncident.resolved_at > as_of),
         or_(SecurityIncident.closed_at.is_(None), SecurityIncident.closed_at > as_of),
-    ).order_by(SecurityIncident.occurred_at, SecurityIncident.id)).all()
+    ).order_by(SecurityIncident.occurred_at, SecurityIncident.id)
 
 
-def _dashboard_debt(session, context: UserContext, as_of: datetime, building_id=None):
+def _dashboard_incidents(session, context: UserContext, as_of: datetime, building_id=None) -> list[SecurityIncident]:
+    return session.scalars(_dashboard_incidents_query(context, as_of, building_id)).all()
+
+
+def _dashboard_debt_query(context: UserContext, as_of: datetime, building_id=None):
     balance = func.sum(ArLedgerEntry.debit_vnd - ArLedgerEntry.credit_vnd).label("balance_vnd")
-    return session.execute(select(BillingAccount, balance).join(
+    return select(BillingAccount, balance).join(
         ArLedgerEntry, ArLedgerEntry.billing_account_id == BillingAccount.id,
     ).where(
         *_dashboard_scope(context, ArLedgerEntry, building_id),
         ArLedgerEntry.effective_at <= as_of,
     ).group_by(BillingAccount.id).having(balance > 0).order_by(
         BillingAccount.account_number, BillingAccount.id,
-    )).all()
+    )
+
+
+def _dashboard_debt(session, context: UserContext, as_of: datetime, building_id=None):
+    return session.execute(_dashboard_debt_query(context, as_of, building_id)).all()
+
+
+VN_DASHBOARD_TZ = timezone(timedelta(hours=7))
+
+
+def _dashboard_maintenance_count(session, context: UserContext, as_of: datetime, building_id=None) -> int:
+    return int(session.scalar(select(func.count(MaintenanceOccurrence.id)).join(
+        MaintenancePlan, MaintenancePlan.id == MaintenanceOccurrence.plan_id,
+    ).where(
+        *_dashboard_scope(context, MaintenanceOccurrence, building_id),
+        MaintenancePlan.created_at <= as_of,
+        MaintenanceOccurrence.created_at <= as_of,
+        MaintenanceOccurrence.due_at <= as_of,
+        or_(MaintenanceOccurrence.completed_at.is_(None), MaintenanceOccurrence.completed_at > as_of),
+    )) or 0)
+
+
+def _dashboard_maintenance_pair_counts(
+    session, context: UserContext, as_of: datetime, prev_as_of: datetime, building_id=None,
+) -> tuple[int, int]:
+    curr_cond = or_(MaintenanceOccurrence.completed_at.is_(None), MaintenanceOccurrence.completed_at > as_of)
+    prev_cond = and_(
+        MaintenancePlan.created_at <= prev_as_of,
+        MaintenanceOccurrence.created_at <= prev_as_of,
+        MaintenanceOccurrence.due_at <= prev_as_of,
+        or_(MaintenanceOccurrence.completed_at.is_(None), MaintenanceOccurrence.completed_at > prev_as_of),
+    )
+    curr, prev = session.execute(
+        select(
+            func.count(MaintenanceOccurrence.id).filter(curr_cond),
+            func.count(MaintenanceOccurrence.id).filter(prev_cond),
+        )
+        .join(MaintenancePlan, MaintenancePlan.id == MaintenanceOccurrence.plan_id)
+        .where(
+            *_dashboard_scope(context, MaintenanceOccurrence, building_id),
+            MaintenancePlan.created_at <= as_of,
+            MaintenanceOccurrence.created_at <= as_of,
+            MaintenanceOccurrence.due_at <= as_of,
+            or_(MaintenanceOccurrence.completed_at.is_(None), MaintenanceOccurrence.completed_at > prev_as_of),
+        )
+    ).one()
+    return int(curr or 0), int(prev or 0)
+
+
+def _dashboard_cleaning_count(session, context: UserContext, as_of: datetime, building_id=None) -> int:
+    return int(session.scalar(
+        select(func.count()).select_from(_cleaning_rework_query(context, as_of, building_id).subquery())
+    ) or 0)
+
+
+def _dashboard_cleaning_pair_counts(
+    session, context: UserContext, as_of: datetime, prev_as_of: datetime, building_id=None,
+) -> tuple[int, int]:
+    curr, prev = session.execute(
+        _cleaning_rework_query(context, as_of, building_id).with_only_columns(
+            func.count(CleaningTask.id),
+            func.count(CleaningTask.id).filter(CleaningTask.submitted_at <= prev_as_of),
+        )
+    ).one()
+    return int(curr or 0), int(prev or 0)
+
+
+def _dashboard_incidents_counts(session, context: UserContext, as_of: datetime, building_id=None) -> tuple[int, int]:
+    total, high = session.execute(select(
+        func.count(SecurityIncident.id),
+        func.count(SecurityIncident.id).filter(SecurityIncident.severity.in_(("HIGH", "CRITICAL"))),
+    ).where(
+        *_dashboard_scope(context, SecurityIncident, building_id),
+        SecurityIncident.created_at <= as_of,
+        or_(SecurityIncident.resolved_at.is_(None), SecurityIncident.resolved_at > as_of),
+        or_(SecurityIncident.closed_at.is_(None), SecurityIncident.closed_at > as_of),
+    )).one()
+    return int(total or 0), int(high or 0)
+
+
+def _dashboard_incidents_pair_counts(
+    session, context: UserContext, as_of: datetime, prev_as_of: datetime, building_id=None,
+) -> tuple[int, int, int]:
+    curr_open = and_(
+        or_(SecurityIncident.resolved_at.is_(None), SecurityIncident.resolved_at > as_of),
+        or_(SecurityIncident.closed_at.is_(None), SecurityIncident.closed_at > as_of),
+    )
+    prev_open = and_(
+        SecurityIncident.created_at <= prev_as_of,
+        or_(SecurityIncident.resolved_at.is_(None), SecurityIncident.resolved_at > prev_as_of),
+        or_(SecurityIncident.closed_at.is_(None), SecurityIncident.closed_at > prev_as_of),
+    )
+    total, high, prev_total = session.execute(
+        select(
+            func.count(SecurityIncident.id).filter(curr_open),
+            func.count(SecurityIncident.id).filter(and_(curr_open, SecurityIncident.severity.in_(("HIGH", "CRITICAL")))),
+            func.count(SecurityIncident.id).filter(prev_open),
+        ).where(
+            *_dashboard_scope(context, SecurityIncident, building_id),
+            SecurityIncident.created_at <= as_of,
+            or_(SecurityIncident.resolved_at.is_(None), SecurityIncident.resolved_at > prev_as_of),
+            or_(SecurityIncident.closed_at.is_(None), SecurityIncident.closed_at > prev_as_of),
+        )
+    ).one()
+    return int(total or 0), int(high or 0), int(prev_total or 0)
+
+
+def _dashboard_debt_summary(session, context: UserContext, as_of: datetime, building_id=None) -> tuple[int, int]:
+    balance = func.sum(ArLedgerEntry.debit_vnd - ArLedgerEntry.credit_vnd).label("balance_vnd")
+    debt_sub = select(balance).where(
+        *_dashboard_scope(context, ArLedgerEntry, building_id),
+        ArLedgerEntry.effective_at <= as_of,
+    ).group_by(ArLedgerEntry.billing_account_id).having(balance > 0).subquery()
+    total_vnd, account_count = session.execute(
+        select(func.coalesce(func.sum(debt_sub.c.balance_vnd), 0), func.count()).select_from(debt_sub)
+    ).one()
+    return int(total_vnd or 0), int(account_count or 0)
+
+
+def _dashboard_debt_pair_summary(
+    session, context: UserContext, as_of: datetime, prev_as_of: datetime, building_id=None,
+) -> tuple[int, int, int]:
+    curr_bal = func.sum(ArLedgerEntry.debit_vnd - ArLedgerEntry.credit_vnd).label("curr_bal")
+    prev_bal = func.coalesce(
+        func.sum(ArLedgerEntry.debit_vnd - ArLedgerEntry.credit_vnd).filter(ArLedgerEntry.effective_at <= prev_as_of),
+        0,
+    ).label("prev_bal")
+    acct_sub = (
+        select(curr_bal, prev_bal)
+        .where(*_dashboard_scope(context, ArLedgerEntry, building_id), ArLedgerEntry.effective_at <= as_of)
+        .group_by(ArLedgerEntry.billing_account_id)
+        .subquery()
+    )
+    curr_vnd, curr_count, prev_vnd = session.execute(
+        select(
+            func.coalesce(func.sum(case((acct_sub.c.curr_bal > 0, acct_sub.c.curr_bal), else_=0)), 0),
+            func.count().filter(acct_sub.c.curr_bal > 0),
+            func.coalesce(func.sum(case((acct_sub.c.prev_bal > 0, acct_sub.c.prev_bal), else_=0)), 0),
+        ).select_from(acct_sub)
+    ).one()
+    return int(curr_vnd or 0), int(curr_count or 0), int(prev_vnd or 0)
+
+
+def _dashboard_overdue_invoices_query(context: UserContext, as_of: datetime, building_id=None):
+    cutoff_date = as_of.astimezone(VN_DASHBOARD_TZ).date()
+    allocated = (
+        select(func.coalesce(func.sum(PaymentAllocation.amount_vnd), 0))
+        .select_from(PaymentAllocation)
+        .join(Payment, Payment.id == PaymentAllocation.payment_id)
+        .where(
+            PaymentAllocation.billing_invoice_id == BillingInvoice.id,
+            PaymentAllocation.created_at <= as_of,
+            Payment.status != "REVERSED",
+        )
+        .correlate(BillingInvoice)
+        .scalar_subquery()
+    )
+    unpaid_vnd = (BillingInvoice.total_vnd - allocated).label("unpaid_vnd")
+    return (
+        select(BillingInvoice, unpaid_vnd)
+        .where(
+            *_dashboard_scope(context, BillingInvoice, building_id),
+            BillingInvoice.created_at <= as_of,
+            BillingInvoice.status != "DRAFT",
+            or_(BillingInvoice.voided_at.is_(None), BillingInvoice.voided_at > as_of),
+            BillingInvoice.issued_on.is_not(None),
+            BillingInvoice.issued_on <= cutoff_date,
+            BillingInvoice.due_on.is_not(None),
+            BillingInvoice.due_on < cutoff_date,
+            BillingInvoice.total_vnd > allocated,
+        )
+        .order_by(BillingInvoice.due_on, BillingInvoice.invoice_number, BillingInvoice.id)
+    )
+
+
+def _dashboard_overdue_invoices_summary(
+    session, context: UserContext, as_of: datetime, building_id=None,
+) -> tuple[int, int]:
+    sub = _dashboard_overdue_invoices_query(context, as_of, building_id).order_by(None).subquery()
+    total_vnd, inv_count = session.execute(
+        select(func.coalesce(func.sum(sub.c.unpaid_vnd), 0), func.count()).select_from(sub)
+    ).one()
+    return int(total_vnd or 0), int(inv_count or 0)
+
+
+def _vn_day_expr(column):
+    return func.date(func.timezone("Asia/Ho_Chi_Minh", column))
+
+
+def _dashboard_7d_trend(
+    session, context: UserContext, as_of: datetime, building_id=None,
+) -> list[DashboardTrendPoint]:
+    end_day = as_of.astimezone(VN_DASHBOARD_TZ).date()
+    days = [end_day - timedelta(days=offset) for offset in range(6, -1, -1)]
+    window_start = datetime.combine(days[0], time.min, tzinfo=VN_DASHBOARD_TZ).astimezone(UTC)
+
+    opened_day = _vn_day_expr(ServiceRequest.created_at)
+    opened_map = dict(session.execute(
+        select(opened_day, func.count(ServiceRequest.id))
+        .where(
+            *_dashboard_scope(context, ServiceRequest, building_id),
+            ServiceRequest.created_at >= window_start,
+            ServiceRequest.created_at <= as_of,
+        )
+        .group_by(opened_day)
+    ).all())
+
+    resolved_day = _vn_day_expr(ServiceRequest.resolved_at)
+    resolved_map = dict(session.execute(
+        select(resolved_day, func.count(ServiceRequest.id))
+        .where(
+            *_dashboard_scope(context, ServiceRequest, building_id),
+            ServiceRequest.created_at <= as_of,
+            ServiceRequest.resolved_at.is_not(None),
+            ServiceRequest.resolved_at >= window_start,
+            ServiceRequest.resolved_at <= as_of,
+        )
+        .group_by(resolved_day)
+    ).all())
+
+    incident_day = _vn_day_expr(SecurityIncident.occurred_at)
+    incident_map = dict(session.execute(
+        select(incident_day, func.count(SecurityIncident.id))
+        .where(
+            *_dashboard_scope(context, SecurityIncident, building_id),
+            SecurityIncident.created_at <= as_of,
+            SecurityIncident.occurred_at >= window_start,
+            SecurityIncident.occurred_at <= as_of,
+        )
+        .group_by(incident_day)
+    ).all())
+
+    rework_day = _vn_day_expr(CleaningTask.submitted_at)
+    rework_map = dict(session.execute(
+        _cleaning_rework_query(context, as_of, building_id)
+        .where(CleaningTask.submitted_at >= window_start)
+        .with_only_columns(rework_day, func.count(CleaningTask.id))
+        .group_by(rework_day)
+    ).all())
+
+    return [
+        DashboardTrendPoint(
+            date=day,
+            requests_opened=int(opened_map.get(day, 0) or 0),
+            requests_resolved=int(resolved_map.get(day, 0) or 0),
+            incidents_opened=int(incident_map.get(day, 0) or 0),
+            cleaning_reworks=int(rework_map.get(day, 0) or 0),
+        )
+        for day in days
+    ]
+
+
+def _paginate_select(session, stmt, offset: int, page_size: int) -> tuple[int, list]:
+    total = int(session.scalar(select(func.count()).select_from(stmt.order_by(None).subquery())) or 0)
+    rows = session.execute(stmt.offset(offset).limit(page_size)).all() if offset < total else []
+    return total, rows
 
 
 def _weekly_requests(context, cutoff, building_id):
@@ -280,10 +576,20 @@ def get_staff_overview(
     request: Request,
     role: OverviewRole,
     period: OverviewPeriod = "7",
+    chart_only: bool = False,
+    building_id: UUID | None = None,
     current_user: UserContext = Depends(get_current_user_context),
 ):
     with request.app.state.database.get_session() as session:
-        return build_staff_overview(session, current_user, role, datetime.now(UTC), int(period))
+        return build_staff_overview(
+            session,
+            current_user,
+            role,
+            datetime.now(UTC),
+            int(period),
+            chart_only=chart_only,
+            building_id=building_id,
+        )
 
 
 @router.get("/staff/overview/queues/{key}", response_model=StaffQueue)
@@ -293,10 +599,13 @@ def get_staff_overview_queue(
     role: OverviewRole,
     page: int = Query(default=1, ge=1, le=10000),
     page_size: int = Query(default=5, ge=1, le=20),
+    building_id: UUID | None = None,
     current_user: UserContext = Depends(get_current_user_context),
 ):
     with request.app.state.database.get_session() as session:
-        return build_staff_queue(session, current_user, role, key, page, page_size, datetime.now(UTC))
+        return build_staff_queue(
+            session, current_user, role, key, page, page_size, datetime.now(UTC), building_id=building_id,
+        )
 
 
 @router.get("/ai/staff/recommended-queue", response_model=RecommendedQueue)
@@ -314,32 +623,91 @@ def get_recommended_queue(
         return build_recommended_queue(session, current_user, role, now, limit)
 
 
-@router.get("/dashboard", response_model=DashboardView)
+@router.get("/dashboard", response_model=DashboardView, response_model_exclude_none=True)
 def get_dashboard(
     request: Request,
     as_of: datetime = Query(...),
+    building_id: UUID | None = None,
+    include_context: bool = False,
     current_user: UserContext = Depends(get_current_user_context),
 ):
     """Read-only R5 CAP-BI summary; all values share the same cutoff."""
     current_user.assert_role(*DASHBOARD_READ_ROLES)
     as_of = _as_of_utc(as_of)
     with request.app.state.database.get_session() as session:
-        requests = _dashboard_requests(session, current_user, as_of)
-        maintenance = _dashboard_maintenance(session, current_user, as_of)
-        cleaning = _dashboard_cleaning(session, current_user, as_of)
-        incidents = _dashboard_incidents(session, current_user, as_of)
-        debt = _dashboard_debt(session, current_user, as_of)
+        if building_id is not None:
+            building_scope(session, current_user, building_id, DASHBOARD_READ_ROLES)
+        sla_overdue_count = len(_dashboard_requests(session, current_user, as_of, building_id))
+
+        if not include_context:
+            maintenance_due_count = _dashboard_maintenance_count(session, current_user, as_of, building_id)
+            cleaning_rework_count = _dashboard_cleaning_count(session, current_user, as_of, building_id)
+            open_incident_count, _ = _dashboard_incidents_counts(session, current_user, as_of, building_id)
+            ar_debt_vnd, _ = _dashboard_debt_summary(session, current_user, as_of, building_id)
+            return DashboardView(
+                as_of=as_of,
+                sla_overdue_count=sla_overdue_count,
+                maintenance_due_count=maintenance_due_count,
+                cleaning_rework_count=cleaning_rework_count,
+                open_incident_count=open_incident_count,
+                ar_debt_vnd=ar_debt_vnd,
+                building_id=building_id,
+            )
+
+        previous_as_of = as_of - timedelta(days=7)
+        open_request_count = _open_dashboard_request_count(session, current_user, as_of, building_id)
+        prev_sla_overdue = len(_dashboard_requests(session, current_user, previous_as_of, building_id))
+        maintenance_due_count, prev_maintenance = _dashboard_maintenance_pair_counts(
+            session, current_user, as_of, previous_as_of, building_id,
+        )
+        cleaning_rework_count, prev_cleaning = _dashboard_cleaning_pair_counts(
+            session, current_user, as_of, previous_as_of, building_id,
+        )
+        open_incident_count, high_incident_count, prev_incidents = _dashboard_incidents_pair_counts(
+            session, current_user, as_of, previous_as_of, building_id,
+        )
+        ar_debt_vnd, debtor_account_count, prev_debt = _dashboard_debt_pair_summary(
+            session, current_user, as_of, previous_as_of, building_id,
+        )
+        overdue_invoice_debt_vnd, overdue_invoice_count = _dashboard_overdue_invoices_summary(
+            session, current_user, as_of, building_id,
+        )
+        trend = _dashboard_7d_trend(session, current_user, as_of, building_id)
+        site_id = current_user.assert_active_site()
+        building_rows = session.scalars(select(Building).where(Building.site_id == site_id).order_by(Building.code, Building.id))
+        buildings = [
+            DashboardBuildingOption(id=row.id, code=row.code, name=row.name)
+            for row in building_rows
+            if current_user.matching_grants(DASHBOARD_READ_ROLES, row.id)
+        ]
+
         return DashboardView(
             as_of=as_of,
-            sla_overdue_count=len(requests),
-            maintenance_due_count=len(maintenance),
-            cleaning_rework_count=len(cleaning),
-            open_incident_count=len(incidents),
-            ar_debt_vnd=sum(int(row.balance_vnd) for row in debt),
+            building_id=building_id,
+            sla_overdue_count=sla_overdue_count,
+            maintenance_due_count=maintenance_due_count,
+            cleaning_rework_count=cleaning_rework_count,
+            open_incident_count=open_incident_count,
+            ar_debt_vnd=ar_debt_vnd,
+            previous_as_of=previous_as_of,
+            previous=DashboardPreviousSnapshot(
+                sla_overdue_count=prev_sla_overdue,
+                maintenance_due_count=prev_maintenance,
+                cleaning_rework_count=prev_cleaning,
+                open_incident_count=prev_incidents,
+                ar_debt_vnd=prev_debt,
+            ),
+            open_request_count=open_request_count,
+            high_incident_count=high_incident_count,
+            debtor_account_count=debtor_account_count,
+            overdue_invoice_debt_vnd=overdue_invoice_debt_vnd,
+            overdue_invoice_count=overdue_invoice_count,
+            buildings=buildings,
+            trend=trend,
         )
 
 
-@router.get("/dashboard/drill-down/{metric}", response_model=DashboardDrillDownResponse)
+@router.get("/dashboard/drill-down/{metric}", response_model=DashboardDrillDownResponse, response_model_exclude_none=True)
 def get_dashboard_drill_down(
     request: Request,
     metric: DashboardMetric,
@@ -347,92 +715,145 @@ def get_dashboard_drill_down(
     current_user: UserContext = Depends(get_current_user_context),
     building_id: UUID | None = None,
     category_id: UUID | None = None,
+    page: int = Query(default=1, ge=1, le=10000),
+    page_size: int = Query(default=100, ge=1, le=200),
 ):
     """Return source rows that reconcile exactly to one dashboard KPI."""
     current_user.assert_role(*DASHBOARD_READ_ROLES)
     as_of = _as_of_utc(as_of)
     numerator = denominator = None
+    offset = (page - 1) * page_size
     with request.app.state.database.get_session() as session:
         if building_id is not None:
             building_scope(session, current_user, building_id, DASHBOARD_READ_ROLES)
         if metric == "sla_overdue":
-            items = [DashboardDrillDownItem(
+            all_items = [DashboardDrillDownItem(
                 metric=metric, resource_type="ServiceRequest", resource_id=record.id,
                 building_id=record.building_id, reference=record.code, title=record.title,
                 status=record.status,
                 occurred_at=sla_deadline(record, as_of=as_of),
             ) for record in _dashboard_requests(session, current_user, as_of, building_id)]
-        elif metric in {"sla_overdue_rate", "weekly_request_increase"}:
-            if metric == "sla_overdue_rate":
-                records = _open_dashboard_requests(session, current_user, as_of, building_id)
-                numerator = str(sum(sla_deadline(record, as_of=as_of) <= as_of for record in records))
-                denominator = str(len(records))
-            else:
-                if category_id is None:
-                    raise AppError("ERR-VALIDATION", "Chọn nhóm phản ánh để đối chiếu.", 422)
-                records = session.scalars(_weekly_requests(current_user, as_of, building_id).where(
-                    ServiceRequest.category_id == category_id).order_by(ServiceRequest.created_at, ServiceRequest.id))
-            items = [DashboardDrillDownItem(
+            total = len(all_items)
+            paged_items = all_items[offset:offset + page_size]
+        elif metric == "sla_overdue_rate":
+            records = _open_dashboard_requests(session, current_user, as_of, building_id)
+            numerator = str(sum(sla_deadline(record, as_of=as_of) <= as_of for record in records))
+            denominator = str(len(records))
+            all_items = [DashboardDrillDownItem(
                 metric=metric, resource_type="ServiceRequest", resource_id=record.id, building_id=record.building_id,
-                reference=record.code, title=record.title, status=record.status if metric == "weekly_request_increase"
-                else ("OVERDUE" if sla_deadline(record, as_of=as_of) <= as_of else "WITHIN_LIMIT"),
-                occurred_at=record.created_at if metric == "weekly_request_increase" else sla_deadline(record, as_of=as_of),
+                reference=record.code, title=record.title,
+                status="OVERDUE" if sla_deadline(record, as_of=as_of) <= as_of else "WITHIN_LIMIT",
+                occurred_at=sla_deadline(record, as_of=as_of),
             ) for record in records]
+            total = len(all_items)
+            paged_items = all_items[offset:offset + page_size]
+        elif metric == "weekly_request_increase":
+            if category_id is None:
+                raise AppError("ERR-VALIDATION", "Chọn nhóm phản ánh để đối chiếu.", 422)
+            stmt = _weekly_requests(current_user, as_of, building_id).where(
+                ServiceRequest.category_id == category_id
+            ).order_by(ServiceRequest.created_at, ServiceRequest.id)
+            total, rows = _paginate_select(session, stmt, offset, page_size)
+            paged_items = [DashboardDrillDownItem(
+                metric=metric, resource_type="ServiceRequest", resource_id=record.id, building_id=record.building_id,
+                reference=record.code, title=record.title, status=record.status, occurred_at=record.created_at,
+            ) for (record,) in rows]
         elif metric == "maintenance_due":
-            items = [DashboardDrillDownItem(
+            total, rows = _paginate_select(
+                session, _dashboard_maintenance_query(current_user, as_of, building_id), offset, page_size,
+            )
+            paged_items = [DashboardDrillDownItem(
                 metric=metric, resource_type="MaintenanceOccurrence", resource_id=occurrence.id,
                 building_id=occurrence.building_id, reference=plan.code, title=plan.title,
                 status=occurrence.status, occurred_at=occurrence.due_at,
-            ) for occurrence, plan in _dashboard_maintenance(session, current_user, as_of, building_id)]
+            ) for occurrence, plan in rows]
         elif metric == "cleaning_rework":
-            items = [DashboardDrillDownItem(
+            stmt = _cleaning_rework_query(current_user, as_of, building_id).order_by(
+                CleaningTask.submitted_at, CleaningTask.id,
+            )
+            total, rows = _paginate_select(session, stmt, offset, page_size)
+            paged_items = [DashboardDrillDownItem(
                 metric=metric, resource_type="CleaningTask", resource_id=task.id,
-                building_id=task.building_id, reference=str(task.id), title="Cleaning rework required",
+                building_id=task.building_id, reference=str(task.id), title="Công việc vệ sinh cần làm lại",
                 status=task.status, occurred_at=task.submitted_at,
-            ) for task in _dashboard_cleaning(session, current_user, as_of, building_id)]
+            ) for (task,) in rows]
         elif metric == "weekly_cleaning_task_rework":
             query = _weekly_cleaning_task_rework(current_user, as_of, building_id).add_columns(CleaningArea.name).outerjoin(
                 CleaningRouteStop, CleaningRouteStop.id == CleaningTask.route_stop_id,
             ).outerjoin(CleaningArea, and_(
                 CleaningArea.id == CleaningRouteStop.cleaning_area_id, CleaningArea.tenant_id == CleaningTask.tenant_id,
                 CleaningArea.site_id == CleaningTask.site_id, CleaningArea.building_id == CleaningTask.building_id,
-            ))
-            items = [DashboardDrillDownItem(
+            )).order_by(CleaningTask.submitted_at, CleaningTask.id)
+            total, rows = _paginate_select(session, query, offset, page_size)
+            paged_items = [DashboardDrillDownItem(
                 metric=metric, resource_type="CleaningTask", resource_id=task.id, building_id=task.building_id,
                 reference=str(task.id), title=area_name or "Công việc Vệ sinh theo ca", status=task.status,
                 occurred_at=task.submitted_at,
-            ) for task, area_name in session.execute(query.order_by(CleaningTask.submitted_at, CleaningTask.id))]
+            ) for task, area_name in rows]
         elif metric == "weekly_cleaning_request_rework":
             query = _weekly_cleaning_request_rework(current_user, as_of, building_id)
-            items = [DashboardDrillDownItem(
+            stmt = query.order_by(query.selected_columns.occurred_at, ServiceRequest.id)
+            total, rows = _paginate_select(session, stmt, offset, page_size)
+            paged_items = [DashboardDrillDownItem(
                 metric=metric, resource_type="ServiceRequest", resource_id=record.id, building_id=record.building_id,
                 reference=record.code, title=record.title, status="REWORK", occurred_at=occurred_at,
-            ) for record, occurred_at in session.execute(query.order_by(query.selected_columns.occurred_at, ServiceRequest.id))]
+            ) for record, occurred_at in rows]
         elif metric in {"open_incidents", "weekly_high_incidents"}:
-            incidents = (_dashboard_incidents(session, current_user, as_of, building_id) if metric == "open_incidents"
-                else session.scalars(_weekly_high_incidents(current_user, as_of, building_id)
-                                     .order_by(SecurityIncident.occurred_at, SecurityIncident.id)))
-            items = [DashboardDrillDownItem(
+            stmt = (
+                _dashboard_incidents_query(current_user, as_of, building_id)
+                if metric == "open_incidents"
+                else _weekly_high_incidents(current_user, as_of, building_id).order_by(
+                    SecurityIncident.occurred_at, SecurityIncident.id,
+                )
+            )
+            total, rows = _paginate_select(session, stmt, offset, page_size)
+            paged_items = [DashboardDrillDownItem(
                 metric=metric, resource_type="SecurityIncident", resource_id=incident.id,
                 building_id=incident.building_id, reference=incident.code, title=incident.title,
                 status=incident.severity if metric == "weekly_high_incidents" else incident.status,
                 occurred_at=incident.occurred_at,
-            ) for incident in incidents]
+            ) for (incident,) in rows]
         elif metric == "weekly_debt_recovery":
             account_rows = list(_weekly_debt_recovery(session, current_user, as_of, building_id))
             numerator, denominator = str(sum(row[1] for row in account_rows)), str(sum(row[2] for row in account_rows))
-            items = [DashboardDrillDownItem(metric=metric, resource_type="BillingAccount", resource_id=account.id,
+            all_items = [DashboardDrillDownItem(metric=metric, resource_type="BillingAccount", resource_id=account.id,
                 building_id=account.building_id, reference=account.account_number,
                 title="Tài khoản phí", status=account.status, occurred_at=as_of, amount_vnd=paid,
             ) for account, paid, _ in account_rows]
+            total = len(all_items)
+            paged_items = all_items[offset:offset + page_size]
+        elif metric == "ar_overdue":
+            total, rows = _paginate_select(
+                session, _dashboard_overdue_invoices_query(current_user, as_of, building_id), offset, page_size,
+            )
+            paged_items = [DashboardDrillDownItem(
+                metric=metric, resource_type="BillingInvoice", resource_id=invoice.id,
+                building_id=invoice.building_id, reference=invoice.invoice_number,
+                title=f"Hóa đơn quá hạn hạn {invoice.due_on}", status=invoice.status,
+                occurred_at=datetime.combine(invoice.due_on, datetime.min.time(), tzinfo=VN_DASHBOARD_TZ).astimezone(UTC),
+                amount_vnd=max(0, int(unpaid_vnd)),
+            ) for invoice, unpaid_vnd in rows]
         else:
-            items = [DashboardDrillDownItem(
+            total, rows = _paginate_select(
+                session, _dashboard_debt_query(current_user, as_of, building_id), offset, page_size,
+            )
+            paged_items = [DashboardDrillDownItem(
                 metric=metric, resource_type="BillingAccount", resource_id=account.id,
                 building_id=account.building_id, reference=account.account_number,
-                title=f"AR debt {account.account_number}", status=account.status,
+                title=f"Tài khoản phí {account.account_number}", status=account.status,
                 occurred_at=as_of, amount_vnd=int(balance_vnd),
-            ) for account, balance_vnd in _dashboard_debt(session, current_user, as_of, building_id)]
-        return DashboardDrillDownResponse(as_of=as_of, metric=metric, items=items, numerator=numerator, denominator=denominator)
+            ) for account, balance_vnd in rows]
+        return DashboardDrillDownResponse(
+            as_of=as_of,
+            metric=metric,
+            items=paged_items,
+            numerator=numerator,
+            denominator=denominator,
+            total=total,
+            page=page,
+            page_size=page_size,
+            has_more=offset + len(paged_items) < total,
+        )
 
 
 @router.get("/ai/reports/executive-briefing", response_model=BriefOptions)
@@ -460,9 +881,9 @@ def _brief_counts(session, context, cutoff, building_id):
     return {
         "sla_overdue": overdue,
         "sla_overdue_rate": _ratio_basis_points(overdue, len(open_requests)),
-        "maintenance_due": len(_dashboard_maintenance(session, context, cutoff, building_id)),
-        "open_incidents": len(_dashboard_incidents(session, context, cutoff, building_id)),
-        "ar_debt": sum(int(row.balance_vnd) for row in _dashboard_debt(session, context, cutoff, building_id)),
+        "maintenance_due": _dashboard_maintenance_count(session, context, cutoff, building_id),
+        "open_incidents": _dashboard_incidents_counts(session, context, cutoff, building_id)[0],
+        "ar_debt": _dashboard_debt_summary(session, context, cutoff, building_id)[0],
         "weekly_cleaning_task_rework": session.scalar(select(func.count()).select_from(task_reworks.subquery())),
         "weekly_cleaning_request_rework": session.scalar(select(func.count()).select_from(request_reworks.subquery())),
         "weekly_high_incidents": session.scalar(select(func.count()).select_from(_weekly_high_incidents(context, cutoff, building_id).subquery())),

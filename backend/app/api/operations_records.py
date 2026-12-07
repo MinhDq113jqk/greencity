@@ -13,7 +13,7 @@ from app.services.operations_records import definition, RECORDS, validate_links,
 from app.services.r2 import require_version, utc_now
 
 router = APIRouter(prefix='/portal/operations', tags=['Operational dossiers'])
-ALL_ROLES = ('admin', 'director', 'cskh', 'accountant', 'technical_lead', 'security', 'cleaning')
+ALL_ROLES = ('admin', 'director', 'commercial_manager', 'cskh', 'accountant', 'technical_lead', 'security', 'cleaning')
 
 
 @router.get('/commercial-ledgers')
@@ -73,7 +73,7 @@ def options(request: Request, context: UserContext = Depends(get_current_user_co
     from app.models.property import PropertyNode
     from app.models.operations import SecurityIncident, CleaningTask, SecurityShift
     EXEC_MANAGEMENT = ('admin', 'director')
-    sources = [(PropertyNode, ('admin', 'director', 'cskh', 'accountant', 'technical_lead', 'security')), (FeePolicy, FINANCIAL), (SecurityIncident, (*EXEC_MANAGEMENT, 'security')), (CleaningTask, (*EXEC_MANAGEMENT, 'cleaning')), (SecurityShift, (*EXEC_MANAGEMENT, 'security')), (Meter, (*TECHNICAL, 'accountant')), (MeterReading, (*TECHNICAL, 'accountant')), (FeePolicyVersion, FINANCIAL), (TreasuryAccount, FINANCIAL), (Expense, FINANCIAL), (StockItem, TECHNICAL), (StockMovement, TECHNICAL),
+    sources = [(PropertyNode, ('admin', 'director', 'commercial_manager', 'cskh', 'accountant', 'technical_lead', 'security')), (FeePolicy, FINANCIAL), (SecurityIncident, (*EXEC_MANAGEMENT, 'security')), (CleaningTask, (*EXEC_MANAGEMENT, 'cleaning')), (SecurityShift, (*EXEC_MANAGEMENT, 'security')), (Meter, (*TECHNICAL, 'accountant')), (MeterReading, (*TECHNICAL, 'accountant')), (FeePolicyVersion, FINANCIAL), (TreasuryAccount, FINANCIAL), (Expense, FINANCIAL), (StockItem, TECHNICAL), (StockMovement, TECHNICAL),
         (PortalResource, (*MANAGEMENT, 'security')), (VehicleRegistration, (*MANAGEMENT, 'security')), (ResidentCredential, SECURITY), (PortalDossier, (*MANAGEMENT, 'security')),
         (Asset, TECHNICAL), (WorkOrder, TECHNICAL), (Parcel, (*MANAGEMENT, 'security')), (LeaseContract, FINANCIAL)]
     result = {}

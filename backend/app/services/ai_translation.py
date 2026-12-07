@@ -74,6 +74,10 @@ MAX_SINGLE_FIELD_CHARS = 2800
 PROTECTED_CODE_RE = re.compile(
     r"\b(?=[A-Z0-9-]*\d)(?:[A-Z]{1,6}\d{0,3}-[A-Z0-9]{2,12}(?:-[A-Z0-9]{1,12})*|[A-Z]{1,3}\d{3,6})\b"
 )
+PERCENT_TOKEN_RE = re.compile(r"(?<![0-9.,])(\d+(?:[.,]\d+)?)\s*%")
+CLOCK_TIME_RE = re.compile(r"(?<![0-9:])([01]?\d|2[0-3]):([0-5]\d)(?![0-9:])")
+GROUPED_AMOUNT_RE = re.compile(r"(?<![0-9.,])\d{1,3}(?:[.,]\d{3})+(?![0-9])")
+PLAIN_MULTI_DIGIT_RE = re.compile(r"(?<![0-9])\d{4,}(?![0-9])")
 
 HANGUL_RE = re.compile(r"[\uAC00-\uD7AF\u1100-\u11FF\u3130-\u318F]")
 KANA_RE = re.compile(r"[\u3040-\u309F\u30A0-\u30FF]")
@@ -265,6 +269,30 @@ def validate_translated_field(
     for code in extract_protected_codes(masked_source):
         if code.lower() not in lowered:
             raise ValueError(f"Protected identifier {code} was not preserved")
+
+    src_no_codes = _clean_for_detection(masked_source)
+    out_no_codes = _clean_for_detection(cleaned)
+
+    expected_percents = {f"{m.group(1).replace(',', '.') }%" for m in PERCENT_TOKEN_RE.finditer(src_no_codes)}
+    if expected_percents:
+        found_percents = {f"{m.group(1).replace(',', '.') }%" for m in PERCENT_TOKEN_RE.finditer(out_no_codes)}
+        if not expected_percents.issubset(found_percents):
+            raise ValueError("Percentage values were not preserved")
+
+    expected_times = {f"{int(m.group(1))}:{m.group(2)}" for m in CLOCK_TIME_RE.finditer(src_no_codes)}
+    if expected_times:
+        found_times = {f"{int(m.group(1))}:{m.group(2)}" for m in CLOCK_TIME_RE.finditer(out_no_codes)}
+        if not expected_times.issubset(found_times):
+            raise ValueError("Clock time values were not preserved")
+
+    expected_amounts = {re.sub(r"[.,]", "", tok) for tok in GROUPED_AMOUNT_RE.findall(src_no_codes)}
+    if expected_amounts:
+        found_amounts = {re.sub(r"[.,]", "", tok) for tok in GROUPED_AMOUNT_RE.findall(out_no_codes)} | set(
+            PLAIN_MULTI_DIGIT_RE.findall(out_no_codes)
+        )
+        if not expected_amounts.issubset(found_amounts):
+            raise ValueError("Formatted currency/numeric amounts were not preserved")
+
     return cleaned
 
 
@@ -335,6 +363,89 @@ def load_authorized_source(
             unit_id=row.unit_id,
             source_version=row.version,
             fields=(("title", row.title), ("body", row.body)),
+        )
+
+    if resource_type == "COMMERCIAL_BUSINESS":
+        from app.models.commercial_business import CommercialBusiness
+        from app.services.commercial_business import (
+            COMMERCIAL_STAFF_READ_ROLES,
+            business_currently_compliant,
+            business_date,
+            load_business_for_actor,
+        )
+
+        if resident(context):
+            if unit_id is not None and unit_id not in context.resident_unit_ids:
+                raise scope_not_found()
+            row = session.scalar(
+                select(CommercialBusiness).where(
+                    CommercialBusiness.id == resource_id,
+                    *context.scope_conditions(CommercialBusiness),
+                    CommercialBusiness.status == "ACTIVE",
+                    CommercialBusiness.directory_visible.is_(True),
+                )
+            )
+            if row is None or not business_currently_compliant(session, row, today=business_date()):
+                raise scope_not_found()
+        else:
+            row = load_business_for_actor(session, context, resource_id, staff_roles=COMMERCIAL_STAFF_READ_ROLES)
+
+        biz_fields: list[tuple[str, str]] = [("title", row.brand_name)]
+        if row.description and row.description.strip():
+            biz_fields.append(("description", row.description))
+        if row.resident_perk and row.resident_perk.strip():
+            biz_fields.append(("resident_perk", row.resident_perk))
+        if row.wayfinding_note and row.wayfinding_note.strip():
+            biz_fields.append(("wayfinding_note", row.wayfinding_note))
+        return AuthorizedSource(
+            resource_type=resource_type,
+            resource_id=row.id,
+            building_id=row.building_id,
+            unit_id=None,
+            source_version=row.version,
+            fields=tuple(biz_fields),
+        )
+
+    if resource_type == "AMENITY_PROPOSAL":
+        from app.models.commercial_business import CommercialAmenityProposal
+        from app.services.commercial_business import COMMERCIAL_ADMIN_ROLES
+
+        if context.is_merchant():
+            raise scope_not_found()
+        if resident(context):
+            if unit_id is not None and unit_id not in context.resident_unit_ids:
+                raise scope_not_found()
+            prop = session.scalar(
+                select(CommercialAmenityProposal).where(
+                    CommercialAmenityProposal.id == resource_id,
+                    *context.scope_conditions(CommercialAmenityProposal),
+                )
+            )
+            if prop is None:
+                raise scope_not_found()
+        else:
+            context.assert_role(*COMMERCIAL_ADMIN_ROLES, "cskh")
+            prop = session.scalar(
+                select(CommercialAmenityProposal).where(
+                    CommercialAmenityProposal.id == resource_id,
+                    *context.scope_conditions(CommercialAmenityProposal),
+                )
+            )
+            if prop is None:
+                raise scope_not_found()
+            if prop.target_building_id is not None:
+                context.assert_building_role(prop.target_building_id, *COMMERCIAL_ADMIN_ROLES, "cskh")
+
+        prop_fields: list[tuple[str, str]] = [("title", prop.title), ("description", prop.description)]
+        if prop.staff_response_note and prop.staff_response_note.strip():
+            prop_fields.append(("staff_response_note", prop.staff_response_note))
+        return AuthorizedSource(
+            resource_type=resource_type,
+            resource_id=prop.id,
+            building_id=prop.target_building_id or prop.building_id,
+            unit_id=None,
+            source_version=prop.version,
+            fields=tuple(prop_fields),
         )
 
     raise scope_not_found()
