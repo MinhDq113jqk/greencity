@@ -2484,8 +2484,16 @@ export function createApiClient({
       return assertBillingInvoices({ items: [result.payload] }, result.correlationId).items[0];
     },
 
-    async listBillingPayments({ signal } = {}) {
-      const result = await request('/billing/payments', { signal });
+    async listBillingPayments({ buildingId, status, q, paymentId, limit, offset, signal } = {}) {
+      const query = new URLSearchParams();
+      if (buildingId) query.set('building_id', buildingId);
+      if (status) query.set('status', status);
+      if (q && String(q).trim()) query.set('q', String(q).trim());
+      if (paymentId) query.set('payment_id', paymentId);
+      if (Number.isInteger(limit)) query.set('limit', String(limit));
+      if (Number.isInteger(offset) && offset > 0) query.set('offset', String(offset));
+      const suffix = query.size ? `?${query}` : '';
+      const result = await request(`/billing/payments${suffix}`, { signal });
       return assertBillingPaymentList(result.payload, result.correlationId);
     },
 
@@ -2504,8 +2512,16 @@ export function createApiClient({
       return assertBillingPayment(result.payload, result.correlationId);
     },
 
-    async listUnmatchedPayments({ signal } = {}) {
-      const result = await request('/billing/unmatched-payments', { signal });
+    async listUnmatchedPayments({ buildingId, status, q, unmatchedId, limit, offset, signal } = {}) {
+      const query = new URLSearchParams();
+      if (buildingId) query.set('building_id', buildingId);
+      if (status) query.set('status', status);
+      if (q && String(q).trim()) query.set('q', String(q).trim());
+      if (unmatchedId) query.set('unmatched_id', unmatchedId);
+      if (Number.isInteger(limit)) query.set('limit', String(limit));
+      if (Number.isInteger(offset) && offset > 0) query.set('offset', String(offset));
+      const suffix = query.size ? `?${query}` : '';
+      const result = await request(`/billing/unmatched-payments${suffix}`, { signal });
       return assertUnmatchedPayments(result.payload, result.correlationId);
     },
 

@@ -1,7 +1,7 @@
 import React, { createContext, useContext, useEffect, useLayoutEffect, useState } from 'react';
 import { Moon, Sun } from 'lucide-react';
 import { DEFAULT_PREFERENCES, loadPreferences, nextThemeChange, normalizePreferences, PREFERENCES_KEY, resolveTheme } from './displayPreferences.js';
-import { setMessageLanguage } from './messages.js';
+import { ensureMessageCatalog, getMessageCatalogRevision, setMessageLanguage, subscribeMessageCatalog } from './messages.js';
 
 const PreferenceContext = createContext({ ...DEFAULT_PREFERENCES, update: () => {} });
 const systemTheme = () => window.matchMedia('(prefers-color-scheme: dark)');
@@ -21,6 +21,12 @@ export function initializePreferences() {
 
 export function PreferencesProvider({ initial, children }) {
   const [preferences, setPreferences] = useState(initial);
+  const [catalogRevision, setCatalogRevision] = useState(getMessageCatalogRevision);
+  useEffect(() => {
+    const unsubscribe = subscribeMessageCatalog(setCatalogRevision);
+    if (preferences.language === 'en') void ensureMessageCatalog('en');
+    return unsubscribe;
+  }, [preferences.language]);
   const update = patch => {
     const next = normalizePreferences({ ...preferences, ...patch });
     applyPreferences(next);
@@ -51,7 +57,7 @@ export function PreferencesProvider({ initial, children }) {
     };
   }, [preferences]);
 
-  return <PreferenceContext.Provider value={{ ...preferences, update }}>{children}</PreferenceContext.Provider>;
+  return <PreferenceContext.Provider value={{ ...preferences, catalogRevision, update }}>{children}</PreferenceContext.Provider>;
 }
 
 export function usePreferences() {

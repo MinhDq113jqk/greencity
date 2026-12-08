@@ -70,6 +70,8 @@ EQUIVALENT_PHRASES = (
     ("m2", "1m2", "met vuong"),
     ("the cu dan", "the thang may", "the ra vao", "faceid"),
     ("rac cong kenh", "noi that cu", "phe thai xay dung"),
+    ("thang hang", "thang van chuyen", "thang tai hang"),
+    ("do cong kenh", "do noi that lon", "van chuyen do lon", "do lon"),
     ("tieng on", "gay on", "hat karaoke", "gio tinh lang", "gio nghi ngoi"),
     ("khoang thue", "thoi gian thue", "ky thue"),
     ("chong lan", "chong nhau", "trung nhau"),
@@ -89,6 +91,28 @@ EQUIVALENT_PHRASES = (
 
 # Cross-lingual phrase map (longest phrases first) translating EN/FR/RU phrases to folded Vietnamese text.
 LATIN_CYRILLIC_QUERY_PHRASES: tuple[tuple[str, str], ...] = (
+    # Commercial fit-out, store tenant, indoor pool, plurals & billing terms
+    ("commercial fit-out construction deposit", "tien coc thi cong fit out don vi kinh doanh"),
+    ("commercial fit out construction deposit", "tien coc thi cong fit out don vi kinh doanh"),
+    ("commercial fit-out", "thi cong fit out don vi kinh doanh"),
+    ("commercial fit out", "thi cong fit out don vi kinh doanh"),
+    ("store tenant", "don vi kinh doanh"),
+    ("indoor swimming pool", "ho boi bon mua"),
+    ("maintenance schedule", "lich bao tri"),
+    ("payment due date", "han thanh toan"),
+    ("due date", "han thanh toan"),
+    ("service invoices", "hoa don dich vu"),
+    ("parking fees", "bieu phi gui xe"),
+    ("wall drilling", "khoan tuong"),
+    ("replacing", "cap lai"),
+    ("motorbikes", "xe may"),
+    ("cars", "o to"),
+    ("fees", "bieu phi"),
+    ("invoices", "hoa don"),
+    ("issued", "phat hanh"),
+    ("noisy", "gay on"),
+    ("weekday", "thu hai den thu sau"),
+    ("tower", "toa"),
     # Facilities & qualifiers
     ("children s swimming pool", "ho boi tre em"),
     ("childrens swimming pool", "ho boi tre em"),
@@ -191,9 +215,19 @@ LATIN_CYRILLIC_QUERY_PHRASES: tuple[tuple[str, str], ...] = (
     ("renovation", "sua chua can ho"),
     ("travaux", "sua chua can ho"),
     ("ремонт квартиры", "sua chua can ho"),
+    ("bulky furniture", "van chuyen do cong kenh do noi that lon"),
     ("bulky items", "van chuyen do lon"),
     ("large furniture", "van chuyen do lon"),
     ("moving furniture", "van chuyen do lon"),
+    ("freight elevator", "thang hang van chuyen"),
+    ("cargo elevator", "thang hang van chuyen"),
+    ("service elevator", "thang hang van chuyen"),
+    ("refrigerator", "tu lanh"),
+    ("fridge", "tu lanh"),
+    ("washing machine", "may giat"),
+    ("transport", "van chuyen"),
+    ("in advance", "truoc"),
+    ("register", "dang ky"),
     ("fire exit", "loi thoat hiem"),
     ("stairwell", "thang bo"),
     ("corridor", "hanh lang"),
@@ -385,14 +419,24 @@ SCRIPT_QUERY_SUBSTRINGS: tuple[tuple[str, str], ...] = tuple(
             ("민원", "yeu cau dich vu"),
             ("정전", "mat dien"),
             ("단수", "mat nuoc"),
-            ("화물 엘리베이터 예약", "dang ky thang van chuyen do lon"),
-            ("화물 엘리베이터", "thang van chuyen"),
-            ("대형 냉장고", "do lon"),
+            ("화물 엘리베이터 예약", "dang ky thang hang van chuyen do cong kenh"),
+            ("화물용 엘리베이터", "thang hang van chuyen"),
+            ("화물 엘리베이터", "thang hang van chuyen"),
+            ("대형 냉장고", "tu lanh do lon"),
+            ("대형 가구", "do noi that lon do cong kenh"),
+            ("냉장고", "tu lanh"),
+            ("세탁기", "may giat"),
+            ("소파", "sofa"),
+            ("등록", "dang ky"),
             ("이삿짐", "chuyen do lon"),
             ("엘리베이터", "thang may"),
             ("비상", "su co khan cap"),
             ("연결 코드", "ma lien ket can ho"),
+            ("월간", "hang thang"),
             # Japanese (ja)
+            ("マンション", "can ho"),
+            ("室内", "can ho"),
+            ("工事", "thi cong"),
             ("子供用プール", "ho boi tre em"),
             ("子ども用プール", "ho boi tre em"),
             ("大人用プール", "ho boi nguoi lon"),
@@ -493,14 +537,21 @@ SCRIPT_QUERY_SUBSTRINGS: tuple[tuple[str, str], ...] = tuple(
             ("停水", "mat nuoc"),
             ("电梯", "thang may"),
             ("紧急", "su co khan cap"),
+            ("商业店铺", "don vi kinh doanh thuong mai"),
+            ("员工出入卡", "the nhan su ra vao"),
+            ("员工", "nhan su"),
+            ("出入卡", "the ra vao"),
+            ("最多", "toi da"),
+            ("多少张", "bao nhieu the"),
+            ("申请", "dang ky cap"),
         ),
         key=lambda item: -len(item[0]),
     )
 )
 
 SCRIPT_CLOCK_MARKERS = re.compile(
-    r"(?:몇\s*시|언제\s*열|운영\s*시간|오픈\s*시간|개장\s*시간"
-    r"|何時|営業時間|開館時間|利用時間"
+    r"(?:몇\s*시(?!간)|언제\s*열|운영\s*시간|오픈\s*시간|개장\s*시간"
+    r"|何時(?!間)|営業時間|開館時間|利用時間"
     r"|几点|营业时间|开放时间|开门时间"
     r"|во\s+сколько|часы\s+работы|время\s+работы"
     r"|what\s+time|opening\s+hours?|operating\s+hours?|when\s+does\b.*\b(?:open|close)"
@@ -703,7 +754,7 @@ class Passage:
 
 
 _PARSED_GUIDE_BODY_CACHE: dict[tuple[object, int, int], tuple[tuple[str | None, int, str, set[str], set[str], set[tuple[str, str]]], ...]] = {}
-_MAX_GUIDE_BODY_CACHE = 1024
+_MAX_GUIDE_BODY_CACHE = 2048
 
 
 def _parse_guide_body_rows(body: str):
@@ -848,7 +899,7 @@ def _clock_signature(text: str) -> frozenset[str]:
     return frozenset(tokens)
 
 
-CLOCK_POLITE_FILLERS = frozenset({"minh", "muon", "nho", "xin", "giup", "biet"})
+CLOCK_POLITE_FILLERS = frozenset({"minh", "muon", "nho", "xin", "giup", "biet", "lau"})
 
 
 def clock_passages(ranked, topic_terms):

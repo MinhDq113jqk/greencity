@@ -248,29 +248,8 @@ function HeadDesignation({ client }) {
   </div>;
 }
 
-export function initialStaffActivation() {
-  const fragment = globalThis.location?.hash || '';
-  if (!fragment.startsWith('#/staff-activation?')) return null;
-  const params = new URLSearchParams(fragment.slice(fragment.indexOf('?') + 1));
-  const identifier = params.get('invitation') || '';
-  const token = params.get('token') || '';
-  return {
-    identifier: /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(identifier) ? identifier : '',
-    token: /^[A-Za-z0-9_\-]{32,200}$/.test(token) ? token : '',
-  };
-}
-
-export function initialMerchantActivation() {
-  const fragment = globalThis.location?.hash || '';
-  if (!fragment.startsWith('#/merchant-activation?')) return null;
-  const params = new URLSearchParams(fragment.slice(fragment.indexOf('?') + 1));
-  const identifier = params.get('invitation') || '';
-  const token = params.get('token') || '';
-  return {
-    identifier: /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(identifier) ? identifier : '',
-    token: /^[A-Za-z0-9_\-]{32,200}$/.test(token) ? token : '',
-  };
-}
+import { initialMerchantActivation, initialStaffActivation } from '../data/activationLinks';
+export { initialMerchantActivation, initialStaffActivation };
 
 export function MerchantInvitationActivation({ client, initial }) {
   const [result, setResult] = useState(null);

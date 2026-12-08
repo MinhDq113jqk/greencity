@@ -1,0 +1,5 @@
+# [CL-0403] Quy trình kiểm tra nội bộ liên ngành, cách ly chứng từ và đình chỉ cơ sở
+Điều 1 Chế độ kiểm tra hiện trường đột xuất liên ngành của Ban Quản lý
+Tổ kiểm tra nội bộ liên ngành gồm Phòng Kinh doanh, Trưởng kỹ thuật và An ninh thực hiện kiểm tra đột xuất tối thiểu mỗi quý một lần theo bảng kiểm mật nội bộ CL-0403 đối với bẫy mỡ, nồng độ khí thải bếp, độ ồn sàn Gym và danh sách thẻ nhân sự MSC đang làm việc thực tế tại quầy mà không báo trước cho đơn vị thuê.
+Điều 2 Cách ly chứng từ nghi vấn và thời hạn xử lý việc đình chỉ của Giám đốc
+Khi phát hiện tệp giấy phép tải lên có dấu hiệu chỉnh sửa hoặc cơ quan nhà nước có thông báo thu hồi, nhân viên Phòng Kinh doanh thực hiện thao tác Cách ly chứng từ QUARANTINE ngay lập tức để khóa đường dẫn tải tệp và gỡ cơ sở khỏi danh bạ công khai. Đối với cơ sở quá hạn giấy phép được tác vụ hệ thống chuyển vào hàng đợi tuân thủ, Giám đốc phải xem xét ra quyết định tạm đình chỉ hoạt động SUSPEND trong thời hạn SLA nội bộ là 24 giờ, trừ khi giấy phép gia hạn hợp lệ đã được xác minh trước thời điểm ra quyết định.

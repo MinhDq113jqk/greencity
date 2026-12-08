@@ -1505,3 +1505,119 @@ def build_qdrant_hybrid_query_payload(
         "limit": limit,
         "with_payload": True,
     }
+
+
+def load_guides_for_warmup(database) -> list["PortalContent"]:
+    """Fetch and detach published assistant knowledge guides synchronously (no background DB session)."""
+    try:
+        from sqlalchemy import or_, select
+        from app.models.resident_portal import PortalContent
+        from app.services.r2 import utc_now
+
+        now = utc_now()
+        with database.get_session() as session:
+            all_guides = list(
+                session.scalars(
+                    select(PortalContent)
+                    .where(
+                        PortalContent.kind == "GUIDE",
+                        PortalContent.unit_id.is_(None),
+                        PortalContent.approved_by_id.is_not(None),
+                        PortalContent.status == "PUBLISHED",
+                        PortalContent.publish_at <= now,
+                        or_(PortalContent.starts_at.is_(None), PortalContent.starts_at <= now),
+                        or_(PortalContent.ends_at.is_(None), PortalContent.ends_at > now),
+                        PortalContent.policy["assistant_knowledge"].as_boolean().is_(True),
+                    )
+                    .order_by(PortalContent.id)
+                    .limit(1000)
+                ).all()
+            )
+            session.expunge_all()
+        return all_guides
+    except Exception:
+        return []
+
+
+def warm_knowledge_from_guides(all_guides: list["PortalContent"], stop_event=None) -> int:
+    """Pure in-memory BM25/TF-IDF index warm-up on detached guide objects (touches zero DB connections)."""
+    try:
+        if not all_guides or (stop_event is not None and stop_event.is_set()):
+            return 0
+
+        superseded_ids = {g.previous_id for g in all_guides if g.previous_id is not None}
+        active_guides = [g for g in all_guides if g.id not in superseded_ids]
+        if not active_guides:
+            return 0
+
+        # 1. Warm per-guide parsed line/token cache (_PARSED_GUIDE_BODY_CACHE)
+        for g in active_guides:
+            if stop_event is not None and stop_event.is_set():
+                return 0
+            for _ in guide_passages((g,)):
+                break
+
+        # 2. Warm distinct role/building-scoped _CorpusIndex caches per site
+        by_site: dict[tuple[UUID, UUID], list[PortalContent]] = defaultdict(list)
+        for g in active_guides:
+            by_site[(g.tenant_id, g.site_id)].append(g)
+
+        roles_to_warm = (
+            "resident",
+            "merchant",
+            "cskh",
+            "director",
+            "commercial_manager",
+            "technical_lead",
+            "accountant",
+            "security",
+            "cleaning",
+            "technician",
+            "admin",
+        )
+
+        def _allows_role(guide: PortalContent, role: str) -> bool:
+            pol = getattr(guide, "policy", None)
+            if not isinstance(pol, dict):
+                return True
+            allowed = pol.get("allowed_roles")
+            if not allowed or not isinstance(allowed, list):
+                return True
+            return role in allowed
+
+        warmed_indexes = 0
+        for site_guides in by_site.values():
+            if stop_event is not None and stop_event.is_set():
+                return warmed_indexes
+            seen_id_tuples: set[tuple[UUID, ...]] = set()
+            building_ids = sorted({g.building_id for g in site_guides if g.building_id is not None}, key=str)
+
+            scope_variants: list[Callable[[PortalContent], bool]] = [
+                lambda _g: True,
+                lambda g: g.building_id is None,
+            ]
+            for bid in building_ids:
+                scope_variants.append(lambda g, b=bid: g.building_id is None or g.building_id == b)
+
+            for scope_pred in scope_variants:
+                scoped = [g for g in site_guides if scope_pred(g)]
+                for role in roles_to_warm:
+                    if stop_event is not None and stop_event.is_set():
+                        return warmed_indexes
+                    subset = [g for g in scoped if _allows_role(g, role)]
+                    if not subset:
+                        continue
+                    id_tuple = tuple(g.id for g in subset)
+                    if id_tuple in seen_id_tuples:
+                        continue
+                    seen_id_tuples.add(id_tuple)
+                    _get_corpus_index(subset)
+                    warmed_indexes += 1
+        return warmed_indexes
+    except Exception:
+        return 0
+
+
+def warm_knowledge_caches(database, stop_event=None) -> int:
+    guides = load_guides_for_warmup(database)
+    return warm_knowledge_from_guides(guides, stop_event=stop_event)

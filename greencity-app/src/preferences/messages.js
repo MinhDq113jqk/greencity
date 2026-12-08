@@ -1,8 +1,49 @@
-import catalog from './catalog.json' with { type: 'json' };
+import catalogCore from './catalogCore.json' with { type: 'json' };
 import { codeMessages } from './codeMessages.js';
 
+const catalog = { ...catalogCore };
+const listeners = new Set();
+let englishLoaded = false;
+let englishPromise = null;
+let catalogRevision = 0;
+
+function notifyCatalogListeners() {
+  catalogRevision += 1;
+  for (const listener of listeners) listener(catalogRevision);
+}
+
+export function ensureMessageCatalog(targetLanguage = language) {
+  if (targetLanguage !== 'en' || englishLoaded) return Promise.resolve(catalogRevision);
+  if (!englishPromise) {
+    englishPromise = import('./catalogEn.json')
+      .then(mod => {
+        Object.assign(catalog, mod.default || mod);
+        englishLoaded = true;
+        notifyCatalogListeners();
+        return catalogRevision;
+      })
+      .catch(() => {
+        englishPromise = null;
+        return catalogRevision;
+      });
+  }
+  return englishPromise;
+}
+
+export function subscribeMessageCatalog(listener) {
+  listeners.add(listener);
+  return () => listeners.delete(listener);
+}
+
+export function getMessageCatalogRevision() {
+  return catalogRevision;
+}
+
 let language = 'vi';
-export function setMessageLanguage(value) { language = value === 'en' ? 'en' : 'vi'; }
+export function setMessageLanguage(value) {
+  language = value === 'en' ? 'en' : 'vi';
+  if (language === 'en') void ensureMessageCatalog('en');
+}
 export function messageLocale() { return language === 'vi' ? 'vi-VN' : 'en-GB'; }
 
 export function message(value) {

@@ -31,7 +31,7 @@ from app.services.assistant_knowledge_search import fold, terms_in
 from app.services.commercial_business import (
     VN_TZ,
     business_date,
-    compliant_directory_businesses,
+    compliant_directory_businesses_with_context,
     serialize_amenity_proposals,
     serialize_business_for_resident,
 )
@@ -164,7 +164,7 @@ def recommend_businesses_for_resident(
             bldg = session.get(Building, unit.building_id)
             resident_building_code = bldg.code if bldg else None
 
-    compliant_rows = compliant_directory_businesses(
+    compliant_rows, preloaded = compliant_directory_businesses_with_context(
         session,
         tenant_id=context.tenant_id,
         site_id=context.assert_active_site(),
@@ -172,7 +172,13 @@ def recommend_businesses_for_resident(
     )
     ranked: list[tuple[float, dict[str, Any]]] = []
     for biz in compliant_rows:
-        view_item = serialize_business_for_resident(session, biz, today=today, now=ts)
+        view_item = serialize_business_for_resident(
+            session,
+            biz,
+            today=today,
+            now=ts,
+            preloaded=preloaded,
+        )
         sc, reasons = score_store_for_resident_context(
             view_item,
             resident_building_id=resident_building_id,

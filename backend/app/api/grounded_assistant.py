@@ -109,6 +109,8 @@ async def ask_knowledge(body: KnowledgeQuestion, request: Request,
     database = request.app.state.database
     query = CONTACT_DETAILS.sub(CONTACT_REDACTION, body.query)
     detected_lang, _ = detect_language(query)
+    if agentic_workflows.CROSS_SCOPE_RE.search(body.query):
+        return knowledge.result(detected_language=detected_lang)
 
     use_hybrid = request.app.state.settings.ai_hybrid_rag_enabled
 
@@ -124,10 +126,18 @@ async def ask_knowledge(body: KnowledgeQuestion, request: Request,
     if not passages:
         return knowledge.result(detected_language=detected_lang)
 
+    provider = getattr(request.app.state, 'local_assistant_client', None)
+    if provider is None or (
+        type(provider).__name__ == 'LocalAssistantClient'
+        and hasattr(provider, 'is_known_offline_for_text')
+        and provider.is_known_offline_for_text()
+    ):
+        return knowledge.result(passages[:2], fallback=True, detected_language=detected_lang)
+
     fallback = False
     try:
         passages = await knowledge.select_answer_passages(
-            request.app.state.local_assistant_client, query, passages,
+            provider, query, passages,
             getattr(request.state, 'correlation_id', None),
         )
     except (LocalAssistantError, ValueError):

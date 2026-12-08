@@ -5,9 +5,11 @@ from uuid import UUID
 
 from pydantic import BaseModel, Field
 from sqlalchemy import or_, select
+from sqlalchemy.orm import load_only
 
 from app.core.exceptions import AppError
 from app.models.building import Building
+from app.models.operational_control import OperationsRecord
 from app.models.operations import (
     CleaningArea, CleaningRouteStop, CleaningShift, CleaningTask, PatrolPoint, PatrolWindow, SecurityShift,
 )
@@ -46,6 +48,32 @@ class RecommendedQueue(BaseModel):
     items: list[RecommendedTask]
 
 
+def _acked_target_ids(session, context, tasks, target_type: str) -> set[str]:
+    if not tasks:
+        return set()
+    target_id_strs = [str(t.id) for t in tasks]
+    target_id_col = OperationsRecord.data["target_id"].as_string()
+    rows = session.execute(
+        select(target_id_col, OperationsRecord.status)
+        .where(
+            OperationsRecord.kind == "WORK_ASSIGNMENT",
+            OperationsRecord.status.in_(("APPROVED", "COMPLETED")),
+            OperationsRecord.tenant_id == context.tenant_id,
+            OperationsRecord.site_id == context.assert_active_site(),
+            OperationsRecord.data["target_type"].as_string() == target_type,
+            target_id_col.in_(target_id_strs),
+        )
+        .distinct(target_id_col)
+        .order_by(
+            target_id_col,
+            OperationsRecord.created_at.desc(),
+            OperationsRecord.data["target_version"].as_integer().desc().nulls_last(),
+            OperationsRecord.id.desc(),
+        )
+    ).all()
+    return {tid for tid, st in rows if st == "COMPLETED"}
+
+
 def can_perform_in_shift(session, context, task, target_type, now):
     try:
         require_work_ack(session, task, context, target_type, lock=False, as_of=now)
@@ -62,10 +90,11 @@ def technical_tasks(session, context, now):
         WorkOrder.assigned_to_id == context.account_id, WorkOrder.cleaning_task_id.is_(None),
         WorkOrder.status.in_(("ASSIGNED", "IN_PROGRESS")), ~active_maintenance_deferral(WorkOrder, now),
     )).all()
+    acked_ids = _acked_target_ids(session, context, [row[0] for row in rows], "WORK_ORDER")
     items = []
     for row in rows:
         order, request, _, asset, _ = row
-        if not can_perform_in_shift(session, context, order, "WORK_ORDER", now):
+        if str(order.id) not in acked_ids or not can_perform_in_shift(session, context, order, "WORK_ORDER", now):
             continue
         area = work_area(row)
         items.append(RecommendedTask(id=order.id, target_id=order.id, title=f"{order.code} · {order.title}",
@@ -85,11 +114,12 @@ def cleaning_tasks(session, context, now):
                building_scope(context, CleaningTask, "cleaning"),
                CleaningTask.assigned_to_id == context.account_id, CleaningTask.status.in_(("ASSIGNED", "IN_PROGRESS")),
                CleaningShift.status.in_(("PLANNED", "IN_PROGRESS")), CleaningShift.scheduled_start_at <= now,
-               CleaningShift.scheduled_end_at > now))
+               CleaningShift.scheduled_end_at > now)).all()
+    acked_ids = _acked_target_ids(session, context, [task for task, _, _ in rows], "CLEANING")
     return [RecommendedTask(id=task.id, target_id=task.id, title=area.name,
                 building_id=task.building_id, location=area.name, position_key=str(area.id),
                 due_at=end, status=task.status) for task, end, area in rows
-            if can_perform_in_shift(session, context, task, "CLEANING", now)]
+            if str(task.id) in acked_ids and can_perform_in_shift(session, context, task, "CLEANING", now)]
 
 
 def patrol_tasks(session, context, now):
@@ -113,7 +143,23 @@ def routed_requests(session, context, role, now):
               and (grant.building_id is not None or role == "cleaning")]
     if not grants:
         return []
-    records = session.scalars(select(ServiceRequest).where(
+    records = session.scalars(select(ServiceRequest).options(
+        load_only(
+            ServiceRequest.id,
+            ServiceRequest.code,
+            ServiceRequest.title,
+            ServiceRequest.building_id,
+            ServiceRequest.status,
+            ServiceRequest.priority,
+            ServiceRequest.handoff,
+            ServiceRequest.link_type,
+            ServiceRequest.closed_at,
+            ServiceRequest.sla_started_at,
+            ServiceRequest.sla_duration_minutes,
+            ServiceRequest.sla_policy_snapshot,
+            ServiceRequest.sla_pauses,
+        )
+    ).where(
         *context.scope_conditions(ServiceRequest),
         or_(*(department_staff_request_condition(grant.building_id, department) for grant in grants)),
         ServiceRequest.handoff["routing_assignee_id"].as_string() == str(context.account_id),

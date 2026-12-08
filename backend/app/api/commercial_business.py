@@ -10,7 +10,7 @@ from uuid import UUID, uuid4
 from fastapi import APIRouter, Depends, Header, Query, Request
 from fastapi.encoders import jsonable_encoder
 from fastapi.responses import FileResponse, JSONResponse
-from sqlalchemy import and_, or_, select
+from sqlalchemy import and_, func, or_, select
 
 from app.api.portal_documents import validate_portal_file
 from app.core.exceptions import AppError
@@ -67,6 +67,7 @@ from app.services.commercial_business import (
     cast_amenity_vote,
     change_representative,
     compliant_directory_businesses,
+    compliant_directory_businesses_with_context,
     create_amenity_proposal,
     create_commercial_business,
     create_fitout_request,
@@ -76,6 +77,7 @@ from app.services.commercial_business import (
     issue_counter_invitation,
     load_business_for_actor,
     log_commercial_event,
+    preload_businesses_serialization_context,
     reissue_or_revoke_counter_invitation,
     serialize_amenity_proposals,
     serialize_business_for_resident,
@@ -401,12 +403,21 @@ def list_commercial_businesses(
         rows = session.scalars(stmt.order_by(CommercialBusiness.created_at.desc()).limit(200)).all()
         today = business_date()
         is_mer = context.is_merchant()
+        admin_roles = frozenset(COMMERCIAL_ADMIN_ROLES)
+        fin_roles = frozenset(COMMERCIAL_FINANCE_ROLES)
+        need_any_invitations = not is_mer and any(
+            bool(context.matching_grants(admin_roles, r.building_id)) for r in rows
+        )
+        preloaded = preload_businesses_serialization_context(
+            session,
+            rows,
+            today=today,
+            include_invitations=need_any_invitations,
+        )
         items = []
         for r in rows:
-            is_comm_admin = not is_mer and bool(
-                context.matching_grants(frozenset(COMMERCIAL_ADMIN_ROLES), r.building_id)
-            )
-            is_fin = not is_mer and bool(context.matching_grants(frozenset(COMMERCIAL_FINANCE_ROLES), r.building_id))
+            is_comm_admin = not is_mer and bool(context.matching_grants(admin_roles, r.building_id))
+            is_fin = not is_mer and bool(context.matching_grants(fin_roles, r.building_id))
             items.append(
                 serialize_business_for_staff_or_merchant(
                     session,
@@ -414,6 +425,7 @@ def list_commercial_businesses(
                     today=today,
                     include_sensitive=is_mer or is_comm_admin or is_fin,
                     include_invitation=is_comm_admin,
+                    preloaded=preloaded,
                 )
             )
         return {"items": items}
@@ -1151,10 +1163,19 @@ def list_compliance_tasks(
         if building_id:
             stmt = stmt.where(CommercialComplianceTask.building_id == building_id)
         rows = session.scalars(stmt.order_by(CommercialComplianceTask.due_at.asc())).all()
+        biz_ids = {r.business_id for r in rows if r.business_id is not None}
+        biz_by_id = (
+            {
+                b.id: b
+                for b in session.scalars(select(CommercialBusiness).where(CommercialBusiness.id.in_(biz_ids))).all()
+            }
+            if biz_ids
+            else {}
+        )
         items = []
         for r in rows:
             item = view(r)
-            biz = session.get(CommercialBusiness, r.business_id)
+            biz = biz_by_id.get(r.business_id)
             if biz:
                 item["business_code"] = biz.code
                 item["business_brand_name"] = biz.brand_name
@@ -1241,6 +1262,15 @@ def list_fitout_requests(
         if status:
             stmt = stmt.where(CommercialFitoutRequest.status == status)
         rows = session.scalars(stmt.order_by(CommercialFitoutRequest.created_at.desc()).limit(200)).all()
+        biz_ids = {r.business_id for r in rows if r.business_id is not None}
+        biz_by_id = (
+            {
+                b.id: b
+                for b in session.scalars(select(CommercialBusiness).where(CommercialBusiness.id.in_(biz_ids))).all()
+            }
+            if biz_ids
+            else {}
+        )
         finance_roles = frozenset((*COMMERCIAL_ADMIN_ROLES, *COMMERCIAL_FINANCE_ROLES))
         items = []
         for r in rows:
@@ -1248,7 +1278,7 @@ def list_fitout_requests(
                 context.matching_grants(finance_roles, r.building_id)
             )
             d = view(r) if can_see_financials else _redact_fitout_financials(view(r))
-            biz = session.get(CommercialBusiness, r.business_id)
+            biz = biz_by_id.get(r.business_id)
             if biz:
                 d["business_code"] = biz.code
                 d["business_brand_name"] = biz.brand_name
@@ -1329,7 +1359,11 @@ def list_staff_cards(
     context: UserContext = Depends(get_current_user_context),
 ):
     with request.app.state.database.get_session() as session:
-        stmt = select(CommercialStaffCard).where(*context.scope_conditions(CommercialStaffCard))
+        stmt = (
+            select(CommercialStaffCard, CommercialBusiness)
+            .outerjoin(CommercialBusiness, CommercialBusiness.id == CommercialStaffCard.business_id)
+            .where(*context.scope_conditions(CommercialStaffCard))
+        )
         if context.is_merchant():
             my_biz_ids = select(CommercialBusiness.id).where(
                 *context.scope_conditions(CommercialBusiness),
@@ -1343,15 +1377,20 @@ def list_staff_cards(
             stmt = stmt.where(CommercialStaffCard.business_id == business_id)
         if status:
             stmt = stmt.where(CommercialStaffCard.status == status)
-        rows = session.scalars(stmt.order_by(CommercialStaffCard.created_at.desc()).limit(250)).all()
-        q_norm = (q or "").strip().lower()
+        q_norm = (q or "").strip()
+        if q_norm:
+            escaped = q_norm.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
+            search_hay = func.concat_ws(
+                " ",
+                CommercialStaffCard.card_code,
+                CommercialStaffCard.staff_full_name,
+                func.coalesce(CommercialBusiness.brand_name, ""),
+                func.coalesce(CommercialBusiness.code, ""),
+            )
+            stmt = stmt.where(search_hay.ilike(f"%{escaped}%", escape="\\"))
+        pairs = session.execute(stmt.order_by(CommercialStaffCard.created_at.desc()).limit(250)).all()
         items = []
-        for r in rows:
-            biz = session.get(CommercialBusiness, r.business_id)
-            if q_norm:
-                hay = f"{r.card_code} {r.staff_full_name} {biz.brand_name if biz else ''} {biz.code if biz else ''}".lower()
-                if q_norm not in hay:
-                    continue
+        for r, biz in pairs:
             d = view(r)
             if biz:
                 d["business_code"] = biz.code
@@ -1528,7 +1567,7 @@ def list_resident_directory_businesses(
         raise AppError("ERR-FORBIDDEN", "Danh bạ tiện ích cư dân chỉ dành cho tài khoản Cư dân.", 403)
     with request.app.state.database.get_session() as session:
         today = business_date()
-        rows = compliant_directory_businesses(
+        rows, preloaded = compliant_directory_businesses_with_context(
             session,
             tenant_id=context.tenant_id,
             site_id=context.assert_active_site(),
@@ -1537,7 +1576,12 @@ def list_resident_directory_businesses(
             building_id=building_id,
             search=q,
         )
-        return {"items": [serialize_business_for_resident(session, b, today=today) for b in rows]}
+        return {
+            "items": [
+                serialize_business_for_resident(session, b, today=today, preloaded=preloaded)
+                for b in rows
+            ]
+        }
 
 
 @router.get("/resident/businesses/recommendations")

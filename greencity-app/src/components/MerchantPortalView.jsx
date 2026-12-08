@@ -4,38 +4,22 @@ import {
   LoaderCircle, LogOut, Plus, RefreshCw, ShieldCheck, Sparkles, Store, Upload,
 } from 'lucide-react';
 import { GreenCityLogo } from './GreenCityLogo';
-import { GreenAssistant } from './assistant/GreenAssistant';
+import { GreenAssistantLauncher } from './assistant/GreenAssistantLauncher';
+import { LazySection, lazyNamed } from './LazySection';
 import { ASSISTANT_STORAGE_KEY } from '../data/assistantStore';
-import { requestAssistantReply } from '../services/greenAssistant';
 import { createIdempotencyKeyStore } from '../services/idempotencyAttempt.js';
 import { LanguageSelect, ThemeToggle } from '../preferences/Preferences.jsx';
 import { codeLabel, errorMessage, message as copyText, messageLocale, phrase } from '../preferences/messages.js';
-import { SettingsPanel } from './PortalExtraPanels';
-import { COMMERCIAL_CATEGORIES } from './ResidentCommercialPanel';
+import {
+  COMMERCIAL_CATEGORIES,
+  DOC_CATEGORY_OPTIONS,
+  FITOUT_WORK_TYPES,
+  LICENSE_TYPE_OPTIONS,
+} from '../data/commercialConstants.js';
 
-export const LICENSE_TYPE_OPTIONS = [
-  ['BUSINESS_REGISTRATION', 'Đăng ký kinh doanh / Hộ kinh doanh'],
-  ['FIRE_SAFETY_DOSSIER', 'Hồ sơ phương án PCCC cơ sở'],
-  ['FIRE_ACCEPTANCE_DOC', 'Văn bản nghiệm thu PCCC'],
-  ['FOOD_SAFETY_CERT', 'Giấy chứng nhận ATTP'],
-  ['FOOD_SAFETY_COMMITMENT', 'Cam kết bảo đảm ATTP'],
-  ['MEDICAL_PRACTICE_LICENSE', 'Giấy phép hoạt động khám chữa bệnh'],
-  ['MEDICAL_WASTE_CONTRACT', 'Hợp đồng xử lý chất thải y tế'],
-  ['PHARMACY_ELIGIBILITY_GPP', 'Giấy đủ điều kiện kinh doanh dược (GPP)'],
-  ['SPORTS_ELIGIBILITY_CERT', 'Giấy đủ điều kiện kinh doanh thể thao'],
-  ['EDUCATION_OPERATION_PERMIT', 'Giấy phép hoạt động giáo dục / đào tạo'],
-  ['ENVIRONMENTAL', 'Hồ sơ môi trường'],
-  ['BQL_COMMERCIAL_APPROVAL', 'Chấp thuận phương án kinh doanh BQL'],
-  ['BQL_MEP_APPROVAL', 'Chấp thuận kỹ thuật MEP BQL'],
-  ['OTHER', 'Giấy phép chuyên ngành khác'],
-];
+const SettingsPanel = lazyNamed(() => import('./PortalExtraPanels'), 'SettingsPanel');
 
-export const FITOUT_WORK_TYPES = [
-  ['FITOUT', 'Thi công nội thất khai trương (Fit-out)'],
-  ['SIGNAGE', 'Lắp đặt biển hiệu mặt dựng'],
-  ['RENOVATION', 'Cải tạo nâng cấp định kỳ'],
-  ['DISMANTLE', 'Tháo dỡ hoàn trả mặt bằng'],
-];
+export { DOC_CATEGORY_OPTIONS, FITOUT_WORK_TYPES, LICENSE_TYPE_OPTIONS };
 
 const merchantStatusBadge = status => {
   if (['ACTIVE', 'VERIFIED', 'APPROVED', 'COMPLETED'].includes(status)) return 'badge badge-emerald';
@@ -43,14 +27,6 @@ const merchantStatusBadge = status => {
   if (['PENDING', 'SUBMITTED', 'UNDER_REVIEW', 'TECH_APPROVED', 'COMMERCIAL_REVIEWED', 'WAITING_INFO', 'DRAFT'].includes(status)) return 'badge badge-amber';
   return 'badge';
 };
-
-export const DOC_CATEGORY_OPTIONS = [
-  ['PERMIT', 'Giấy phép pháp lý / chuyên ngành'],
-  ['FITOUT_DRAWING', 'Bản vẽ thi công MEP / PCCC'],
-  ['LEASE_SUPPORT', 'Phụ lục / biên bản bàn giao mặt bằng'],
-  ['COUNTER_MEMO', 'Biên bản đối chiếu / ủy quyền tại quầy'],
-  ['OTHER', 'Tài liệu khác'],
-];
 
 const formatVnd = value => new Intl.NumberFormat(messageLocale(), {
   style: 'currency', currency: 'VND', maximumFractionDigits: 0,
@@ -146,8 +122,6 @@ export function MerchantPortalView({
     valid_from: todayIso(),
     valid_to: plusDaysIso(180),
   });
-
-  const assistantReply = useCallback(args => requestAssistantReply({ client, ...args }), [client]);
 
   useEffect(() => {
     if (!client?.listCommercialBusinesses) {
@@ -563,7 +537,9 @@ export function MerchantPortalView({
           {section === 'settings' && (
             <>
               {passwordChangeError && <p role="alert">{errorMessage(passwordChangeError)}</p>}
-              <SettingsPanel client={client} onChangePassword={onChangePassword} onLogoutAll={onLogoutAll} />
+              <LazySection resetKey="merchant-settings">
+                <SettingsPanel client={client} onChangePassword={onChangePassword} onLogoutAll={onLogoutAll} />
+              </LazySection>
             </>
           )}
 
@@ -1039,12 +1015,11 @@ export function MerchantPortalView({
         </main>
       </div>
 
-      <GreenAssistant
+      <GreenAssistantLauncher
         accountId={account.accountId || 'merchant'}
         client={client}
         launcherLabel="Trợ lý Đơn vị kinh doanh GreenAssistant"
         historyKey={`${ASSISTANT_STORAGE_KEY}:merchant:${account.workspaceKey || account.accountId || 'merchant'}`}
-        requestReply={assistantReply}
         suggestions={[
           'Kiểm tra giấy phép sắp hết hạn của cơ sở của tôi',
           'Quy định thi công fit-out nội khu',

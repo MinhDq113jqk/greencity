@@ -1,0 +1,81 @@
+{
+  "pack_id": "greencity-demo-knowledge-pack",
+  "pack_version": "2026.12.07-v1",
+  "approved_on": "2026-12-07",
+  "effective_from": "2026-01-01",
+  "description": "Bộ tài liệu mẫu đã phê duyệt dùng để lập chỉ mục lại và nghiệm thu GreenAssistant từ bản mã sạch.",
+  "documents": [
+    {
+      "doc_code": "QD-0301",
+      "file": "guides/[QD-0301] Dich_vu_cu_dan_dang_ky_xe_buu_pham_va_tien_ich.txt",
+      "title": "[QD-0301] Quy định dịch vụ cư dân, gửi xe, bưu phẩm và đặt tiện ích",
+      "domain": "resident_services",
+      "building_scope": "SITE_WIDE",
+      "effective_from": "2026-01-01",
+      "allowed_roles": ["resident", "admin", "director", "commercial_manager", "cskh", "accountant", "technical_lead", "technician", "security", "cleaning"]
+    },
+    {
+      "doc_code": "QD-0501",
+      "file": "guides/[QD-0501] Thanh_toan_hoa_don_phan_bo_doi_soat_va_cong_no.txt",
+      "title": "[QD-0501] Quy định thanh toán hóa đơn, phân bổ đối soát và quản lý công nợ",
+      "domain": "billing_payments",
+      "building_scope": "SITE_WIDE",
+      "effective_from": "2026-01-01",
+      "allowed_roles": ["resident", "admin", "director", "commercial_manager", "cskh", "accountant", "technical_lead", "technician", "security", "cleaning"]
+    },
+    {
+      "doc_code": "SOP-0601",
+      "file": "guides/[SOP-0601] Bao_tri_sua_chua_can_ho_nghiem_thu_va_su_co_khan.txt",
+      "title": "[SOP-0601] Quy trình bảo trì, sửa chữa căn hộ, nghiệm thu hoàn cọc và xử lý sự cố khẩn",
+      "domain": "maintenance_operations",
+      "building_scope": "SITE_WIDE",
+      "effective_from": "2026-01-01",
+      "allowed_roles": ["resident", "admin", "director", "commercial_manager", "cskh", "accountant", "technical_lead", "technician", "security", "cleaning"]
+    },
+    {
+      "doc_code": "QD-0412",
+      "file": "guides/[QD-0412] Quy_dinh_dang_ky_cap_phep_va_van_hanh_kinh_doanh_noi_khu.txt",
+      "title": "[QD-0412] Quy định cấp phép vận hành kinh doanh nội khu, danh bạ và bình chọn tiện ích",
+      "domain": "commercial_public",
+      "building_scope": "SITE_WIDE",
+      "effective_from": "2026-01-01",
+      "allowed_roles": ["resident", "merchant", "admin", "director", "commercial_manager", "cskh", "accountant", "technical_lead", "technician", "security", "cleaning"]
+    },
+    {
+      "doc_code": "SOP-0413",
+      "file": "guides/[SOP-0413] Thu_tuc_ma_moi_Merchant_fitout_tien_coc_va_the_nhan_su.txt",
+      "title": "[SOP-0413] Quy trình mã mời đơn vị kinh doanh, thi công fit-out, tiền cọc và thẻ nhân sự",
+      "domain": "commercial_merchant",
+      "building_scope": "SITE_WIDE",
+      "effective_from": "2026-01-01",
+      "allowed_roles": ["merchant", "admin", "director", "commercial_manager", "cskh", "accountant", "technical_lead", "technician", "security", "cleaning"]
+    },
+    {
+      "doc_code": "CL-0403",
+      "file": "guides/[CL-0403] Quy_trinh_kiem_tra_noi_bo_lien_nganh_va_dinh_chi_co_so.txt",
+      "title": "[CL-0403] Quy trình kiểm tra nội bộ liên ngành, cách ly chứng từ và đình chỉ cơ sở",
+      "domain": "commercial_internal_staff",
+      "building_scope": "SITE_WIDE",
+      "effective_from": "2026-01-01",
+      "allowed_roles": ["admin", "director", "commercial_manager", "cskh", "accountant", "technical_lead", "technician", "security", "cleaning"]
+    },
+    {
+      "doc_code": "TB-0311",
+      "file": "guides/[TB-0311] Lich_van_hanh_tien_ich_rieng_Toa_W1.txt",
+      "title": "[TB-0311] Thông báo lịch vận hành hồ bơi bốn mùa riêng Tòa W1",
+      "domain": "building_specific_w1",
+      "building_scope": "W1",
+      "effective_from": "2026-01-01",
+      "allowed_roles": ["resident", "admin", "director", "commercial_manager", "cskh", "accountant", "technical_lead", "technician", "security", "cleaning"]
+    },
+    {
+      "doc_code": "TB-0312",
+      "file": "guides/[TB-0312] Lich_van_hanh_tien_ich_rieng_Toa_W2.txt",
+      "title": "[TB-0312] Thông báo lịch vận hành phòng đọc sách Sky Lounge riêng Tòa W2",
+      "domain": "building_specific_w2",
+      "building_scope": "W2",
+      "effective_from": "2026-01-01",
+      "allowed_roles": ["resident", "admin", "director", "commercial_manager", "cskh", "accountant", "technical_lead", "technician", "security", "cleaning"]
+    }
+  ]
+}

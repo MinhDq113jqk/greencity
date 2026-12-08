@@ -22,6 +22,10 @@ class Settings(BaseSettings):
     database_url: SecretStr
     app_env: Literal["development", "test", "production"] = "development"
     database_ssl_root_cert: Path | None = None
+    database_pool_size: int = Field(default=16, ge=2, le=100)
+    database_max_overflow: int = Field(default=24, ge=0, le=100)
+    database_pool_timeout: int = Field(default=15, ge=2, le=60)
+    greencity_summary_cache_ttl_seconds: int | None = Field(default=None, ge=0, le=300)
     private_storage_path: Path = BACKEND_ROOT / ".private-evidence"
     attachment_link_ttl_seconds: int = Field(default=60, ge=1, le=300)
     cors_origins: list[str] = Field(default_factory=lambda: [
@@ -108,6 +112,12 @@ class Settings(BaseSettings):
     smtp_password: SecretStr | None = None
     smtp_from_email: str = ""
     smtp_timeout_seconds: int = Field(default=15, ge=1, le=30)
+
+    @property
+    def summary_cache_ttl_seconds(self) -> int:
+        if self.greencity_summary_cache_ttl_seconds is not None:
+            return self.greencity_summary_cache_ttl_seconds
+        return 0 if self.app_env == "test" else 10
 
     @property
     def timo_payment_demo_available(self) -> bool:

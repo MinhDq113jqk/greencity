@@ -1,46 +1,45 @@
 import { errorMessage, message as copyText, phrase } from "./preferences/messages.js";
 import { usePreferences } from './preferences/Preferences.jsx';
-import { MyWorkPanel } from './components/SadWorkDetails';
-import { StaffCalendar } from './components/StaffCalendar';
-import { StaffProvisioningPanel } from './components/StaffProvisioningPanel';
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { ShieldCheck } from 'lucide-react';
 import { Sidebar } from './components/Sidebar';
 import { Header } from './components/Header';
-import { TasksDesktopView } from './components/TasksDesktopView';
-import { Unit360View } from './components/Unit360View';
-import { NotificationsDesktopView } from './components/NotificationsDesktopView';
-import { WorkOrderDetailDialog } from './components/WorkOrderDetailDialog';
-import { SearchDialog } from './components/SearchDialog';
 import { Dialog } from './components/Dialog';
 import { Toast } from './components/Toast';
-import { GreenAssistant } from './components/assistant/GreenAssistant';
+import { LazySection, lazyNamed } from './components/LazySection';
 import { StaffOverview } from './components/staff/StaffOverview';
-import { ExecutiveDashboardView } from './components/ExecutiveDashboardView';
 import { StaffLogin } from './components/staff/StaffLogin';
 import { PasswordChange } from './components/staff/PasswordChange';
-import { CreateServiceRequestForm } from './components/staff/CreateServiceRequestForm';
-import { CleaningDesktopView } from './components/CleaningDesktopView';
-import { SecurityDesktopView } from './components/SecurityDesktopView';
-import { ParcelDeskView } from './components/ParcelDeskView';
 import { navItems } from './data/navigation';
 import { ASSISTANT_STORAGE_KEY, clearAssistantHistoryForAccount } from './data/assistantStore';
 import { canViewTab, createAuthenticatedAccount, getAllowedNav, getStaffTabFromHash } from './data/authSession';
 import { formatRequestDate, mapServiceRequest } from './data/serviceRequestView';
 import { createApiClient } from './services/apiClient';
-import { requestAssistantReply } from './services/greenAssistant';
+import { GreenAssistantLauncher } from './components/assistant/GreenAssistantLauncher';
 
-const WorkOrderWorkspace = React.lazy(() => import('./components/WorkOrderWorkspace').then(module => ({ default: module.WorkOrderWorkspace })));
-const ImportRunsView = React.lazy(() => import('./components/ImportRunsView').then(module => ({ default: module.ImportRunsView })));
-const MaintenanceDesktopView = React.lazy(() => import('./components/MaintenanceDesktopView').then(module => ({ default: module.MaintenanceDesktopView })));
-
-const PortalManagementView = React.lazy(() => import('./components/PortalManagementView').then(module => ({ default: module.PortalManagementView })));
-const FinanceWorkspace = React.lazy(() => import('./components/FinanceWorkspace').then(module => ({ default: module.FinanceWorkspace })));
-const GroundedAssistantWorkspace = React.lazy(() => import('./components/SadExtensionPanels').then(module => ({ default: module.GroundedAssistantWorkspace })));
-const ResidentPortalView = React.lazy(() => import('./components/ResidentPortalView').then(module => ({ default: module.ResidentPortalView })));
-const MerchantPortalView = React.lazy(() => import('./components/MerchantPortalView').then(module => ({ default: module.MerchantPortalView })));
-const CommercialDesktopView = React.lazy(() => import('./components/CommercialDesktopView').then(module => ({ default: module.CommercialDesktopView })));
-const SettingsPanel = React.lazy(() => import('./components/PortalExtraPanels').then(module => ({ default: module.SettingsPanel })));
+const MyWorkPanel = lazyNamed(() => import('./components/SadWorkDetails'), 'MyWorkPanel');
+const StaffCalendar = lazyNamed(() => import('./components/StaffCalendar'), 'StaffCalendar');
+const StaffProvisioningPanel = lazyNamed(() => import('./components/StaffProvisioningPanel'), 'StaffProvisioningPanel');
+const TasksDesktopView = lazyNamed(() => import('./components/TasksDesktopView'), 'TasksDesktopView');
+const Unit360View = lazyNamed(() => import('./components/Unit360View'), 'Unit360View');
+const NotificationsDesktopView = lazyNamed(() => import('./components/NotificationsDesktopView'), 'NotificationsDesktopView');
+const WorkOrderDetailDialog = lazyNamed(() => import('./components/WorkOrderDetailDialog'), 'WorkOrderDetailDialog');
+const SearchDialog = lazyNamed(() => import('./components/SearchDialog'), 'SearchDialog');
+const ExecutiveDashboardView = lazyNamed(() => import('./components/ExecutiveDashboardView'), 'ExecutiveDashboardView');
+const CreateServiceRequestForm = lazyNamed(() => import('./components/staff/CreateServiceRequestForm'), 'CreateServiceRequestForm');
+const CleaningDesktopView = lazyNamed(() => import('./components/CleaningDesktopView'), 'CleaningDesktopView');
+const SecurityDesktopView = lazyNamed(() => import('./components/SecurityDesktopView'), 'SecurityDesktopView');
+const ParcelDeskView = lazyNamed(() => import('./components/ParcelDeskView'), 'ParcelDeskView');
+const WorkOrderWorkspace = lazyNamed(() => import('./components/WorkOrderWorkspace'), 'WorkOrderWorkspace');
+const ImportRunsView = lazyNamed(() => import('./components/ImportRunsView'), 'ImportRunsView');
+const MaintenanceDesktopView = lazyNamed(() => import('./components/MaintenanceDesktopView'), 'MaintenanceDesktopView');
+const PortalManagementView = lazyNamed(() => import('./components/PortalManagementView'), 'PortalManagementView');
+const FinanceWorkspace = lazyNamed(() => import('./components/FinanceWorkspace'), 'FinanceWorkspace');
+const GroundedAssistantWorkspace = lazyNamed(() => import('./components/SadExtensionPanels'), 'GroundedAssistantWorkspace');
+const ResidentPortalView = lazyNamed(() => import('./components/ResidentPortalView'), 'ResidentPortalView');
+const MerchantPortalView = lazyNamed(() => import('./components/MerchantPortalView'), 'MerchantPortalView');
+const CommercialDesktopView = lazyNamed(() => import('./components/CommercialDesktopView'), 'CommercialDesktopView');
+const SettingsPanel = lazyNamed(() => import('./components/PortalExtraPanels'), 'SettingsPanel');
 
 const routeFromLocation = () => {
   const hash = window.location.hash;
@@ -187,10 +186,10 @@ export default function App() {
   if (!account) return <StaffLogin client={clientRef.current} onLogin={login} notice={sessionNotice.map(([key, ...args]) => phrase(key, ...args)).join(" ")} error={loginError} isLoading={isLoggingIn} />;
   if (account.mustChangePassword) return <PasswordChange username={account.username} onChangePassword={changePassword}
     onLogout={logout} error={passwordChangeError} isLoading={isChangingPassword} />;
-  if (account.isResident) return <React.Suspense fallback={<p role="status">{copyText("Đang mở cổng cư dân…")}</p>}><ResidentPortalView key={`${account.workspaceKey}:${workspaceReset}`} onChangePassword={changePassword} passwordChangeError={passwordChangeError} onLogoutAll={() => { clearAccountAssistantHistory(); setAccount(null); setSessionNotice([["Đã thu hồi tất cả phiên. Hãy đăng nhập lại."]]); }} account={account} client={clientRef.current}
-    onLogout={logout} onSwitchSite={switchSite} isSwitchingSite={isSwitchingSite} siteSwitchError={siteSwitchError} /></React.Suspense>;
-  if (account.isMerchant) return <React.Suspense fallback={<p role="status">{copyText("Đang mở cổng đơn vị kinh doanh…")}</p>}><MerchantPortalView key={`${account.workspaceKey}:${workspaceReset}`} onChangePassword={changePassword} passwordChangeError={passwordChangeError} onLogoutAll={() => { clearAccountAssistantHistory(); setAccount(null); setSessionNotice([["Đã thu hồi tất cả phiên. Hãy đăng nhập lại."]]); }} account={account} client={clientRef.current}
-    onLogout={logout} onSwitchSite={switchSite} isSwitchingSite={isSwitchingSite} siteSwitchError={siteSwitchError} /></React.Suspense>;
+  if (account.isResident) return <LazySection resetKey={account.workspaceKey} fallback={<p role="status">{copyText("Đang mở cổng cư dân…")}</p>}><ResidentPortalView key={`${account.workspaceKey}:${workspaceReset}`} onChangePassword={changePassword} passwordChangeError={passwordChangeError} onLogoutAll={() => { clearAccountAssistantHistory(); setAccount(null); setSessionNotice([["Đã thu hồi tất cả phiên. Hãy đăng nhập lại."]]); }} account={account} client={clientRef.current}
+    onLogout={logout} onSwitchSite={switchSite} isSwitchingSite={isSwitchingSite} siteSwitchError={siteSwitchError} /></LazySection>;
+  if (account.isMerchant) return <LazySection resetKey={account.workspaceKey} fallback={<p role="status">{copyText("Đang mở cổng đơn vị kinh doanh…")}</p>}><MerchantPortalView key={`${account.workspaceKey}:${workspaceReset}`} onChangePassword={changePassword} passwordChangeError={passwordChangeError} onLogoutAll={() => { clearAccountAssistantHistory(); setAccount(null); setSessionNotice([["Đã thu hồi tất cả phiên. Hãy đăng nhập lại."]]); }} account={account} client={clientRef.current}
+    onLogout={logout} onSwitchSite={switchSite} isSwitchingSite={isSwitchingSite} siteSwitchError={siteSwitchError} /></LazySection>;
   if (account.isStaff) return <StaffWorkspace onChangePassword={changePassword} passwordChangeError={passwordChangeError} onLogoutAll={() => { clearAccountAssistantHistory(); setAccount(null); setSessionNotice([["Phiên đã được thu hồi. Hãy đăng nhập lại."]]); }} key={`${account.workspaceKey}:${workspaceReset}`} account={account} client={clientRef.current}
     onLogout={logout} onSwitchSite={switchSite} isSwitchingSite={isSwitchingSite} siteSwitchError={siteSwitchError} />;
   return <main className="desktop-page" role="alert"><section className="surface empty-state"><ShieldCheck size={38} aria-hidden="true" /><h1>{copyText("Tài khoản chưa có phạm vi cổng hợp lệ")}</h1><p>{copyText("Liên hệ Ban quản lý để kiểm tra lại phân quyền tài khoản của bạn.")}</p><button type="button" className="button-primary" onClick={logout}>{copyText("Đăng xuất")}</button></section></main>;
@@ -235,7 +234,6 @@ function StaffWorkspace({ account, client, onLogout, onSwitchSite, isSwitchingSi
     createdAt: item.createdAtOrder ? formatRequestDate(item.createdAtOrder) : copyText('Không xác định'),
   })), [requestState.items, language]);
   const showToast = useCallback((message, type = 'success') => setToast({ message, type, id: Date.now() }), []);
-  const assistantReply = useCallback(args => requestAssistantReply({ client, ...args }), [client]);
 
   useEffect(() => {
     if (!account.canViewServiceRequests) {
@@ -360,8 +358,8 @@ function StaffWorkspace({ account, client, onLogout, onSwitchSite, isSwitchingSi
       <div className="desktop-content">
         <Header onSearch={() => setSearchOpen(true)} onNotifications={() => changeTab('notifications')} unreadCount={unreadCount} activeBreadcrumb={allowed ? activeName : 'Ngoài phạm vi'} roleLabel={account.label} />
         <main id="main-content" ref={mainRef} tabIndex={-1} className="desktop-main">
-          {allowed ? <>
-            {currentTab === 'settings' && <React.Suspense fallback={<p role="status">{copyText("Đang mở thông tin tài khoản…")}</p>}><StateForAccount error={passwordChangeError} /><SettingsPanel client={client} onChangePassword={onChangePassword} onLogoutAll={onLogoutAll} /></React.Suspense>}
+          {allowed ? <LazySection resetKey={`${account.workspaceKey}:${currentTab}:${entrySection}`} fallback={<div className="desktop-page" role="status">{copyText("Đang tải màn hình…")}</div>}>
+            {currentTab === 'settings' && <><StateForAccount error={passwordChangeError} /><SettingsPanel client={client} onChangePassword={onChangePassword} onLogoutAll={onLogoutAll} /></>}
             {currentTab === 'workforce' && <><StaffProvisioningPanel key={entrySection} client={client} initiallyOpen={entrySection === 'provisioning'} /><MyWorkPanel client={client} /></>}
             {currentTab === 'overview' && <StaffOverview account={account} client={client} selectedRole={overviewRole}
               onRoleChange={setOverviewRole} onNavigate={changeTab} onFilterTasks={filterFromDashboard}
@@ -374,15 +372,15 @@ function StaffWorkspace({ account, client, onLogout, onSwitchSite, isSwitchingSi
             {currentTab === 'schedule' && <StaffCalendar key={account.workspaceKey} client={client}
               onOpenWorkOrder={setCalendarOrder} workRevision={calendarRevision} />}
             {currentTab === 'tasks' && <TasksDesktopView tasks={tasks} filters={filters} onFiltersChange={updateFilters} onSelectTask={setSelectedTask} loading={requestState.loading} error={requestState.error} onRetry={() => setRetryKey(value => value + 1)} pagination={{ page, pageSize, total: requestState.total }} statusCounts={requestState.statusCounts} onPageChange={setPage} canCreate={account.canCreateServiceRequests} onCreate={() => setCreateRequestOpen(true)} client={client} workflowRevision={workflowRevision} showDepartmentFilter={account.roles.some(role => ['director', 'cskh'].includes(role))} />}
-            {currentTab === 'maintenance' && <React.Suspense fallback={<div className="desktop-page" role="status">{copyText("Đang mở không gian bảo trì…")}</div>}><MaintenanceDesktopView key={entrySection} initialRecordId={entrySection} account={account} client={client} /></React.Suspense>}
+            {currentTab === 'maintenance' && <MaintenanceDesktopView key={entrySection} initialRecordId={entrySection} account={account} client={client} />}
             {currentTab === 'cleaning' && <CleaningDesktopView key={entrySection} account={account} client={client} onToast={showToast} initialRecordId={entrySection} />}
             {currentTab === 'security' && <SecurityDesktopView key={entrySection} account={account} client={client} onToast={showToast} initialRecordId={entrySection} />}
             {currentTab === 'parcels' && <ParcelDeskView key={entrySection} initialRecordId={entrySection} account={account} client={client} onToast={showToast} />}
-            {currentTab === 'commercial' && <React.Suspense fallback={<div className="desktop-page" role="status">{copyText("Đang mở phân hệ kinh doanh…")}</div>}><CommercialDesktopView key={entrySection} initialSection={entrySection} account={account} client={client} onToast={showToast} /></React.Suspense>}
-            {currentTab === 'finance' && <React.Suspense fallback={<p role="status">{copyText("Đang mở tài chính và công nợ…")}</p>}><FinanceWorkspace key={entrySection} initialSection={entrySection} account={account} client={client} onToast={showToast} onNavigate={changeTab} /></React.Suspense>}
-            {currentTab === 'imports' && <React.Suspense fallback={<div className="desktop-page" role="status">{copyText("Đang mở màn nhập dữ liệu…")}</div>}><ImportRunsView account={account} client={client} /></React.Suspense>}
-            {currentTab === 'portal' && <React.Suspense fallback={<p role="status">{copyText("Đang mở dịch vụ cư dân…")}</p>}><PortalManagementView key={entrySection} initialSection={entrySection} account={account} client={client} /></React.Suspense>}
-            {currentTab === 'assistant' && <React.Suspense fallback={<p role="status">{copyText("Đang mở GreenAssistant…")}</p>}><GroundedAssistantWorkspace client={client} roles={account.roles} /></React.Suspense>}
+            {currentTab === 'commercial' && <CommercialDesktopView key={entrySection} initialSection={entrySection} account={account} client={client} onToast={showToast} />}
+            {currentTab === 'finance' && <FinanceWorkspace key={entrySection} initialSection={entrySection} account={account} client={client} onToast={showToast} onNavigate={changeTab} />}
+            {currentTab === 'imports' && <ImportRunsView account={account} client={client} />}
+            {currentTab === 'portal' && <PortalManagementView key={entrySection} initialSection={entrySection} account={account} client={client} />}
+            {currentTab === 'assistant' && <GroundedAssistantWorkspace client={client} roles={account.roles} />}
             {currentTab === 'residents' && <Unit360View client={client} account={account} />}
             {currentTab === 'notifications' && <NotificationsDesktopView key={entrySection} account={account} client={client} onToast={showToast}
               onUnreadChange={entrySection === 'report' ? undefined : setUnreadCount}
@@ -396,24 +394,24 @@ function StaffWorkspace({ account, client, onLogout, onSwitchSite, isSwitchingSi
                 else if (account.canViewServiceRequests) setSelectedTask({ recordId: taskId, id: item.template_snapshot?.code || taskId });
               }
             }} />}
-          </> : <div className="desktop-page"><section className="surface empty-state"><ShieldCheck size={38} aria-hidden="true" /><h1>{copyText("Không có quyền xem phân hệ này")}</h1><p>{copyText("Bạn có thể mở các mục được cấp quyền trong thanh điều hướng.")}</p><button className="button-primary" onClick={() => changeTab('overview')}>{copyText("Về không gian của tôi")}</button></section></div>}
+          </LazySection> : <div className="desktop-page"><section className="surface empty-state"><ShieldCheck size={38} aria-hidden="true" /><h1>{copyText("Không có quyền xem phân hệ này")}</h1><p>{copyText("Bạn có thể mở các mục được cấp quyền trong thanh điều hướng.")}</p><button className="button-primary" onClick={() => changeTab('overview')}>{copyText("Về không gian của tôi")}</button></section></div>}
         </main>
         <footer className="desktop-statusbar"><span>{phrase("{0} · Phiên xác thực", copyText(account.site))}</span><span>{copyText("Ctrl K · Tìm trong trang dữ liệu hiện tại")}</span></footer>
       </div>
     </div>
-    <SearchDialog navItems={account.canViewExecutiveDashboard ? [...availableNav, { id: 'executive-report', label: 'Báo cáo điều hành', icon: 'LayoutDashboard' }] : availableNav} tasks={tasks} open={searchOpen} onClose={() => setSearchOpen(false)} onNavigate={changeTab} onSelectTask={setSelectedTask} />
-    {calendarOrder && <WorkOrderDetailDialog id={calendarOrder} key={calendarOrder} client={client} account={account}
-      onClose={() => setCalendarOrder(null)} onChange={() => setCalendarRevision(value => value + 1)} />}
+    {searchOpen && <LazySection resetKey="search" fallback={null}><SearchDialog navItems={account.canViewExecutiveDashboard ? [...availableNav, { id: 'executive-report', label: 'Báo cáo điều hành', icon: 'LayoutDashboard' }] : availableNav} tasks={tasks} open={searchOpen} onClose={() => setSearchOpen(false)} onNavigate={changeTab} onSelectTask={setSelectedTask} /></LazySection>}
+    {calendarOrder && <LazySection resetKey={calendarOrder} fallback={null}><WorkOrderDetailDialog id={calendarOrder} key={calendarOrder} client={client} account={account}
+      onClose={() => setCalendarOrder(null)} onChange={() => setCalendarRevision(value => value + 1)} /></LazySection>}
     <Dialog open={Boolean(selectedTask)} onClose={closeTask} extraWide title={selectedTask?.id || copyText("Chi tiết yêu cầu")}>
-      {selectedTask && <React.Suspense fallback={<div className="dialog-body" role="status">{copyText("Đang tải hồ sơ công việc…")}</div>}><WorkOrderWorkspace key={selectedTask.recordId} account={account} client={client} selectedTask={selectedTask} /></React.Suspense>}
+      {selectedTask && <LazySection resetKey={selectedTask.recordId} fallback={<div className="dialog-body" role="status">{copyText("Đang tải hồ sơ công việc…")}</div>}><WorkOrderWorkspace key={selectedTask.recordId} account={account} client={client} selectedTask={selectedTask} /></LazySection>}
       <div className="dialog-actions"><button className="button-secondary" onClick={closeTask}>{copyText("Đóng chi tiết")}</button></div>
     </Dialog>
     <Dialog open={logoutOpen} onClose={() => setLogoutOpen(false)} title={copyText("Đăng xuất GreenCity?")}><div className="dialog-body"><p>{copyText("Khi đăng xuất, ứng dụng sẽ thử xóa lịch sử GreenAssistant của tài khoản trên thiết bị này.")}</p></div><div className="dialog-actions"><button className="button-secondary" onClick={() => setLogoutOpen(false)}>{copyText("Ở lại")}</button><button className="button-danger" onClick={onLogout}>{copyText("Đăng xuất")}</button></div></Dialog>
     <Dialog open={createRequestOpen} onClose={() => setCreateRequestOpen(false)} title={copyText("Tạo yêu cầu dịch vụ")} busy={false} wide initialFocusId="service-request-building">
-      {createRequestOpen && <CreateServiceRequestForm client={client} onCreated={handleServiceRequestCreated} onClose={() => setCreateRequestOpen(false)} />}
+      {createRequestOpen && <LazySection resetKey="create-request" fallback={<div className="dialog-body" role="status">{copyText("Đang tải màn hình…")}</div>}><CreateServiceRequestForm client={client} onCreated={handleServiceRequestCreated} onClose={() => setCreateRequestOpen(false)} /></LazySection>}
     </Dialog>
     <Toast message={copyText(toast.message)} type={toast.type} onClose={() => setToast(previous => ({ ...previous, message: '' }))} />
-    <GreenAssistant accountId={account.accountId} client={client} onOpenTab={tabId => { if (canViewTab(account, tabId)) changeTab(tabId); }} historyKey={`${ASSISTANT_STORAGE_KEY}:${account.workspaceKey}`} requestReply={assistantReply} suggestions={account.canViewBilling && !account.canViewServiceRequests ? ['Đối soát khoản thu chưa gắn', 'Hướng dẫn xem thông báo'] : account.canViewCleaning && !account.canViewServiceRequests ? ['Ca vệ sinh của tôi', 'Hướng dẫn xem thông báo'] : account.canViewSecurity && !account.canViewServiceRequests ? ['Ca trực của tôi', 'Hướng dẫn xem thông báo'] : account.roles.includes('admin') && !account.canViewServiceRequests ? ['Duyệt hồ sơ nhân sự', 'Hướng dẫn xem thông báo'] : ['Xem công việc quá hạn', 'Hướng dẫn xem thông báo']} />
+    <GreenAssistantLauncher accountId={account.accountId} client={client} onOpenTab={tabId => { if (canViewTab(account, tabId)) changeTab(tabId); }} historyKey={`${ASSISTANT_STORAGE_KEY}:${account.workspaceKey}`} suggestions={account.canViewBilling && !account.canViewServiceRequests ? ['Đối soát khoản thu chưa gắn', 'Hướng dẫn xem thông báo'] : account.canViewCleaning && !account.canViewServiceRequests ? ['Ca vệ sinh của tôi', 'Hướng dẫn xem thông báo'] : account.canViewSecurity && !account.canViewServiceRequests ? ['Ca trực của tôi', 'Hướng dẫn xem thông báo'] : account.roles.includes('admin') && !account.canViewServiceRequests ? ['Duyệt hồ sơ nhân sự', 'Hướng dẫn xem thông báo'] : ['Xem công việc quá hạn', 'Hướng dẫn xem thông báo']} />
   </>;
 }
 

@@ -36,9 +36,48 @@ const PaymentStatus = ({ status: value }) => status(value, { RECEIVED: ['Chờ p
 
 const PeriodStatus = ({ status: value }) => status(value, { OPEN: ['Đang mở', 'emerald'], CLOSING: ['Đang chốt kỳ', 'amber'], CLOSED: ['Đã đóng', 'blue'], LOCKED: ['Đã khóa', 'rose'] });
 
+const EMPTY_BILLING_PAGE = { items: [], total: 0, hasMore: false, offset: 0, filterKey: '' };
+
+function billingListFilters(query, status) {
+  const q = query.trim();
+  return {
+    key: JSON.stringify([q, status]),
+    options: { ...(q ? { q } : {}), ...(status ? { status } : {}) },
+  };
+}
+
+function billingPage(response, filterKey, previous) {
+  const items = previous
+    ? [...new Map([...previous.items, ...response.items].map(item => [item.id, item])).values()]
+    : response.items;
+  const offset = (previous?.offset ?? 0) + response.items.length;
+  return {
+    items,
+    offset,
+    filterKey,
+    total: typeof response.total === 'number' ? response.total : offset,
+    hasMore: Boolean(response.has_more),
+  };
+}
+
 export function BillingDesktopView({ account, client, onToast, showSettings = false, buildingId, buildings: propBuildings = [], parkingRevision, onOpenParking, counterHandoff, onCounterHandoff, onBackToCounter, onOpenReview, onOpenDebtReduction, onOpenRefund, onStartRefund, initialFocusSection, initialRecordId }) {
-  const [state, setState] = useState({ accounts: [], policies: [], periods: [], runs: [], payments: [], unmatched: [], credits: [], loading: true, error: null });
+  const [state, setState] = useState({
+    accounts: [], policies: [], periods: [], runs: [],
+    payments: EMPTY_BILLING_PAGE, unmatched: EMPTY_BILLING_PAGE,
+    credits: [], loading: true, error: null,
+  });
   const [busy, setBusy] = useState({});
+  const [paymentQuery, setPaymentQuery] = useState('');
+  const [paymentStatus, setPaymentStatus] = useState('');
+  const [unmatchedQuery, setUnmatchedQuery] = useState('');
+  const [unmatchedStatus, setUnmatchedStatus] = useState('');
+  const paymentFilters = billingListFilters(paymentQuery, paymentStatus);
+  const unmatchedFilters = billingListFilters(unmatchedQuery, unmatchedStatus);
+  const filtersRef = useRef({ payments: paymentFilters, unmatched: unmatchedFilters });
+  filtersRef.current = { payments: paymentFilters, unmatched: unmatchedFilters };
+  const initialLoadCompleteRef = useRef(false);
+  const listRequests = useRef({ payments: null, unmatched: null });
+  const linkedUnmatchedRequest = useRef(null);
   const [financeRevision, setFinanceRevision] = useState(0);
   const [allocationDraft, setAllocationDraft] = useState(null);
   const [creditDraft, setCreditDraft] = useState(null);
@@ -80,11 +119,19 @@ export function BillingDesktopView({ account, client, onToast, showSettings = fa
     setPaymentForm(previous => ({ ...previous, [key]: value }));
   };
 
+  const cancelListRequests = () => {
+    for (const request of Object.values(listRequests.current)) request?.abort();
+    listRequests.current = { payments: null, unmatched: null };
+    linkedUnmatchedRequest.current?.abort();
+  };
+
   const load = async () => {
     loadRequest.current?.abort();
+    cancelListRequests();
     const controller = new AbortController();
     loadRequest.current = controller;
     const { signal } = controller;
+    setBusy(previous => ({ ...previous, paymentsMore: false, unmatchedMore: false }));
     setState(previous => ({ ...previous, loading: true, error: null }));
     try {
       if (settingsMode.current) {
@@ -94,17 +141,131 @@ export function BillingDesktopView({ account, client, onToast, showSettings = fa
         if (!signal.aborted) setState(previous => ({ ...previous, policies: policies.items, periods: periods.items, loading: false }));
         return;
       }
+      const filters = filtersRef.current;
       const [accounts, policies, periods, runs, payments, unmatched, credits] = await Promise.all([
-        client.listBillingAccounts({ signal }), client.listBillingFeePolicies({ signal }), client.listAccountingPeriods({ signal }), client.listBillingRuns({ signal }), client.listBillingPayments({ signal }), client.listUnmatchedPayments({ signal }), client.listOverpaymentCredits({ signal }),
+        client.listBillingAccounts({ signal }),
+        client.listBillingFeePolicies({ signal }),
+        client.listAccountingPeriods({ signal }),
+        client.listBillingRuns({ signal }),
+        client.listBillingPayments({ ...filters.payments.options, signal }),
+        client.listUnmatchedPayments({ ...filters.unmatched.options, signal }),
+        client.listOverpaymentCredits({ signal }),
       ]);
-      if (!signal.aborted) setState({ accounts: accounts.items, policies: policies.items, periods: periods.items, runs: runs.items, payments: payments.items, unmatched: unmatched.items, credits: credits.items, loading: false, error: null });
+      if (!signal.aborted) {
+        initialLoadCompleteRef.current = true;
+        setState(previous => ({
+          ...previous,
+          accounts: accounts.items,
+          policies: policies.items,
+          periods: periods.items,
+          runs: runs.items,
+          payments: filtersRef.current.payments.key === filters.payments.key
+            ? billingPage(payments, filters.payments.key) : previous.payments,
+          unmatched: filtersRef.current.unmatched.key === filters.unmatched.key
+            ? billingPage(unmatched, filters.unmatched.key) : previous.unmatched,
+          credits: credits.items,
+          loading: false,
+          error: null,
+        }));
+      }
     } catch (error) { if (!signal.aborted && error?.name !== 'AbortError') setState(previous => ({ ...previous, loading: false, error })); }
   };
+
   useEffect(() => {
+    initialLoadCompleteRef.current = false;
     setBusy(previous => previous.invoiceLookup ? { ...previous, invoiceLookup: false } : previous);
     load();
-    return () => { loadRequest.current?.abort(); allocationRequest.current?.abort(); };
+    return () => {
+      loadRequest.current?.abort();
+      allocationRequest.current?.abort();
+      cancelListRequests();
+    };
   }, [client, showSettings]);
+
+  const fetchBillingList = (list, options) => list === 'payments'
+    ? client.listBillingPayments(options)
+    : client.listUnmatchedPayments(options);
+
+  const loadFilteredList = list => {
+    if (showSettings || !initialLoadCompleteRef.current) return undefined;
+    listRequests.current[list]?.abort();
+    const controller = new AbortController();
+    listRequests.current[list] = controller;
+    const { signal } = controller;
+    const filters = filtersRef.current[list];
+    const busyKey = list + 'More';
+    setBusy(previous => previous[busyKey] ? { ...previous, [busyKey]: false } : previous);
+    const timer = setTimeout(async () => {
+      if (signal.aborted) return;
+      try {
+        const response = await fetchBillingList(list, { ...filters.options, signal });
+        setState(previous => signal.aborted || filtersRef.current[list].key !== filters.key
+          ? previous
+          : { ...previous, [list]: billingPage(response, filters.key) });
+      } catch (error) {
+        if (!signal.aborted && filtersRef.current[list].key === filters.key && error?.name !== 'AbortError') {
+          setFormError(errorCopy(error));
+        }
+      } finally {
+        if (listRequests.current[list] === controller) listRequests.current[list] = null;
+      }
+    }, filters.options.q ? 220 : 0);
+    return () => {
+      clearTimeout(timer);
+      controller.abort();
+    };
+  };
+
+  useEffect(() => loadFilteredList('payments'), [client, showSettings, paymentFilters.key]);
+  useEffect(() => loadFilteredList('unmatched'), [client, showSettings, unmatchedFilters.key]);
+
+  useEffect(() => {
+    if (showSettings || state.loading || initialFocusSection !== 'unmatched' || !initialRecordId) return undefined;
+    if (unmatchedFilters.options.q || unmatchedFilters.options.status) return undefined;
+    if (state.unmatched.filterKey !== unmatchedFilters.key) return undefined;
+    if (state.unmatched.items.some(item => item.id === initialRecordId)) return undefined;
+    const controller = new AbortController();
+    linkedUnmatchedRequest.current = controller;
+    const { signal } = controller;
+    client.listUnmatchedPayments({ unmatchedId: initialRecordId, signal }).then(response => {
+      const linkedRecord = response.items.find(item => item.id === initialRecordId);
+      if (!linkedRecord) return;
+      setState(previous => {
+        const page = previous.unmatched;
+        if (signal.aborted || filtersRef.current.unmatched.key !== unmatchedFilters.key
+            || page.filterKey !== unmatchedFilters.key || page.items.some(item => item.id === linkedRecord.id)) return previous;
+        return { ...previous, unmatched: { ...page, items: [linkedRecord, ...page.items] } };
+      });
+    }).catch(() => {});
+    return () => controller.abort();
+  }, [client, showSettings, state.loading, initialFocusSection, initialRecordId, state.unmatched, unmatchedFilters.key]);
+
+  const loadMore = async list => {
+    const page = state[list];
+    const filters = filtersRef.current[list];
+    if (!page.hasMore || page.filterKey !== filters.key || listRequests.current[list]) return;
+    const controller = new AbortController();
+    listRequests.current[list] = controller;
+    const { signal } = controller;
+    const busyKey = list + 'More';
+    setBusy(previous => ({ ...previous, [busyKey]: true }));
+    try {
+      const response = await fetchBillingList(list, { ...filters.options, offset: page.offset, signal });
+      setState(previous => {
+        if (signal.aborted || filtersRef.current[list].key !== filters.key || previous[list].filterKey !== filters.key) return previous;
+        return { ...previous, [list]: billingPage(response, filters.key, previous[list]) };
+      });
+    } catch (error) {
+      if (!signal.aborted && filtersRef.current[list].key === filters.key && error?.name !== 'AbortError') {
+        setFormError(errorCopy(error));
+      }
+    } finally {
+      if (listRequests.current[list] === controller) {
+        listRequests.current[list] = null;
+        setBusy(previous => ({ ...previous, [busyKey]: false }));
+      }
+    }
+  };
   useEffect(() => {
     if (showSettings) return undefined;
     const controller = new AbortController();
@@ -149,7 +310,8 @@ export function BillingDesktopView({ account, client, onToast, showSettings = fa
   }, [propBuildings, state.accounts, state.periods]);
   const buildingNames = useMemo(() => new Map(buildings.map(item => [item.building_id, item.name])), [buildings]);
   const accountById = useMemo(() => new Map(state.accounts.map(item => [item.id, item])), [state.accounts]);
-  const paymentById = useMemo(() => new Map(state.payments.map(item => [item.id, item])), [state.payments]);
+  const paymentById = useMemo(() => new Map(state.payments.items.map(item => [item.id, item])), [state.payments.items]);
+  const creditReceiptNumber = credit => credit.source_receipt_number ?? paymentById.get(credit.payment_id)?.receipt_number;
   const runVersions = useMemo(() => state.policies.flatMap(policy => policy.versions.map(version => ({ ...version, policyCode: policy.code, building_id: policy.building_id }))), [state.policies]);
   const selectedPeriod = state.periods.find(period => period.id === runForm.accounting_period_id);
   const validVersions = runVersions.filter(version => version.published_at && ['UNIT_AREA_M2', 'FIXED_UNIT'].includes(version.basis) && (!selectedPeriod || version.building_id === selectedPeriod.building_id));
@@ -332,10 +494,9 @@ export function BillingDesktopView({ account, client, onToast, showSettings = fa
       amounts[invoice.id] = amount;
       remaining -= amount;
     }
-    const sourcePayment = paymentById.get(credit.payment_id);
     setTrackedProposal(null);
     setAllocationDraft(null);
-    setCreditDraft({ nonce: commandKey('credit-draft'), credit, periodId: openPeriod.id, receiptNumber: sourcePayment?.receipt_number || '', amounts, invoices });
+    setCreditDraft({ nonce: commandKey('credit-draft'), credit, periodId: openPeriod.id, receiptNumber: creditReceiptNumber(credit) || '', amounts, invoices });
     financeControlRef.current?.focus({ preventScroll: true });
     financeControlRef.current?.scrollIntoView({ block: 'start' });
   };
@@ -361,14 +522,13 @@ export function BillingDesktopView({ account, client, onToast, showSettings = fa
         remaining -= amount;
       }
       const totalVnd = allocations.reduce((sum, item) => sum + item.amount_vnd, 0);
-      const sourcePayment = paymentById.get(credit.payment_id);
       const body = {
         kind: 'CREDIT_USE',
         period_id: openPeriod.id,
         target_id: credit.id,
         amount_vnd: totalVnd,
         reason: copyText('Bù trừ số dư tiền thừa vào hóa đơn theo thứ tự hạn thanh toán.'),
-        evidence_reference: sourcePayment?.receipt_number || `CREDIT-${credit.id.slice(0, 8)}`,
+        evidence_reference: creditReceiptNumber(credit) || `CREDIT-${credit.id.slice(0, 8)}`,
         data: { allocations },
       };
       const preview = await client.portalCommand('/finance/commands/preview', body, { idempotencyKey: commandKey('credit-preview') });
@@ -419,7 +579,7 @@ export function BillingDesktopView({ account, client, onToast, showSettings = fa
     submit(name, () => client.matchUnmatchedPayment(item.id, billingAccountId, { idempotencyKey: intent.idempotencyKey }), () => copyText('Đã gắn khoản thu với tài khoản phí. Bạn có thể lập đề nghị phân bổ công nợ.')).then(result => { if (result) clearIntent(name); });
   };
   const autoMatchUnmatched = () => {
-    const openIds = state.unmatched.filter(item => item.status === 'OPEN').map(item => `${item.id}:${item.version}`);
+    const openIds = state.unmatched.items.filter(item => item.status === 'OPEN').map(item => `${item.id}:${item.version}`);
     const name = 'auto-match';
     const intent = intentFor(name, { open_ids: openIds });
     submit(name, () => client.autoMatchUnmatchedPayments({}, { idempotencyKey: intent.idempotencyKey }),
@@ -585,13 +745,38 @@ export function BillingDesktopView({ account, client, onToast, showSettings = fa
       <section className="surface billing-table-panel" aria-label={copyText('Khoản thu đã ghi nhận')}>
         <header><div><h2>{copyText('Khoản thu đã ghi nhận')}</h2>
           <p>{copyText('Chọn các hóa đơn và xem trước phân bổ tại Kiểm soát tài chính.')}</p></div>
-          <span className="subtle-badge">{phrase('{0} khoản thu', state.payments.length)}</span>
+          <span className="subtle-badge">
+            {state.payments.total > state.payments.items.length
+              ? phrase('{0}/{1} khoản thu', state.payments.items.length, state.payments.total)
+              : phrase('{0} khoản thu', state.payments.items.length)}
+          </span>
         </header>
+        <div className="billing-match-actions" style={{ marginBottom: '0.75rem', flexWrap: 'wrap' }}>
+          <input
+            type="search"
+            aria-label={copyText('Tìm khoản thu đã ghi nhận')}
+            value={paymentQuery}
+            onChange={event => setPaymentQuery(event.target.value)}
+            placeholder={copyText('Tìm số biên lai, mã tham chiếu, căn hộ…')}
+          />
+          <select
+            aria-label={copyText('Lọc trạng thái khoản thu')}
+            value={paymentStatus}
+            onChange={event => setPaymentStatus(event.target.value)}
+          >
+            <option value="">{copyText('Tất cả trạng thái')}</option>
+            <option value="RECEIVED">{copyText('Chờ phân bổ')}</option>
+            <option value="UNMATCHED">{copyText('Thiếu mã tài khoản phí')}</option>
+            <option value="ALLOCATED">{copyText('Đã phân bổ')}</option>
+            <option value="OVERPAID">{copyText('Có tiền thu thừa')}</option>
+            <option value="REVERSED">{copyText('Đã đảo khoản thu')}</option>
+          </select>
+        </div>
         {busy.invoiceLookup && <p role="status">{copyText('Đang tìm hóa đơn còn phải thu…')}</p>}
         <div className="billing-table-wrap"><table><thead><tr>
           <th>{copyText('Biên lai')}</th><th>{copyText('Trạng thái')}</th><th>{copyText('Số tiền')}</th>
           <th>{copyText('Nhận lúc')}</th><th><span className="sr-only">{copyText('Thao tác')}</span></th>
-        </tr></thead><tbody>{state.payments.map(payment => <tr key={payment.id}>
+        </tr></thead><tbody>{state.payments.items.map(payment => <tr key={payment.id}>
           <td><strong>{payment.receipt_number}</strong><div className="billing-line">{payment.source_reference}</div></td>
           <td><PaymentStatus status={payment.status} /></td><td className="billing-amount">{formatVnd(payment.amount_vnd)}</td>
           <td>{formatTime(payment.received_at)}</td><td>{payment.status === 'RECEIVED' && <div className="billing-match-actions">
@@ -603,21 +788,49 @@ export function BillingDesktopView({ account, client, onToast, showSettings = fa
             </button>
           </div>}</td>
         </tr>)}</tbody></table></div>
+        {state.payments.hasMore && <div className="billing-match-actions" style={{ marginTop: '0.75rem' }}>
+          <button type="button" className="button-secondary" disabled={busy.paymentsMore || state.payments.filterKey !== paymentFilters.key} onClick={() => loadMore('payments')}>
+            {copyText(busy.paymentsMore ? 'Đang tải thêm…' : 'Tải thêm khoản thu')}
+          </button>
+        </div>}
       </section>
       <section ref={unmatchedRef} tabIndex={-1} className="surface billing-table-panel" aria-label={copyText('Khoản thu chờ xác định tài khoản phí')}>
         <header><div><h2><Link2 size={18} aria-hidden="true" />{copyText('Khoản thu chờ xác định tài khoản phí')}</h2>
           <p>{copyText('Chọn tài khoản phí cùng tòa nhà để gắn với khoản thu trước khi phân bổ công nợ.')}</p></div>
           <div className="billing-match-actions">
-            {state.unmatched.some(item => item.status === 'OPEN') && <button type="button" className="button-primary"
+            {state.unmatched.items.some(item => item.status === 'OPEN') && <button type="button" className="button-primary"
               disabled={busy['auto-match']} onClick={autoMatchUnmatched}>
               <Link2 size={15} aria-hidden="true" />{copyText(busy['auto-match'] ? 'Đang tự động khớp…' : 'Tự động gắn mã khớp chuẩn')}
             </button>}
-            <span className="subtle-badge">{phrase('{0} chờ xử lý', state.unmatched.filter(item => item.status === 'OPEN').length)}</span>
+            <span className="subtle-badge">
+              {state.unmatched.total > state.unmatched.items.length
+                ? phrase('{0}/{1} khoản chờ đối soát', state.unmatched.items.length, state.unmatched.total)
+                : phrase('{0} chờ xử lý', state.unmatched.items.filter(item => item.status === 'OPEN').length)}
+            </span>
           </div>
         </header>
+        <div className="billing-match-actions" style={{ marginBottom: '0.75rem', flexWrap: 'wrap' }}>
+          <input
+            type="search"
+            aria-label={copyText('Tìm khoản thu chờ xác định tài khoản phí')}
+            value={unmatchedQuery}
+            onChange={event => setUnmatchedQuery(event.target.value)}
+            placeholder={copyText('Tìm biên lai, nội dung chuyển khoản…')}
+          />
+          <select
+            aria-label={copyText('Lọc trạng thái đối soát')}
+            value={unmatchedStatus}
+            onChange={event => setUnmatchedStatus(event.target.value)}
+          >
+            <option value="">{copyText('Tất cả trạng thái')}</option>
+            <option value="OPEN">{copyText('Đang mở')}</option>
+            <option value="RESOLVED">{copyText('Đã gắn tài khoản phí')}</option>
+            <option value="REFUNDED">{copyText('Đã hoàn tiền')}</option>
+          </select>
+        </div>
         <div className="billing-table-wrap"><table><thead><tr><th>{copyText('Biên lai')}</th><th>{copyText('Lý do')}</th>
           <th>{copyText('Số tiền')}</th><th>{copyText('Tài khoản phí')}</th></tr></thead><tbody>
-          {state.unmatched.map(item => {
+          {state.unmatched.items.map(item => {
             const accounts = state.accounts.filter(entry => entry.building_id === item.building_id && entry.status === 'ACTIVE');
             const available = new Set(accounts.map(entry => entry.id));
             const selectedAccount = selectedMatchAccount(item, available);
@@ -644,12 +857,17 @@ export function BillingDesktopView({ account, client, onToast, showSettings = fa
             </tr>;
           })}
         </tbody></table></div>
+        {state.unmatched.hasMore && <div className="billing-match-actions" style={{ marginTop: '0.75rem' }}>
+          <button type="button" className="button-secondary" disabled={busy.unmatchedMore || state.unmatched.filterKey !== unmatchedFilters.key} onClick={() => loadMore('unmatched')}>
+            {copyText(busy.unmatchedMore ? 'Đang tải thêm…' : 'Tải thêm khoản chờ đối soát')}
+          </button>
+        </div>}
       </section>
       <section className="surface billing-table-panel" aria-label="Overpayment Credit"><header><div><h2><CircleDollarSign size={18} aria-hidden="true" />{copyText("Overpayment Credit")}</h2><p>{copyText("Phần dư tách riêng; không dùng Deposit hoặc Restricted Fund.")}</p></div><span className="subtle-badge">{state.credits.length}{copyText(" credit")}</span></header><div className="billing-table-wrap"><table><thead><tr><th>{copyText("Biên lai nguồn")}</th><th>{copyText("Trạng thái")}</th><th>{copyText("Ban đầu")}</th><th>{copyText("Còn lại")}</th><th><span className="sr-only">{copyText("Thao tác")}</span></th></tr></thead><tbody>{state.credits.map(credit => {
-        const sourcePayment = paymentById.get(credit.payment_id);
+        const receiptNumber = creditReceiptNumber(credit);
         const creditAccount = accountById.get(credit.billing_account_id);
         return <tr key={credit.id}>
-          <td><strong>{sourcePayment ? phrase('Biên lai {0}', sourcePayment.receipt_number) : credit.payment_id}</strong>{creditAccount && <div className="billing-line">{creditAccount.account_number}</div>}</td>
+          <td><strong>{receiptNumber ? phrase('Biên lai {0}', receiptNumber) : credit.payment_id}</strong>{creditAccount && <div className="billing-line">{creditAccount.account_number}</div>}</td>
           <td><PaymentStatus status={credit.status} /></td>
           <td className="billing-amount">{formatVnd(credit.original_vnd)}</td>
           <td className="billing-amount">{formatVnd(credit.remaining_vnd)}</td>

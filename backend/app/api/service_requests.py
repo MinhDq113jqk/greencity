@@ -109,7 +109,14 @@ from app.services.resident_request_followup import (
     REDISPATCH_NOTICE, RECHECK_EVENT, RESULT_NOTICE, ensure_no_pending_recheck, notify_request_followup, open_request_complaints,
     published_request_result, resident_recheck_view, result_photo, work_order_recheck_source,
 )
-from app.services.work_order_inbox import OFFER, REWORK, notify_reviewers, notify_technical_work, work_order_offer_fields
+from app.services.work_order_inbox import (
+    OFFER,
+    REWORK,
+    notify_reviewers,
+    notify_technical_work,
+    work_order_offer_fields,
+    work_order_offer_fields_batch,
+)
 from app.services.work_order_dispatch import (
     add_dispatch_recommendations, dispatch_decision_evidence, dispatch_metrics, displayed_recommendations,
     make_dispatch_preview, work_deadline, work_order_context_query,
@@ -570,19 +577,23 @@ def list_service_requests(
             for order in page_orders:
                 if order.service_request_id is not None:
                     orders_by_request.setdefault(order.service_request_id, []).append(order)
+            offers_by_order_id = work_order_offer_fields_batch(session, page_orders, now)
+        else:
+            offers_by_order_id = {}
 
+        default_offer = {"assignment_pending": False, "assignment_needs_redispatch": False}
         items = []
         for record, building, unit, category in rows:
             req_orders = orders_by_request.get(record.id, [])
             primary_order = None
-            primary_offer = {"assignment_pending": False, "assignment_needs_redispatch": False}
+            primary_offer = default_offer
             if req_orders:
                 scored = []
                 for order in req_orders:
                     offer = (
-                        work_order_offer_fields(session, order, now)
+                        offers_by_order_id.get(order.id, default_offer)
                         if order.status in ("DRAFT", "ASSIGNED")
-                        else {"assignment_pending": False, "assignment_needs_redispatch": False}
+                        else default_offer
                     )
                     has_rework = order.id in rework_wo_ids
                     rank = WORK_ORDER_PRIORITY_RANK.get(order.status, 9)

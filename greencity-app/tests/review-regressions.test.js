@@ -10,7 +10,7 @@ import { createApiClient } from '../src/services/apiClient.js';
 const require = createRequire(import.meta.url);
 const React = require('react');
 const code = (await build({
-  stdin: { contents: "export {ResidentPortalView} from './ResidentPortalView'; export {FinanceWorkspace} from './FinanceWorkspace'; export {FinancialControlPanel, ReceivablePanel} from './FinancialControlPanel'; export {PaymentsPanel} from './PortalExtraPanels'; export {StaffLogin} from './staff/StaffLogin'; export {BillingDesktopView} from './BillingDesktopView'; export {ParkingReconciliationPanel} from './ParkingReconciliationPanel';", resolveDir: fileURLToPath(new URL('../src/components/', import.meta.url)), loader: 'jsx' },
+  stdin: { contents: "export {ResidentPortalView} from './ResidentPortalView'; export {FinanceWorkspace} from './FinanceWorkspace'; export {FinancialControlPanel, ReceivablePanel} from './FinancialControlPanel'; export {PaymentsPanel} from './PortalExtraPanels'; export {StaffLogin} from './staff/StaffLogin'; export {BillingDesktopView} from './BillingDesktopView'; export {ParkingReconciliationPanel} from './ParkingReconciliationPanel'; export {LazySection, lazyNamed} from './LazySection';", resolveDir: fileURLToPath(new URL('../src/components/', import.meta.url)), loader: 'jsx' },
   bundle: true, platform: 'node', format: 'cjs', write: false,
   external: ['react', 'lucide-react'], loader: { '.css': 'empty' },
 })).outputFiles[0].text;
@@ -732,4 +732,223 @@ test('Phase 3: BillingDesktopView auto-match & 1-click allocation, ReceivablePan
     ' · Missing liability snapshot: 1.',
   );
   setMessageLanguage('vi');
+});
+
+test('P1/P2 review regressions: LazySection failing loader does not loop requests and BillingDesktopView paginates/searches payments > 200', async t => {
+  const host = hookHost();
+  t.after(() => host.unmount());
+
+  // 1. P2: LazySection + lazyNamed must NOT recreate React.lazy on rejection (1 request per attempt, never hundreds)
+  let currentAttemptValue = 0;
+  const hostWithContext = {
+    ...host,
+    hooks: {
+      ...host.hooks,
+      useContext: () => currentAttemptValue,
+    },
+  };
+  const { BillingDesktopView, LazySection, lazyNamed } = components(hostWithContext);
+
+  let loaderCalls = 0;
+  let shouldFail = true;
+  const FlakyChunk = lazyNamed(() => {
+    loaderCalls += 1;
+    if (shouldFail) return Promise.reject(new Error('ChunkLoadError: network down'));
+    return Promise.resolve({ RecoveredPanel: () => React.createElement('div', null, 'Đã khôi phục màn hình') });
+  }, 'RecoveredPanel');
+
+  // Render 1 (attempt 0): React.lazy initializes payload once and throws Promise to Suspense
+  const wrapperEl1 = FlakyChunk({});
+  assert.throws(() => wrapperEl1.type._init(wrapperEl1.type._payload));
+  assert.equal(loaderCalls, 1);
+
+  // Wait for promise rejection microtask to settle
+  await new Promise(resolve => setImmediate(resolve));
+
+  // Render 2..10 (still attempt 0): React re-renders after ping; wrapper MUST return the SAME rejected lazy type
+  // so React throws the Error to LazySection.getDerivedStateFromError instead of firing a 2nd..100th loader() call!
+  for (let i = 0; i < 10; i++) {
+    const rerenderEl = FlakyChunk({});
+    assert.strictEqual(rerenderEl.type, wrapperEl1.type);
+    assert.throws(() => rerenderEl.type._init(rerenderEl.type._payload), /ChunkLoadError/);
+  }
+  assert.equal(loaderCalls, 1, 'Rejected lazy chunk must not trigger repeated network requests before manual retry');
+
+  // LazySection boundary catches the error and renders the Retry button; clicking Retry bumps attempt -> 1
+  const sectionInstance = new LazySection({});
+  Object.assign(sectionInstance.state, LazySection.getDerivedStateFromError(new Error('ChunkLoadError')));
+  sectionInstance.setState = updater => {
+    const patch = typeof updater === 'function' ? updater(sectionInstance.state) : updater;
+    sectionInstance.state = { ...sectionInstance.state, ...patch };
+  };
+  const errorTree = sectionInstance.render();
+  const retryBtn = elements(errorTree, e => e.type === 'button' && text(e) === 'Thử lại')[0];
+  assert.ok(retryBtn, 'Expected Thử lại button in LazySection error state');
+
+  shouldFail = false;
+  retryBtn.props.onClick();
+  assert.equal(sectionInstance.state.hasError, false);
+  assert.equal(sectionInstance.state.attempt, 1);
+  currentAttemptValue = sectionInstance.state.attempt;
+
+  const wrapperAfterRetry = FlakyChunk({});
+  assert.notStrictEqual(wrapperAfterRetry.type, wrapperEl1.type);
+  try {
+    wrapperAfterRetry.type._init(wrapperAfterRetry.type._payload);
+  } catch {
+    // Initial Suspense promise
+  }
+  await new Promise(resolve => setImmediate(resolve));
+  const ResolvedComponent = wrapperAfterRetry.type._init(wrapperAfterRetry.type._payload);
+  assert.equal(loaderCalls, 2, 'Manual retry should issue exactly 1 new chunk request');
+  assert.equal(text(ResolvedComponent({})), 'Đã khôi phục màn hình');
+
+  // 2. P1: apiClient & BillingDesktopView load/search/paginate payments & unmatched payments beyond record #200
+  const apiUrls = [];
+  const rawClient = createApiClient({
+    baseUrl: '/api/v1',
+    fetchImpl: async url => {
+      apiUrls.push(url);
+      if (url.endsWith('/billing/payments') || url.includes('/billing/payments?')) {
+        return new Response(JSON.stringify({ items: [], total: 245, has_more: true }), {
+          status: 200, headers: { 'content-type': 'application/json' },
+        });
+      }
+      if (url.endsWith('/billing/unmatched-payments') || url.includes('/billing/unmatched-payments?')) {
+        return new Response(JSON.stringify({ items: [], total: 212, has_more: true }), {
+          status: 200, headers: { 'content-type': 'application/json' },
+        });
+      }
+      throw new Error(`Unexpected URL: ${url}`);
+    },
+  });
+  await rawClient.listBillingPayments({});
+  await rawClient.listUnmatchedPayments({});
+  assert.ok(apiUrls[0].endsWith('/api/v1/billing/payments'), 'Default payments call must have clean path with no query string');
+  assert.ok(apiUrls[1].endsWith('/api/v1/billing/unmatched-payments'), 'Default unmatched call must have clean path with no query string');
+
+  await rawClient.listBillingPayments({ q: 'PT-OLD-245', status: 'RECEIVED', offset: 200, limit: 50 });
+  await rawClient.listUnmatchedPayments({ q: 'UNM-OLD-212', status: 'OPEN', offset: 200 });
+  assert.ok(apiUrls[2].includes('q=PT-OLD-245') && apiUrls[2].includes('status=RECEIVED') && apiUrls[2].includes('offset=200'));
+  assert.ok(apiUrls[3].includes('q=UNM-OLD-212') && apiUrls[3].includes('status=OPEN') && apiUrls[3].includes('offset=200'));
+
+  const paymentCalls = [];
+  const unmatchedCalls = [];
+  const page1Pay = { id: 'pay-001', building_id: 'b-1', billing_account_id: 'ba-1', accounting_period_id: 'p-1', receipt_number: 'PT-NEW-001', source_reference: 'REF-001', amount_vnd: 100000, received_at: '2026-12-06T08:00:00Z', status: 'ALLOCATED' };
+  const page2OldPay = { id: 'pay-245', building_id: 'b-1', billing_account_id: 'ba-1', accounting_period_id: 'p-1', receipt_number: 'PT-OLD-245', source_reference: 'REF-245', amount_vnd: 350000, received_at: '2026-08-01T08:00:00Z', status: 'RECEIVED' };
+  const page1Unm = { id: 'unm-001', building_id: 'b-1', receipt_number: 'UNM-NEW-001', source_reference: 'CK-001', reason: 'Thiếu mã', amount_vnd: 120000, status: 'OPEN', version: 1 };
+  const page2OldUnm = { id: 'unm-212', building_id: 'b-1', receipt_number: 'UNM-OLD-212', source_reference: 'CK-212', reason: 'Thiếu mã', amount_vnd: 420000, status: 'OPEN', version: 1 };
+
+  const paginatedBillingClient = {
+    listBillingAccounts: async () => ({ items: [{ id: 'ba-1', building_id: 'b-1', account_number: 'BA-W101', status: 'ACTIVE' }] }),
+    listAccountingPeriods: async () => ({ items: [{ id: 'p-1', building_id: 'b-1', period_key: '2026-12', period_start: '2026-12-01', period_end: '2026-12-31', status: 'OPEN', version: 1 }] }),
+    listBillingFeePolicies: async () => ({ items: [] }),
+    listBillingRuns: async () => ({ items: [] }),
+    listOverpaymentCredits: async () => ({ items: [] }),
+    getPaymentMatchOptions: async () => ({ enabled: false }),
+    portalGet: async () => ({ periods: [], invoices: [], payments: [], credits: [], deposits: [], accounts: [], staff_accounts: [], items: [] }),
+    listBillingPayments: async (opts = {}) => {
+      paymentCalls.push(opts);
+      if (opts.offset > 0) return { items: [page2OldPay], total: 245, has_more: false };
+      return { items: [page1Pay], total: 245, has_more: true };
+    },
+    listUnmatchedPayments: async (opts = {}) => {
+      unmatchedCalls.push(opts);
+      if (opts.offset > 0) return { items: [page2OldUnm], total: 212, has_more: false };
+      return { items: [page1Unm], total: 212, has_more: true };
+    },
+  };
+
+  const renderPaginated = () => hostWithContext.render(() => BillingDesktopView({
+    client: paginatedBillingClient,
+    account: { roles: ['accountant'] },
+    buildings: [{ id: 'b-1', code: 'W1', name: 'Tòa W1' }],
+  }), 'p1-paginated-billing');
+
+  let pTree = await settle(hostWithContext, renderPaginated, current =>
+    text(current).includes('1/245 khoản thu')
+    && !!elements(current, e => e.type === 'button' && text(e) === 'Tải thêm khoản thu')[0]
+    && !!elements(current, e => e.type === 'button' && text(e) === 'Tải thêm khoản chờ đối soát')[0]);
+
+  await elements(pTree, e => e.type === 'button' && text(e) === 'Tải thêm khoản thu')[0].props.onClick();
+  await elements(pTree, e => e.type === 'button' && text(e) === 'Tải thêm khoản chờ đối soát')[0].props.onClick();
+
+  pTree = await settle(hostWithContext, renderPaginated, current =>
+    text(current).includes('PT-OLD-245') && text(current).includes('UNM-OLD-212'));
+  assert.ok(paymentCalls.some(c => c.offset === 1));
+  assert.ok(unmatchedCalls.some(c => c.offset === 1));
+});
+
+test('billing ignores pages from previous filters and reads every credit receipt from the credit list', async t => {
+  const host = hookHost();
+  t.after(() => host.unmount());
+  const { BillingDesktopView } = components(host);
+  const pending = {};
+  const creditPaymentLookups = [];
+  const credits = Array.from({ length: 12 }, (_, index) => ({
+    id: 'credit-' + index,
+    building_id: 'b-1',
+    billing_account_id: 'ba-1',
+    payment_id: 'credit-payment-' + index,
+    source_receipt_number: 'CREDIT-RECEIPT-' + (index + 1),
+    original_vnd: 30000,
+    remaining_vnd: 30000,
+    status: 'OPEN',
+  }));
+  const payment = (id, status) => ({
+    id, building_id: 'b-1', billing_account_id: 'ba-1', accounting_period_id: 'p-1',
+    status, receipt_number: id, source_reference: id, amount_vnd: 100000,
+    received_at: '2026-12-07T08:00:00Z',
+  });
+  const unmatched = (id, status) => ({
+    id, building_id: 'b-1', receipt_number: id, source_reference: id,
+    amount_vnd: 120000, reason: 'Thiếu mã', status, version: 1,
+  });
+  const awaitOldPage = (list, signal) => new Promise(resolve => { pending[list] = { resolve, signal }; });
+  const client = {
+    listBillingAccounts: async () => ({ items: [{ id: 'ba-1', building_id: 'b-1', account_number: 'BA-W101', status: 'ACTIVE' }] }),
+    listAccountingPeriods: async () => ({ items: [] }),
+    listBillingFeePolicies: async () => ({ items: [] }),
+    listBillingRuns: async () => ({ items: [] }),
+    listOverpaymentCredits: async () => ({ items: credits }),
+    getPaymentMatchOptions: async () => ({ enabled: false }),
+    listBillingPayments: async options => {
+      if (options.paymentId) creditPaymentLookups.push(options.paymentId);
+      if (options.offset) return awaitOldPage('payments', options.signal);
+      if (options.status === 'ALLOCATED') return { items: [payment('FILTERED-PAYMENT', 'ALLOCATED')], total: 1 };
+      return { items: [payment('FIRST-PAYMENT', 'RECEIVED')], total: 201, has_more: true };
+    },
+    listUnmatchedPayments: async options => {
+      if (options.offset) return awaitOldPage('unmatched', options.signal);
+      if (options.status === 'MATCHED') return { items: [unmatched('FILTERED-UNMATCHED', 'MATCHED')], total: 1 };
+      return { items: [unmatched('FIRST-UNMATCHED', 'OPEN')], total: 201, has_more: true };
+    },
+  };
+  const render = () => host.render(() => BillingDesktopView({ client, account: { roles: ['accountant'] } }));
+  const initial = await settle(host, render, node => text(node).includes('FIRST-PAYMENT'));
+  const receipts = elements(initial, node => node.type === 'strong').map(text);
+  assert.ok(credits.every(credit => receipts.includes('Biên lai ' + credit.source_receipt_number)));
+  assert.deepEqual(creditPaymentLookups, []);
+
+  const previousPayments = tab(initial, 'Tải thêm khoản thu').props.onClick();
+  const previousUnmatched = tab(initial, 'Tải thêm khoản chờ đối soát').props.onClick();
+  const filter = label => elements(initial, node => node.type === 'select' && node.props['aria-label'] === label)[0];
+  filter('Lọc trạng thái khoản thu').props.onChange({ target: { value: 'ALLOCATED' } });
+  filter('Lọc trạng thái đối soát').props.onChange({ target: { value: 'MATCHED' } });
+  render();
+  host.flush();
+  assert.equal(pending.payments.signal.aborted, true);
+  assert.equal(pending.unmatched.signal.aborted, true);
+
+  await new Promise(resolve => setTimeout(resolve, 20));
+  await settle(host, render, node => text(node).includes('FILTERED-PAYMENT') && text(node).includes('FILTERED-UNMATCHED'));
+  pending.payments.resolve({ items: [payment('OLD-PAYMENT', 'RECEIVED')], total: 201, has_more: true });
+  pending.unmatched.resolve({ items: [unmatched('OLD-UNMATCHED', 'OPEN')], total: 201, has_more: true });
+  await Promise.all([previousPayments, previousUnmatched]);
+  const result = render();
+  assert.match(text(result), /FILTERED-PAYMENT/);
+  assert.match(text(result), /FILTERED-UNMATCHED/);
+  assert.doesNotMatch(text(result), /OLD-PAYMENT|OLD-UNMATCHED/);
+  assert.equal(tab(result, 'Tải thêm khoản thu'), undefined);
+  assert.equal(tab(result, 'Tải thêm khoản chờ đối soát'), undefined);
 });

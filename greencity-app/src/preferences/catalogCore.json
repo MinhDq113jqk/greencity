@@ -1,0 +1,2066 @@
+{
+  "Không thể tải màn hình này. Kiểm tra kết nối mạng rồi thử lại.": "Unable to load this screen. Check your network connection and try again.",
+  "Đang tải màn hình…": "Loading screen…",
+  "Ngày bắt đầu thuê": "Lease start date",
+  "Khớp": "Matches",
+  "Không đọc được": "Unreadable",
+  "Chọn ảnh hợp đồng": "Choose a lease image",
+  "Phản ánh cần bổ sung thông tin": "Your request needs more information",
+  "Phản ánh đã xử lý xong": "Your request has been resolved",
+  "Bổ sung thông tin": "Add information",
+  "Chọn ảnh bằng chứng JPEG hoặc PNG hợp lệ, tối đa 10 MB.": "Choose a valid JPEG or PNG photo up to 10 MB.",
+  "Đề nghị hoàn tiền": "Request a refund",
+  "Đã hoàn": "Refunded",
+  "Đề nghị hoàn tiền chờ duyệt": "Refund request awaiting approval",
+  "Đề nghị hoàn tiền đã duyệt": "Refund request approved",
+  "Đề nghị hoàn tiền cần bổ sung": "Refund request needs more information",
+  "Đề nghị hoàn tiền bị từ chối": "Refund request declined",
+  "Tổng tiền": "Total",
+  "Cần hồ sơ nhân sự đã duyệt trước khi phân công.": "An approved staff record is required.",
+  "Có nhiều ca đã duyệt trùng khung giờ này.": "Multiple approved shifts overlap at this time.",
+  "Chưa có ca đã duyệt phù hợp với thời điểm phân công.": "No approved shift covers the assignment time.",
+  "Hồ sơ hoặc quyền tại tòa nhà đã thay đổi.": "The staff record or building access has changed.",
+  "Ca làm việc": "Work shift",
+  "Ca vệ sinh": "Cleaning shift",
+  "Đào tạo": "Training",
+  "Giờ kết thúc phải sau giờ bắt đầu.": "The end time must be after the start time.",
+  "Lưu lịch": "Save to calendar",
+  "Thanh toán VietQR": "VietQR payment",
+  "Số tiền còn phải trả vừa thay đổi. Hãy tải lại hóa đơn.": "The amount due has changed. Refresh the invoice.",
+  "Số thứ tự": "Line number",
+  "Tên hàng hóa, dịch vụ": "Description",
+  "Đơn giá (đồng)": "Unit price (VND)",
+  "Thành tiền (đồng)": "Amount (VND)",
+  "Căn hộ sử dụng dịch vụ": "Apartment billed",
+  "Kỳ tính phí": "Billing period",
+  "Ngày phát hành": "Issue date",
+  "Hạn thanh toán": "Payment due date",
+  "Còn phải trả": "Balance due",
+  "Phí quản lý theo diện tích": "Area-based management fee",
+  "Phí quản lý theo căn": "Flat apartment management fee",
+  "Mét vuông": "Square metres",
+  "Mét khối": "Cubic metres",
+  "Kilôoát giờ": "Kilowatt-hours",
+  "Xe": "Vehicle",
+  "Lượt": "Use",
+  "Khoản": "Charge",
+  "Chủ căn hộ cần lập hồ sơ ủy quyền thanh toán.": "The apartment owner needs to submit the payment authorisation.",
+  "Người nhận quyền cần có tài khoản đang hoạt động và đã liên kết với căn hộ.": "The delegate needs an active account linked to this apartment.",
+  "Khoản phí đang có lệnh thanh toán. Vui lòng thử lại sau.": "A payment is already pending for this charge. Please try again later.",
+  "Lệnh thanh toán đã hết hiệu lực. Hãy tải lại để kiểm tra số tiền còn phải trả.": "The payment request is no longer valid. Refresh to check the outstanding amount.",
+  "Tiếp nhận nhân viên": "Onboard employee",
+  "Gửi duyệt ca làm việc": "Submit shift for approval",
+  "Mã liên kết căn hộ": "Apartment link code",
+  "Mã liên kết căn hộ không hợp lệ hoặc đã hết hạn.": "The apartment link code is invalid or has expired.",
+  "Tài khoản nhân viên cần được kích hoạt và còn quyền tại tòa nhà.": "The employee account must be activated and still have access to the building.",
+  "Hồ sơ nhân sự cần được duyệt trước khi phân ca.": "The employee record must be approved before a shift can be assigned.",
+  "Biên lai đã có đề nghị phân bổ đang xử lý. Hãy mở hồ sơ hiện có.": "An allocation request is already in progress for this receipt. Open that request to continue.",
+  "Kích hoạt tài khoản nhân viên": "Activate an employee account",
+  "Chỉ Giám đốc hoặc quản trị viên có thẩm quyền mới được chỉ định trưởng bộ phận.": "Only an authorized director or administrator can designate department heads.",
+  "Chọn vai trò nhân viên thuộc bộ phận được quản lý.": "Select an employee role in your assigned department.",
+  "Bạn chưa có quyền cấp tài khoản cho bộ phận và tòa nhà này.": "You are not authorized to provision employees for this department and building.",
+  "Bạn chưa được giao quyền cấp tài khoản nhân viên.": "You have not been granted employee provisioning authority.",
+  "Quyền cấp tài khoản đã thay đổi. Liên hệ trưởng bộ phận để cấp lại lời mời.": "Provisioning authority has changed. Ask your department head to reissue the invitation.",
+  "Lời mời nhân viên cần thông tin đăng nhập riêng.": "An employee invitation requires a separate login identity.",
+  "Lời mời không hợp lệ hoặc đã hết hạn.": "The invitation is invalid or has expired.",
+  "Lời mời không còn khả dụng.": "The invitation is no longer available.",
+  "Đăng ký cư dân": "Register as a resident",
+  "Theo dõi hồ sơ đăng ký": "Track a registration",
+  "Kích hoạt tài khoản cư dân": "Activate a resident account",
+  "Tài khoản cư dân": "Resident account",
+  "Quay lại đăng nhập": "Back to sign in",
+  "Hồ sơ cần xử lý": "Registrations to process",
+  "Kiểm tra lại mã khu đô thị, tòa nhà và căn hộ.": "Check the development, building and apartment codes.",
+  "Bạn đã gửi nhiều yêu cầu. Vui lòng thử lại sau.": "You have sent too many requests. Try again later.",
+  "Hồ sơ hiện chưa yêu cầu bổ sung.": "This registration is not awaiting additional information.",
+  "Hồ sơ hiện chưa thể xác nhận.": "This registration cannot currently be confirmed.",
+  "Hồ sơ hiện chưa thể duyệt.": "This registration cannot currently be reviewed.",
+  "Cần xác nhận của chủ căn hoặc căn cứ đối chiếu tại quầy.": "Owner confirmation or a counter verification reference is required.",
+  "Số định danh đối chiếu chưa khớp hồ sơ.": "The identity number does not match the registration.",
+  "Hồ sơ đã có tài khoản. Dùng tài khoản hiện có để đề nghị liên kết căn hộ.": "This identity already has an account. Use it to request an apartment link.",
+  "Hồ sơ trùng tên cần chọn hồ sơ phù hợp hoặc ghi căn cứ phân biệt.": "Select the matching record or record how the matching names were distinguished.",
+  "Chọn hồ sơ chủ sở hữu đã được ghi nhận cho căn hộ.": "Select a recorded owner of the apartment.",
+  "Chỉ cấp mã cho hồ sơ đã duyệt và đang chờ kích hoạt.": "An activation code can only be issued for approved registrations awaiting activation.",
+  "Cần ghi căn cứ đối chiếu khi giao mã tại quầy.": "Enter a verification reference to hand over a code at the counter.",
+  "Hồ sơ chưa có địa chỉ email.": "The registration has no email address.",
+  "Mã kích hoạt không hợp lệ hoặc đã hết hạn.": "The activation code is invalid or has expired.",
+  "Xác nhận căn hộ cần được kiểm tra lại.": "The apartment confirmation needs to be verified again.",
+  "Cần ghi căn cứ đối chiếu khi sử dụng hồ sơ cá nhân đã có.": "Enter a verification reference before claiming an existing personal record.",
+  "Nhập mã để tra cứu": "Enter a code to look up",
+  "Tải hóa đơn": "Download invoice",
+  "Tải hóa đơn điện tử": "Download electronic invoice",
+  "Thao tác hồ sơ": "Record actions",
+  "Nhập đầy đủ mã hồ sơ cá nhân.": "Enter the complete personal record ID.",
+  "Nhập số điện thoại đầy đủ và hợp lệ.": "Enter a complete, valid phone number.",
+  "Nhập địa chỉ thư điện tử đầy đủ và hợp lệ.": "Enter a complete, valid email address.",
+  "Đang mở tài chính và công nợ…": "Opening finance and receivables…",
+  "Thiếu mã tài khoản phí": "Missing billing account number",
+  "Tài khoản phí": "Billing account",
+  "Cổng thanh toán": "Payment gateway",
+  "{0} khoản thu": "Payments recorded: {0}",
+  "Thiếu mã Billing Account khi nhận thanh toán.": [
+    "Khoản thu chưa có mã tài khoản phí.",
+    "The payment was received without a billing account number."
+  ],
+  ". Đối chiếu dùng chỉ số xác minh tại cả hai mốc và lịch gắn phủ cùng khoảng đo.": [
+    ". Đối chiếu dựa trên chỉ số đã xác minh ở cả hai mốc và thời gian lắp đồng hồ trong khoảng đo.",
+    ". The reconciliation uses verified readings at both dates and meter installation records for the period."
+  ],
+  ". Số dư quỹ và cam kết dùng mốc chụp.": [
+    ". Số dư quỹ và các khoản đã cam kết được ghi nhận tại thời điểm lập báo cáo.",
+    ". Fund balances and commitments are recorded as of the report date."
+  ],
+  "· Asset": [
+    "· Tài sản",
+    "· Asset"
+  ],
+  "· correlation": [
+    "· mã đối chiếu",
+    "· reference code"
+  ],
+  "· version": [
+    "· phiên bản",
+    "· version"
+  ],
+  "{0} · Phiên xác thực": "{0} · Signed in",
+  "{0} giờ · {1} VND · WO {2}": [
+    "{0} giờ · {1} VND · phiếu giao việc {2}",
+    "{0} hours ·{1} VND ·WO {2}"
+  ],
+  "Actor:": [
+    "Người thực hiện:",
+    "Performed by:"
+  ],
+  "Admin": [
+    "Quản trị viên",
+    "Administrator"
+  ],
+  "An ninh": "Security staff",
+  "An ninh & Tuần tra": [
+    "An ninh và tuần tra",
+    "Security and patrols"
+  ],
+  "Anh/chị có thể bổ sung thông tin trong yêu cầu hoặc liên hệ CSKH để được hỗ trợ.": [
+    "Bạn có thể bổ sung thông tin trong yêu cầu hoặc liên hệ bộ phận chăm sóc khách hàng.",
+    "You can add information to the request or contact customer support."
+  ],
+  "As of": [
+    "Tính đến",
+    "As of"
+  ],
+  "Audit": [
+    "Nhật ký hoạt động",
+    "Activity log"
+  ],
+  "Backend trả về phản hồi không hợp lệ.": [
+    "Máy chủ trả về phản hồi không hợp lệ.",
+    "The server returned an invalid response."
+  ],
+  "Bãi xe": "Parking.",
+  "Bạn": "Friend",
+  "Bạn có thể mở các mục được cấp quyền trong thanh điều hướng.": "Open any section you have access to from the navigation menu.",
+  "Bàn giao": "Dealer",
+  "Bàn giao & bảo hành dự án": [
+    "Bàn giao và bảo hành dự án",
+    "Handover and maintain the project"
+  ],
+  "Bạn không thể chọn hoặc thay đổi vai trò tại màn hình này. Quyền truy cập được xác nhận sau khi đăng nhập.": "Your account permissions are checked after you sign in.",
+  "Bản nháp": "Draft",
+  "Bản nháp để người phụ trách xem xét:": "Draft for staff review:",
+  "Ban quản lý": "Management office",
+  "Bản tính phí": "Fee calculations",
+  "Báo cáo": "Report",
+  "Báo cáo & lịch sử xuất": [
+    "Báo cáo và lịch sử xuất",
+    "Reports and History Exports"
+  ],
+  "Báo cáo & xuất": [
+    "Báo cáo và xuất",
+    "Report & & Output"
+  ],
+  "Báo giá": "Price Newspapers",
+  "Bảo hiểm": "Insurance",
+  "Bảo hiểm & bồi thường": [
+    "Bảo hiểm và bồi thường",
+    "Insurance and Recovery"
+  ],
+  "Bảo mật tài khoản": "Account Security",
+  "Bảo trì": "Conservative",
+  "Bảo vệ tài khoản": "Protect Accounts",
+  "Bảo vệ tài khoản GreenCity": "Defend GreenCity Accounts",
+  "Batch CSV": [
+    "Đợt nhập tệp dữ liệu",
+    "Data file import batch"
+  ],
+  "Batch loader theo manifest": [
+    "Đợt nhập theo danh mục tệp",
+    "File manifest import batch"
+  ],
+  "Bắt buộc": "Requirements",
+  "Biên bản": "Borders",
+  "Biên bản & quyết định họp": [
+    "Biên bản và quyết định họp",
+    "Synchronising folder"
+  ],
+  "Biên lai": "Receipt",
+  "Biển số": "Numbers",
+  "Biểu phí, kỳ, Billing Run và hóa đơn đều do backend quyết định theo phiên hiện tại; giao diện không tự tính tiền.": [
+    "Biểu phí, kỳ, đợt tính phí và hóa đơn đều do máy chủ quyết định theo phiên hiện tại; giao diện không tự tính tiền.",
+    "The fee, the period, Billing Run and the bill were all decided by Server according to the current session; App did not charge himself."
+  ],
+  "Billing Account": [
+    "Tài khoản phí",
+    "Billing account"
+  ],
+  "Billing Run": [
+    "Đợt tính phí",
+    "Billing run"
+  ],
+  "Billing Run gần đây": [
+    "đợt tính phí gần đây",
+    "Billing Run recently"
+  ],
+  "Bỏ trống nếu chỉ có snapshot người nhận.": [
+    "Có thể để trống nếu chỉ ghi nhận thông tin người nhận lúc tiếp nhận.",
+    "Leave blank if you are only recording the recipient’s details at intake."
+  ],
+  "Bổ sung": "Plugins",
+  "Bổ sung & kiểm lại": [
+    "Bổ sung và kiểm lại",
+    "Plugins and Checkes"
+  ],
+  "Building ID": [
+    "Mã tòa nhà",
+    "Building identifier"
+  ],
+  "Bưu phẩm & Bàn giao": [
+    "Bưu phẩm và bàn giao",
+    "Parcels and handover"
+  ],
+  "Bưu phẩm, PIN và quyền bàn giao đều do backend quyết định theo phiên hiện tại; PIN không được lưu ở frontend.": [
+    "Bưu phẩm, PIN và quyền bàn giao đều do máy chủ quyết định theo phiên hiện tại; PIN không được lưu ở giao diện.",
+    "The package, PIN and the right to handover were both decided by Server in the current session; PIN was not saved in App."
+  ],
+  "Ca": "Shift",
+  "Ca trực an ninh": "Security guard.",
+  "Ca trực, tuần tra, ngoại lệ và quyền thao tác an ninh đều do backend quyết định theo phiên hiện tại.": [
+    "Ca trực, tuần tra, ngoại lệ và quyền thao tác an ninh đều do máy chủ quyết định theo phiên hiện tại.",
+    "The shift, patrol, exceptions, and security operations rights are all decided by Server in the current session."
+  ],
+  "Ca vệ sinh có checklist không đạt yêu cầu (REWORK_REQUIRED).": [
+    "Ca vệ sinh có danh sách kiểm tra không đạt yêu cầu (REWORK_REQUIRED).",
+    "The toilet has Checklist which does not meet the requirements (REWORK_REQUIAD)."
+  ],
+  "Ca vệ sinh của tôi": "My cleaning shifts",
+  "Ca, checklist và quyền thao tác vệ sinh đều do backend quyết định theo phiên hiện tại.": [
+    "Ca, danh sách kiểm tra và quyền thao tác vệ sinh đều do máy chủ quyết định theo phiên hiện tại.",
+    "Ca, Checklist and sanitation rights were both decided by Server in the current session."
+  ],
+  "Cảnh quan & cây xanh": [
+    "Cảnh quan và cây xanh",
+    "Scenes and Green Trees"
+  ],
+  "Cao": "High",
+  "Case": [
+    "Hồ sơ xử lý",
+    "Service case"
+  ],
+  "Case chỉ mở sau khi bàn giao hoặc khi đã ghi nhận ngoại lệ.": [
+    "hồ sơ xử lý chỉ mở sau khi bàn giao hoặc khi đã ghi nhận ngoại lệ.",
+    "Case is only open after the handover or when the exception is noted."
+  ],
+  "Case dùng chung": [
+    "hồ sơ xử lý dùng chung",
+    "General Case"
+  ],
+  "Case, incident và bằng chứng": [
+    "hồ sơ xử lý, incident và bằng chứng",
+    "Case, Incident and Evidence"
+  ],
+  "căn": "_Other Organiser",
+  "Căn": "Square",
+  "Căn {0}": [
+    "Căn hộ {0}",
+    "Apartment {0}"
+  ],
+  "Căn {0} · {1}": [
+    "Căn hộ {0} · {1}",
+    "Apartment {0} · {1}"
+  ],
+  "Căn & hợp đồng": [
+    "Căn hộ và hợp đồng",
+    "Apartments and leases"
+  ],
+  "Căn cứ / mã tài liệu": "Base / Document Code",
+  "Căn cứ chính sách": "Policy Base",
+  "Căn cứ chính sách BQL đã xác nhận": [
+    "Căn cứ chính sách Ban quản lý đã xác nhận",
+    "Policy reference approved by the management office"
+  ],
+  "Căn cứ đối chiếu gửi email": [
+    "Căn cứ đối chiếu gửi thư điện tử",
+    "\"Review Base Sends Email\"."
+  ],
+  "Căn cứ xác minh email": [
+    "Căn cứ xác minh thư điện tử",
+    "Email Confirmation Base"
+  ],
+  "Căn hộ": "Apartment",
+  "Căn hộ cần hỗ trợ": "The apartment needs backup.",
+  "Cặp Building/Unit sẽ được backend kiểm tra cùng scope.": [
+    "Mã căn hộ phải thuộc tòa nhà đã chọn.",
+    "The apartment must belong to the selected building."
+  ],
+  "Cẩm nang": "Guide",
+  "Cẩm nang cần còn hiệu lực sau thời điểm công bố.": "The guide must remain effective after publication.",
+  "Cẩm nang & lịch": [
+    "Cẩm nang và lịch",
+    "Synchronising folder"
+  ],
+  "Cần có Billing Account do backend cấp trước khi cấu hình phí hoặc nhận payment.": [
+    "Cần có Billing Account do máy chủ cấp trước khi cấu hình phí hoặc nhận payment.",
+    "Billing Accunt is required by Server level before configuring fee or receiving payment."
+  ],
+  "Cần hỗ trợ đăng nhập?": "Need help signing in?",
+  "cần mật khẩu riêng trước khi mở GreenCity.": "need a password before opening GreenCity.",
+  "Cấp lại": "levelback",
+  "Cập nhật": "Update",
+  "Cập nhật hồ sơ cọc": "Deposit record updated",
+  "Cập nhật lượt đặt": "Booking updated",
+  "Cập nhật thẻ cư dân": "Resident access card updated",
+  "Cập nhật thông tin": "Update Information",
+  "Cấp thẻ": "Tab Level",
+  "Cấu hình SLA theo tòa và mức ưu tiên": [
+    "Thiết lập thời hạn xử lý theo tòa nhà và mức ưu tiên",
+    "Set resolution deadlines by building and priority"
+  ],
+  "Câu hỏi được gửi qua backend đã đăng nhập; API key không nằm trong trình duyệt. Lịch sử chỉ lưu trên máy này, riêng theo site; nút Xóa trong Lịch sử xóa site hiện tại và đăng xuất sẽ thử xóa lịch sử của tài khoản. Không nhập mật khẩu, OTP hay dữ liệu cư dân thật.": [
+    "Câu hỏi được gửi qua máy chủ đã đăng nhập; API key không nằm trong trình duyệt. Lịch sử chỉ lưu trên máy này, riêng theo khu đô thị; nút Xóa trong Lịch sử xóa khu đô thị hiện tại và đăng xuất sẽ thử xóa lịch sử của tài khoản. Không nhập mật khẩu, OTP hay dữ liệu cư dân thật.",
+    "The question sent via Server has been logged in; API Key is not in the browser. The history is only on this computer, separately according to Urban Area; the deletion button in the current Urban Area History and logout will try to erase the account's history. Do not enter the password, OTP or the actual residential data."
+  ],
+  "Cây phân khu – tòa – tầng – không gian/căn": [
+    "Cấu trúc khu đô thị",
+    "Urban area structure"
+  ],
+  "Chăm sóc khách hàng": "Customer support",
+  "Chất lượng & hiệu chỉnh dữ liệu": [
+    "Chất lượng và hiệu chỉnh dữ liệu",
+    "Quality & Edit Data"
+  ],
+  "Check-in": [
+    "Ghi nhận vào ca",
+    "Check in"
+  ],
+  "Checklist": [
+    "Danh sách kiểm tra",
+    "Checklist"
+  ],
+  "Checklist bắt buộc": [
+    "danh sách kiểm tra bắt buộc",
+    "Force Checklist"
+  ],
+  "Checklist được snapshot theo từng khu vực khi tạo ca.": [
+    "danh sách kiểm tra được số liệu đã lưu theo từng khu vực khi tạo ca.",
+    "Checklist was Snapshot in each of the areas when making the cassies."
+  ],
+  "Checklist, mỗi dòng một mục": [
+    "danh sách kiểm tra, mỗi dòng một mục",
+    "Checklist, Each Line One Entry"
+  ],
+  "Chế độ": "Mode",
+  "Chênh lệch": "The difference.",
+  "Chỉ đổi mật khẩu hoặc đăng xuất cho đến khi hoàn tất.": "Change the password or logout only until completion.",
+  "Chỉ hiển thị Work Order bảo trì được máy chủ giao cho phiên hiện tại.": [
+    "Chỉ hiển thị phiếu giao việc bảo trì được máy chủ giao cho phiên hiện tại.",
+    "Only display of the maintainer's Work Order is given to the current session."
+  ],
+  "Chi phí": "Costs",
+  "Chỉ số": "Index",
+  "Chỉ số tháo": "Displaced index",
+  "Chi tiết": "Details",
+  "Chi tiết nghiệp vụ & các liên kết": [
+    "Chi tiết và hồ sơ liên quan",
+    "Details and related records"
+  ],
+  "Chi tiết yêu cầu": "Request Details",
+  "Chỉ tiêu": "Quote",
+  "Chỉ Unit ID được gửi lên API. Giao diện không gửi tenant, role, site hay building scope.": [
+    "Sử dụng mã căn hộ để tra cứu.",
+    "Enter the apartment reference to search."
+  ],
+  "Chỉ yêu cầu đã giải quyết mới được đóng.": "Only settled requirements are closed.",
+  "Chìa khóa & thiết bị trực": [
+    "Chìa khóa và thiết bị trực",
+    "Keys and Intuition Devices"
+  ],
+  "Chính sách": "Policy",
+  "Chính sách được chụp lúc tạo yêu cầu; WAITING_INFO không tự dừng SLA.": [
+    "Chính sách được chụp lúc tạo yêu cầu; WAITING_INFO không tự dừng thời hạn xử lý.",
+    "The policy was taken at the time of creation; WAICK_INFO did not stop SLA on its own."
+  ],
+  "Chọn": "Select",
+  "Chọn ảnh": "Select Image",
+  "Chọn Asset để xem hoặc tạo kế hoạch.": [
+    "Chọn tài sản để xem hoặc tạo kế hoạch.",
+    "Select Asset to View or Create Plans."
+  ],
+  "Chọn Asset và thêm ít nhất một mục checklist.": [
+    "Chọn tài sản và thêm ít nhất một mục danh sách kiểm tra.",
+    "Select Asset and add at least one Checklist entry."
+  ],
+  "Chọn báo giá": "Could not initialise Bonobo",
+  "Chọn căn hộ để chuyển yêu cầu đến CSKH.": [
+    "Chọn căn hộ để chuyển yêu cầu đến chăm sóc khách hàng.",
+    "Select the apartment to move the request to Customer Support."
+  ],
+  "Chọn căn hộ từ danh sách máy chủ trả về. Không nhập tenant, site hoặc quyền vào biểu mẫu.": [
+    "Chọn căn hộ từ danh sách máy chủ trả về. Không nhập tenant, khu đô thị hoặc quyền vào biểu mẫu.",
+    "Select the apartment from the returned server list. Do not enter tenant, Urban Area or access to the template."
+  ],
+  "Chọn Đạt hoặc Không đạt cho từng mục. Kết quả Không đạt sẽ tạo Work Order và Case làm lại khi nộp.": [
+    "Chọn Đạt hoặc Không đạt cho từng mục. Khi gửi, hệ thống sẽ lập phiếu giao việc và hồ sơ xử lý cho các mục không đạt.",
+    "Mark each item as Pass or Fail. Submitting failed items creates a work order and a follow-up case."
+  ],
+  "Chọn hóa đơn & số tiền phân bổ": [
+    "Chọn hóa đơn và số tiền phân bổ",
+    "Select the bills and the distribution money"
+  ],
+  "Chọn hồ sơ": "Select Profile",
+  "Chọn một bưu phẩm để xem version, snapshot và hành động kế tiếp.": [
+    "Chọn một bưu phẩm để xem version, số liệu đã lưu và hành động kế tiếp.",
+    "Select a package to view version, Snapshot and next action."
+  ],
+  "Chọn từ kết quả backend; số tiền và dòng snapshot chỉ đọc.": [
+    "Chọn từ kết quả máy chủ; số tiền và dòng số liệu đã lưu chỉ đọc.",
+    "Select from Server Results; the money and line Snapshot read-only."
+  ],
+  "Chờ bổ sung thông tin": "Wait for information plugin",
+  "Chờ duyệt": "Awaiting approval",
+  "Chờ nghiệm thu": "Awaiting inspection",
+  "Chờ nhân viên tiếp nhận tại Đào tạo & Nhận việc; đầu mối điều phối vẫn chịu trách nhiệm.": [
+    "Chờ nhân viên tiếp nhận tại Đào tạo và Nhận việc; đầu mối điều phối vẫn chịu trách nhiệm.",
+    "Wait for the staff to receive training and take the job; the coordinator lead remains in charge."
+  ],
+  "Chuyển đến CSKH": [
+    "Chuyển đến chăm sóc khách hàng",
+    "Move to Customer Support"
+  ],
+  "Chuyển khoản": "Bank transfer",
+  "Chưa cấu hình": "Not configured",
+  "Chưa chọn": "Select an option",
+  "Chưa có": "Not yet",
+  "Chưa có Asset. Tạo thiết bị để bắt đầu lập kế hoạch.": [
+    "Chưa có tài sản. Tạo thiết bị để bắt đầu lập kế hoạch.",
+    "No Asset. Creates equipment to start planning."
+  ],
+  "Chưa có dữ liệu": "No data available",
+  "Chưa có đủ tài liệu làm căn cứ; CSKH cần xác minh và bổ sung trước khi phản hồi.": [
+    "Chưa có đủ tài liệu làm căn cứ. Bộ phận chăm sóc khách hàng cần xác minh và bổ sung trước khi phản hồi.",
+    "There is not enough supporting information. Customer support must verify and complete the record before responding."
+  ],
+  "Chưa có hạn thanh toán": "No payment deadline yet.",
+  "Chưa có lịch sử nghiệm thu cho Asset này.": [
+    "Chưa có lịch sử nghiệm thu cho tài sản này.",
+    "There's no record of recording for this Asset."
+  ],
+  "Chưa có site": [
+    "Chưa có khu đô thị",
+    "No urban areas available"
+  ],
+  "Chưa có site đang hoạt động": [
+    "Chưa chọn khu đô thị",
+    "No urban area selected"
+  ],
+  "Chưa có thông báo nào được ghi nhận cho tài khoản trong site này.": [
+    "Chưa có thông báo nào được ghi nhận cho tài khoản trong khu đô thị này.",
+    "No announcement has been recorded for this Urban Area account."
+  ],
+  "Chưa có Work Order bảo trì được giao": [
+    "Chưa có phiếu giao việc bảo trì được giao",
+    "No such job Orders are assigned"
+  ],
+  "Chưa có Work Order. Khi được phân loại, yêu cầu có thể được chuyển thành công việc xử lý.": [
+    "Chưa có phiếu giao việc. Khi được phân loại, yêu cầu có thể được chuyển thành công việc xử lý.",
+    "No Work Order yet. When classified, the request can be converted into processing work."
+  ],
+  "Chưa duyệt": "Not browsed",
+  "Chưa đọc": "Not read",
+  "Chưa đổi được mật khẩu": "Unable to change your password",
+  "Chưa đủ": "Not enough.",
+  "Chưa quá hạn": "_Other Organiser",
+  "Chưa tìm được tài liệu đã công bố phù hợp trong phạm vi của bạn. Bạn có thể chuyển nội dung này đến CSKH.": [
+    "Chưa tìm được tài liệu phù hợp mà bạn có quyền xem. Bạn có thể chuyển câu hỏi đến bộ phận chăm sóc khách hàng.",
+    "No matching published documents were found within your access scope. You can send the question to customer support."
+  ],
+  "Chưa xác minh": "No verification",
+  "Có": "Yes.",
+  "Cọc": "Poke",
+  "Còn bảo hành: cần ghi quyết định trách nhiệm NCC trước chi phí.": [
+    "Còn bảo hành: cần ghi quyết định trách nhiệm nhà cung cấp trước chi phí.",
+    "Preservation: Needs to write down the NCC responsibility in front of the cost."
+  ],
+  "Còn lại": "The rest",
+  "Còn phải thu": "Outstanding amount",
+  "Corr:": [
+    "Mã đối chiếu:",
+    "Reference code:"
+  ],
+  "Correlation ID:": [
+    "Mã đối chiếu:",
+    "Reference code:"
+  ],
+  "Côn trùng & khử khuẩn": [
+    "Côn trùng và khử khuẩn",
+    "Insects and desalinations"
+  ],
+  "Công bố": "Publishing",
+  "Công bố mức phí, quota và điều kiện sử dụng theo tòa nhà.": [
+    "Công bố mức phí, hạn mức và điều kiện sử dụng theo tòa nhà.",
+    "Publishing costs, ivya and the conditions used by the building."
+  ],
+  "Cổng cư dân": "Resident portal",
+  "Công nợ": "Receivables",
+  "Công nợ & hóa đơn": [
+    "Công nợ và hóa đơn",
+    "Balances and invoices"
+  ],
+  "Công nợ & theo dõi thanh toán": [
+    "Công nợ và theo dõi thanh toán",
+    "Paybacks and Tracks"
+  ],
+  "Công việc": "Jobs",
+  "Công việc & Yêu cầu": [
+    "Công việc và yêu cầu dịch vụ",
+    "Work and service requests"
+  ],
+  "credit": [
+    "khoản thanh toán thừa",
+    "credit"
+  ],
+  "CSKH": [
+    "Chăm sóc khách hàng",
+    "Customer Support"
+  ],
+  "CSKH có thể tạo yêu cầu bằng lựa chọn máy chủ cấp; danh tính, danh sách và Unit 360° tiếp tục dùng cùng phiên thật.": [
+    "chăm sóc khách hàng có thể tạo yêu cầu bằng lựa chọn máy chủ cấp; danh tính, danh sách và Unit 360° tiếp tục dùng cùng phiên thật.",
+    "Customer Support can create requests by level server selection; identity, list and unit 360°N continue to use the same real session."
+  ],
+  "Ctrl K · Tìm trong trang dữ liệu hiện tại": "Ctrl K · Find on this page",
+  "Cuộc trao đổi": "Exchange",
+  "Cutoff": [
+    "Thời điểm chốt",
+    "Cutoff"
+  ],
+  "Cư dân": "Resident",
+  "Cư dân, xe & tiện ích": [
+    "Cư dân, xe và tiện ích",
+    "Citizens, Cars, and Help"
+  ],
+  "Dành cho cư dân, nhân viên & Ban quản lý · Vai trò do máy chủ xác minh": [
+    "Dành cho cư dân, nhân viên và Ban quản lý.",
+    "For residents, staff and the management office."
+  ],
+  "Danh mục tiếp nhận": "Organisation",
+  "Danh sách chưa được cập nhật. Kiểm tra mạng hoặc trạng thái backend rồi thử lại.": [
+    "Không tải được danh sách. Vui lòng kiểm tra kết nối và thử lại.",
+    "Could not load the list. Check your connection and try again."
+  ],
+  "Danh sách mốc & nghĩa vụ": [
+    "Danh sách mốc và nghĩa vụ",
+    "List of landmarks and obligations"
+  ],
+  "Danh tính và căn hộ được đối chiếu ở máy chủ cho mỗi request.": [
+    "Bạn chỉ xem được thông tin của căn hộ đã được xác nhận quyền truy cập.",
+    "You can only view apartments you have permission to access."
+  ],
+  "Dịch vụ": "Services",
+  "Dịch vụ & SLA": [
+    "Dịch vụ và thời hạn xử lý",
+    "SLA Services and SLA"
+  ],
+  "Dịch vụ cư dân": "Resident services",
+  "Diễn biến:": "Activity:",
+  "Diện tích": "Area",
+  "dòng": "lines",
+  "Dòng snapshot": [
+    "Dòng số liệu đã lưu",
+    "Line Snapshot"
+  ],
+  "DÒNG THỜI GIAN & ĐỐI SOÁT GIAO DỊCH": [
+    "DÒNG THỜI GIAN và ĐỐI SOÁT GIAO DỊCH",
+    "PORTUGE AND PORTUGUESE"
+  ],
+  "Dùng Building ID đã được cấp trong site hiện tại.": [
+    "Nhập mã tòa nhà trong khu đô thị đang chọn.",
+    "Enter a building identifier from the selected urban area."
+  ],
+  "Dùng ít nhất 12 ký tự và không dùng lại mật khẩu hiện tại.": "Use at least 12 characters and do not reuse the current password.",
+  "Duyệt": "Browse",
+  "Duyệt & ủy nhiệm": [
+    "Duyệt và ủy nhiệm",
+    "Approvals and delegation"
+  ],
+  "Dự án": "Projects",
+  "Dữ liệu": "Data",
+  "Dữ liệu khởi tạo": "Initialisation Data",
+  "Dữ liệu từ trang yêu cầu hiện tại, sắp theo hạn SLA.": [
+    "Danh sách được sắp xếp theo hạn xử lý.",
+    "Requests are sorted by their resolution deadline."
+  ],
+  "Dự toán": "Computing",
+  "Đã chạy scheduler; occurrence và Work Order đã được đọc lại từ máy chủ.": [
+    "Đã chạy scheduler; occurrence và phiếu giao việc đã được đọc lại từ máy chủ.",
+    "Have run scheduler; Octurer and Work Order have been rereaded from Server."
+  ],
+  "Đã đăng xuất.": "You have been signed out.",
+  "Đã đóng": "Closed",
+  "Đã đóng Work Order.": [
+    "Đã đóng phiếu giao việc.",
+    "Work order closed."
+  ],
+  "Đã đối chiếu": "Contrasted",
+  "Đã giao": "Delivered",
+  "Đã gửi": "Organisation",
+  "Đã gửi phân công; nhân viên tiếp nhận tại Đào tạo & Nhận việc.": [
+    "Đã gửi phân công; nhân viên tiếp nhận tại Đào tạo và Nhận việc.",
+    "Distributed; receivers at Training and Get the Work."
+  ],
+  "Đã gửi Work Order nghiệm thu.": [
+    "Đã gửi phiếu giao việc để nghiệm thu.",
+    "Work order submitted for inspection."
+  ],
+  "Đã hoàn tất": "Completed",
+  "Đã hủy": "Cancelled",
+  "Đã hủy Work Order.": [
+    "Đã hủy phiếu giao việc.",
+    "Work order cancelled."
+  ],
+  "Đã lưu bản nháp {0}. Xem tác động và công bố tại Vận hành & nguồn lực.": [
+    "Đã lưu bản nháp {0}. Xem tác động và công bố tại Vận hành và nguồn lực.",
+    "Archived Draft {0}. See impact and release at Operations and Resources."
+  ],
+  "Đã lưu checklist.": [
+    "Đã lưu kết quả kiểm tra.",
+    "Inspection results saved."
+  ],
+  "Đã lưu kết quả checklist.": [
+    "Đã lưu kết quả danh sách kiểm tra.",
+    "Checklist Results Archived."
+  ],
+  "Đã mở Case dùng chung cho bưu phẩm.": [
+    "Đã mở hồ sơ xử lý dùng chung cho bưu phẩm.",
+    "Opened Case sharing for the package."
+  ],
+  "Đã mở lại Work Order.": [
+    "Đã mở lại phiếu giao việc.",
+    "Work order reopened."
+  ],
+  "Đã nghiệm thu": "Recorded Experience",
+  "Đã nộp kết quả checklist.": [
+    "Đã nộp kết quả danh sách kiểm tra.",
+    "Checklist results have been filed."
+  ],
+  "Đã phân công": "Assigned",
+  "Đã phân loại": "Triaged",
+  "Đã tải cùng snapshot đang xem.": [
+    "Đã tải cùng số liệu đã lưu đang xem.",
+    "Loaded with Snapshot watching."
+  ],
+  "Đã tạo Asset.": [
+    "Đã tạo tài sản.",
+    "Made Asset."
+  ],
+  "Đã tạo Work Order và Case làm lại; checklist lỗi của ca này được giữ nguyên.": [
+    "Đã tạo phiếu giao việc và hồ sơ xử lý làm lại; danh sách kiểm tra lỗi của ca này được giữ nguyên.",
+    "The work Order and Case remaked; Checklist's error was retained."
+  ],
+  "Đã tạo Work Order.": [
+    "Đã lập phiếu giao việc.",
+    "Work order created."
+  ],
+  "Đã thu hồi": "Revoked",
+  "Đã thu hồi tất cả phiên. Hãy đăng nhập lại.": "You have been signed out on all devices. Sign in again.",
+  "Đã tiếp nhận": "Accepted",
+  "Đã tiếp nhận.": "Received.",
+  "Đã trả": "Payed",
+  "Đã xác minh": "Confirmed",
+  "đã xác nhận": "confirmed",
+  "Đã xác nhận": "Confirmed",
+  "Đã xác nhận tiếp nhận.": "Confirmed.",
+  "Đã xử lý": "Resolved",
+  "Đại diện BQL": [
+    "Đại diện Ban quản lý",
+    "Office Management Representatives"
+  ],
+  "Đang cập nhật…": "Updated...",
+  "Đang mở": "Opening",
+  "Đang mở cổng cư dân…": "Opening the resident portal…",
+  "Đang mở dịch vụ cư dân…": "Opening residential service...",
+  "Đang mở hỗ trợ tài khoản…": "Opening account help…",
+  "Đang mở không gian bảo trì…": [
+    "Đang mở bảo trì…",
+    "Opening maintenance…"
+  ],
+  "Đang mở màn nhập dữ liệu…": "Opening data input...",
+  "Đang mở thông tin tài khoản…": "Synchronising folders",
+  "Đang mở GreenAssistant…": "Opening GreenAssistant…",
+  "Đang tải": "Downloading",
+  "Đang tải Asset, kế hoạch và occurrence…": [
+    "Đang tải tài sản, kế hoạch và occurrence…",
+    "Downloading Asset, planning and ccurerence..."
+  ],
+  "Đang tải hồ sơ công việc…": "Downloading job profile...",
+  "Đang tải hồ sơ và Work Order từ máy chủ…": [
+    "Đang tải hồ sơ yêu cầu và phiếu giao việc…",
+    "Loading the service request and work orders…"
+  ],
+  "Đang tải Work Order bảo trì…": [
+    "Đang tải phiếu giao việc bảo trì…",
+    "Downloading Service Order maintain..."
+  ],
+  "Đang thực hiện": "In progress",
+  "Đang tranh chấp": "Arguing",
+  "Đang xác minh phạm vi…": [
+    "Đang kiểm tra quyền truy cập…",
+    "Checking access…"
+  ],
+  "Đang xác minh…": "Verifying…",
+  "Đang xử lý": "In progress",
+  "Đào tạo & Nhận việc": [
+    "Đào tạo và nhận việc",
+    "Training and assignments"
+  ],
+  "Đào tạo và nhận việc": "Training and assignments",
+  "Đào tạo, tiếp nhận & bàn giao của tôi": [
+    "Đào tạo, tiếp nhận và bàn giao của tôi",
+    "Train, take and hand me"
+  ],
+  "Đăng ký dịch vụ": "Service Register",
+  "Đăng ký hoặc thay email xác thực": [
+    "Đăng ký hoặc thay thư điện tử xác thực",
+    "Register or replace authentication email"
+  ],
+  "Đăng ký xe": "Car registration",
+  "Đăng nhập": "Sign in",
+  "Đăng nhập GreenCity": "Sign in to GreenCity",
+  "Đăng nhập nhân viên & BQL · GreenCity": [
+    "Đăng nhập GreenCity",
+    "Sign in to GreenCity"
+  ],
+  "Đăng xuất": "Sign out",
+  "Đăng xuất GreenCity?": "Sign out of GreenCity?",
+  "Đặt tiện ích": "Set utility",
+  "Đề nghị chi & công nợ NCC": [
+    "Đề nghị chi và công nợ nhà cung cấp",
+    "NCC offer of whatever and dues"
+  ],
+  "Đề nghị mua & đơn hàng": [
+    "Đề nghị mua và đơn hàng",
+    "Offers to buy and order"
+  ],
+  "Đến nội dung chính": "Skip to main content",
+  "Địa chỉ": "Chile",
+  "Địa chỉ thư điện tử": "Email address",
+  "Điền mẫu & lập thông báo": [
+    "Điền mẫu và lập thông báo",
+    "Fill Templates and Create Announcement"
+  ],
+  "Điều chỉnh & hoàn tiền": [
+    "Điều chỉnh và hoàn tiền",
+    "Adjust and repayment"
+  ],
+  "Điều chuyển": "Move",
+  "Điều chuyển & bàn giao": [
+    "Điều chuyển và bàn giao",
+    "Transfer & & Desktops"
+  ],
+  "Điều khoản": "Terms",
+  "Điều này không có nghĩa căn hộ đang trống. Backend không trả quan hệ cư dân cho vai trò hiện tại.": [
+    "Điều này không có nghĩa căn hộ đang trống. Máy chủ không trả quan hệ cư dân cho vai trò hiện tại.",
+    "This does not mean the apartment is empty. Server does not pay residential relations for the current role."
+  ],
+  "Đọc danh sách yêu cầu thuộc site đang hoạt động.": [
+    "Đọc danh sách yêu cầu thuộc khu đô thị đang hoạt động.",
+    "Read the request list of Urban Area in operation."
+  ],
+  "Đóng": "Close",
+  "Đóng chi tiết": "Close details",
+  "Đóng Work Order": [
+    "Đóng phiếu giao việc",
+    "Close work order"
+  ],
+  "Đối chiếu & xác nhận": [
+    "Đối chiếu và xác nhận",
+    "Cross-reference and Confirmation"
+  ],
+  "Đối chiếu đầu nguồn & nhánh": [
+    "Đối chiếu đầu nguồn và nhánh",
+    "Cross source and branch header"
+  ],
+  "Đổi mật khẩu": "Change password",
+  "Đối tượng nguồn": "Source Objects",
+  "Đổi xe & phạm vi thẻ": [
+    "Đổi xe và phạm vi thẻ",
+    "Change the car and the card range"
+  ],
+  "Đồng hồ": "Clock",
+  "Đồng hồ đầu nguồn": "Source Clock",
+  "Đơn hàng": "Singles",
+  "Đơn vị & Ban quản lý": [
+    "Đơn vị và Ban quản lý",
+    "Office Units and Management"
+  ],
+  "Đơn vị đo": "Metrics",
+  "Đơn vị nguồn": "Source Unit",
+  "Đơn vị quản lý": "Management organization",
+  "Đơn vị tính": "Unit of measure",
+  "Email": [
+    "Địa chỉ thư điện tử",
+    "Email address"
+  ],
+  "Email đã xác minh": [
+    "Thư điện tử đã xác minh",
+    "Confirmed Email"
+  ],
+  "Email đã xác minh với chủ tài khoản (khi dùng SMTP)": [
+    "Thư điện tử đã xác minh với chủ tài khoản (khi dùng SMTP)",
+    "Emailed with account holders (when using SMTP)"
+  ],
+  "Email đã xác minh:": [
+    "Thư điện tử đã xác minh:",
+    "Confirmed email:"
+  ],
+  "Email đề nghị": [
+    "Thư điện tử đề nghị",
+    "Suggested email"
+  ],
+  "Email mới": [
+    "Thư điện tử mới",
+    "_Other Organiser"
+  ],
+  "Escalation:": [
+    "Chuyển cấp xử lý:",
+    "Escalation:"
+  ],
+  "Frontend không thể tự mở rộng phạm vi.": [
+    "",
+    ""
+  ],
+  "Gateway": [
+    "Cổng thanh toán",
+    "Payment gateway"
+  ],
+  "Ghi biên bản và giao nhiệm vụ": "Record and delegate",
+  "Ghi kết quả cho mục checklist trước khi đánh dấu hoàn tất.": [
+    "Ghi kết quả cho mục danh sách kiểm tra trước khi đánh dấu hoàn tất.",
+    "Write the results for Checklist item before the checkout is complete."
+  ],
+  "Ghi nhận": "Take note",
+  "Ghi ra & tính phí": [
+    "Ghi ra và tính phí",
+    "Write it down and calculate the fee"
+  ],
+  "Gia hạn": "Limited",
+  "Giá trị kỳ vọng": "The Value of Expectations",
+  "Giá trị nghiệm thu": "The Value of the Collection",
+  "Giải thích": "Explain",
+  "Giám đốc": "Director",
+  "Giao hàng & nghiệm thu": [
+    "Giao hàng và nghiệm thu",
+    "Sales and Records Experiences"
+  ],
+  "Giờ công": "Public Time",
+  "Giờ công & chi phí": [
+    "Giờ công và chi phí",
+    "Worktime and Cost"
+  ],
+  "Giờ mở cửa": "Now open the door.",
+  "Giới hạn phiên": [
+    "Quyền truy cập",
+    "Access permissions"
+  ],
+  "GreenCity · Hệ thống quản lý vận hành khu đô thị": "GreenCity · Urban Area operating system",
+  "GreenCity dành cho người dùng đã được cấp quyền": "GreenCity for users has been granted permission",
+  "Gửi mã xác minh qua email": [
+    "Gửi mã xác minh qua thư điện tử",
+    "Send IDs via email"
+  ],
+  "Hai lần nhập mật khẩu mới chưa khớp.": "Two new passwords don't match.",
+  "Hạn": "Limit",
+  "Hạn bảo hành": "Preservatives",
+  "Hạn mức": "Limit",
+  "Hạn SLA": [
+    "Hạn xử lý",
+    "Resolution deadline"
+  ],
+  "Hạn SLA:": [
+    "Hạn thời hạn xử lý:",
+    "SLA deadline:"
+  ],
+  "Hàng đợi Outbox & Kênh gửi": [
+    "Hàng đợi Outbox và Kênh gửi",
+    "Sendbox and Channel queues"
+  ],
+  "hạng mục": "item class",
+  "Hạng mục & mốc nghiệm thu": [
+    "Hạng mục và mốc nghiệm thu",
+    "The category and the process of recording"
+  ],
+  "Hệ thống hủy các lượt chưa sử dụng trùng lịch và lập đề nghị điều chỉnh cho phí đã xuất hóa đơn. Lượt đang sử dụng cần BQL xử lý.": [
+    "Hệ thống hủy các lượt chưa sử dụng trùng lịch và lập đề nghị điều chỉnh cho phí đã xuất hóa đơn. Lượt đang sử dụng cần Ban quản lý xử lý.",
+    "The system cancels unscheduled turns and sets the recommendation to adjust the bill's output fee. The pass is using the Management Office to handle it."
+  ],
+  "Hệ thống kết nối": "Connection System",
+  "Hết hạn": "Timeout",
+  "Hết hạn hợp đồng thuê": "Lease expired",
+  "Hiệu lực": "Effects",
+  "Họ tên": "Full name",
+  "Hóa đơn": "Bills",
+  "Hóa đơn:": "Bills:",
+  "hóa đơn.": "Bills.",
+  "Hoàn tất": "Done",
+  "Hoàn tất các mục checklist bắt buộc với kết quả Đạt hoặc Không đạt trước khi nộp.": [
+    "Hoàn tất các mục danh sách kiểm tra bắt buộc với kết quả Đạt hoặc Không đạt trước khi nộp.",
+    "Complete checklist entries which are required with AI results or not reached before submiting."
+  ],
+  "Hoàn thành": "Completed",
+  "Hoàn ứng": "Fulfillment",
+  "Hoạt động": "Active",
+  "Hồ sơ": "Profile",
+  "Hồ sơ & căn hộ": [
+    "Hồ sơ và căn hộ",
+    "Personal records and apartments"
+  ],
+  "Hồ sơ căn hộ hợp lệ nhưng API không trả quan hệ cư dân đang hoạt động trong projection hiện tại.": [
+    "Chưa có thông tin cư trú đang có hiệu lực.",
+    "No current occupancy records."
+  ],
+  "Hồ sơ cọc": "Postal profile",
+  "Hồ sơ của tôi": [
+    "Thông tin cá nhân",
+    "Personal information"
+  ],
+  "Hồ sơ đã cập nhật": "Record updated",
+  "Hồ sơ không gian": [
+    "Thông tin căn hộ",
+    "Apartment information"
+  ],
+  "Hồ sơ nghi trùng cần liên kết": [
+    "Hồ sơ cá nhân cần đối chiếu",
+    "Personal record to review"
+  ],
+  "Hồ sơ nghiệp vụ liên quan": [
+    "Hồ sơ liên quan",
+    "Related record"
+  ],
+  "Hồ sơ người": [
+    "Hồ sơ cá nhân",
+    "Personal records"
+  ],
+  "Hồ sơ người giữ lại": [
+    "Hồ sơ cá nhân giữ lại",
+    "Personal record to keep"
+  ],
+  "Hồ sơ tài chính": "Financial records",
+  "Hồ sơ vận hành": "Operating Profile",
+  "Hộp thư & Điều hành thông báo": [
+    "Hộp thư và Điều hành thông báo",
+    "Mailbox & Executive Announced"
+  ],
+  "Hợp đồng": "Deal.",
+  "Hợp đồng & lịch sử": [
+    "Hợp đồng và lịch sử",
+    "Agreement and History"
+  ],
+  "Hợp đồng & lịch sử căn": [
+    "Hợp đồng và lịch sử căn hộ",
+    "Apartment leases and history"
+  ],
+  "Hợp đồng hết hạn; cư trú và trách nhiệm phí được xử lý bằng hồ sơ riêng.": [
+    "Hợp đồng đã hết hạn. Việc cư trú và trách nhiệm thanh toán được xử lý theo hồ sơ riêng.",
+    "The lease has expired. Occupancy and payment responsibilities are handled separately."
+  ],
+  "Hợp đồng thuê": "A lease.",
+  "Hợp đồng thuê mặt bằng": "The lease is equal to",
+  "Hợp nhất người trùng": [
+    "Hợp nhất hồ sơ cá nhân",
+    "Merge personal records"
+  ],
+  "Hủy": "Cancel",
+  "Hủy hóa đơn": "Cancel the bill",
+  "Hủy lượt đặt": "Cancel Session",
+  "Hủy theo quyết định BQL": [
+    "Hủy theo quyết định Ban quản lý",
+    "Cancel by Management Office Decision"
+  ],
+  "Hủy Work Order": [
+    "Hủy phiếu giao việc",
+    "Cancel work order"
+  ],
+  "Hướng dẫn & đào tạo": [
+    "Hướng dẫn và đào tạo",
+    "Guide and Training"
+  ],
+  "Hướng dẫn xem thông báo": "How to view notifications",
+  "ID:": [
+    "Mã hồ sơ:",
+    "Record reference:"
+  ],
+  "Incident ID": [
+    "Mã sự cố",
+    "Incident reference"
+  ],
+  "Kế toán": "Accountant",
+  "Kênh email cần địa chỉ đã xác minh và SMTP được cấu hình. Thông báo tài chính/an toàn luôn được giữ trong hộp thư ứng dụng.": [
+    "Kênh thư điện tử cần địa chỉ đã xác minh và SMTP được cấu hình. Thông báo tài chính/an toàn luôn được giữ trong hộp thư ứng dụng.",
+    "The email channel needs the confirmed address and SMTP configuration. Financial/safe notification is always kept in the application mailbox."
+  ],
+  "Kênh nhận": "Organisation",
+  "Kết nối cư dân, Ban quản lý và các đội vận hành trên cùng một ứng dụng.": "One place for residents, the management office and maintenance teams.",
+  "Kết quả": "Results",
+  "Kết quả checklist là lịch sử của ca này và chỉ đọc sau khi task đã được nộp hoặc đóng.": [
+    "Kết quả danh sách kiểm tra là lịch sử của ca này và chỉ đọc sau khi task đã được nộp hoặc đóng.",
+    "Checklist results are the history of the case and only read after the task has been submitted or closed."
+  ],
+  "Kết thúc": "Finish",
+  "Kết thúc dịch vụ": "Service ended",
+  "Kết thúc đăng ký xe": "Vehicle registration ended",
+  "Khách": "Guests",
+  "Khách & người tiếp đón": [
+    "Khách và người tiếp đón",
+    "Guests and Welcomers"
+  ],
+  "Khách đến & hồ sơ cần phản hồi": [
+    "Khách đến và hồ sơ cần phản hồi",
+    "Guests and Profiles to Respond"
+  ],
+  "Khách hàng & Cư dân": [
+    "Tra cứu căn hộ",
+    "Apartment lookup"
+  ],
+  "Khẩn cấp": "Urgent",
+  "Khấu trừ": "Exclusive",
+  "Khi có yêu cầu thuộc site hoặc tòa nhà được cấp, danh sách sẽ xuất hiện tại đây.": [
+    "Khi có yêu cầu thuộc khu đô thị hoặc tòa nhà được cấp, danh sách sẽ xuất hiện tại đây.",
+    "When requests are made in Urban Area or the building is granted, the list will appear here."
+  ],
+  "Khi đăng xuất, ứng dụng sẽ thử xóa lịch sử GreenAssistant của tài khoản trên thiết bị này.": "Signing out also attempts to clear this account’s GreenAssistant history on this device.",
+  "Khoảng ngày": "About Date",
+  "Khối lượng lỗi": "Error mass",
+  "Khôi phục tài khoản": "Restore Accounts",
+  "Không": "Nope.",
+  "Không có quyền xem phân hệ này": "You do not have access to this section",
+  "Không gian {0}": [
+    "{0}",
+    "{0}"
+  ],
+  "Không gian cá nhân": [
+    "Cổng cư dân",
+    "Resident portal"
+  ],
+  "Không gian cha": "Your space.",
+  "Không gian điều hành": [
+    "Quản lý khu đô thị",
+    "Urban area management"
+  ],
+  "Không gian làm việc": [
+    "Công việc của tôi",
+    "My work"
+  ],
+  "Không thể đăng nhập": "Unable to sign in",
+  "Không thể đổi mật khẩu.": "Unable to change your password.",
+  "Không thể đổi mật khẩu. Hãy thử lại.": "Could not close temporary folder: %s",
+  "Không thể đổi site làm việc.": [
+    "Không thể đổi khu đô thị.",
+    "Unable to switch urban areas."
+  ],
+  "Không thể đổi site vì mất kết nối. Phạm vi cũ vẫn được giữ.": [
+    "Mất kết nối khi đổi khu đô thị. Bạn vẫn đang ở khu đô thị trước đó.",
+    "Connection lost while switching urban areas. You are still in the previous urban area."
+  ],
+  "Không thể hoàn tất đăng nhập.": "Could not close temporary folder: %s",
+  "Không thể kết nối backend. Kiểm tra cấu hình API và kết nối mạng rồi thử lại.": [
+    "Không thể kết nối máy chủ. Kiểm tra cấu hình API và kết nối mạng rồi thử lại.",
+    "Could not connect Server. Check your API configuration and network connection and try again."
+  ],
+  "Không thể xác nhận KPI mới từ máy chủ. Dữ liệu cũ không được hiển thị như một snapshot hiện tại.": [
+    "Không thể xác nhận KPI mới từ máy chủ. Dữ liệu cũ không được hiển thị như một số liệu đã lưu hiện tại.",
+    "Unable to verify new KPI from Server. The old data is not shown as a current Snapshot."
+  ],
+  "Không xác định": "Unknown",
+  "Không xóa được lịch sử GreenAssistant. Hãy xóa dữ liệu trang web trong cài đặt trình duyệt.": "GreenAssistant history could not be cleared. Clear this site’s data in your browser settings.",
+  "Khu đô thị": "Urban area",
+  "Khu vực chung": "Common area",
+  "Kích hoạt": "Enabled",
+  "Kiểm soát ra vào": "Control the entry",
+  "Kiểm soát tài chính": "Financial Control",
+  "Kiểm tra": "Check.",
+  "Kiểm tra & kiểm định": [
+    "Kiểm tra và kiểm định",
+    "Check and check"
+  ],
+  "Kiểm tra kết nối": "Link Checker",
+  "Kiểm tra lại": "Check again.",
+  "Kính gửi anh/chị,": "Dear resident,",
+  "KPI, chi tiết & chứng từ": [
+    "Chỉ tiêu, số liệu chi tiết và chứng từ",
+    "Performance indicators, details and supporting documents"
+  ],
+  "Kỳ": "Term",
+  "Kỳ & tuyến ghi đồng hồ": [
+    "Kỳ và tuyến ghi đồng hồ",
+    "Terms and Clocklines"
+  ],
+  "Kỳ đang chốt giữ nguyên snapshot; hãy chọn ngày hiệu lực từ kỳ kế tiếp.": [
+    "Kỳ đang chốt giữ nguyên số liệu đã lưu; hãy chọn ngày hiệu lực từ kỳ kế tiếp.",
+    "The time is holding still Snapshot; select the date of effect from the next term."
+  ],
+  "Kỳ kế toán": "Accounting period",
+  "Kỹ thuật & Bảo trì": [
+    "Kỹ thuật và bảo trì",
+    "Engineering and maintenance"
+  ],
+  "Kỹ thuật viên": "Technician",
+  "Kỳ và version phí này đã có Billing Run. Tải lại danh sách trước khi thao tác tiếp.": [
+    "Kỳ và version phí này đã có đợt tính phí. Tải lại danh sách trước khi thao tác tiếp.",
+    "The term and version of this fee already has Billing Run. Reloading the list before the next operation."
+  ],
+  "Làm mới": "Refresh",
+  "Lập bản tính định kỳ ở phần Tính phí; phí dịch vụ được lập từ mục Phí & VNPay. Bản nháp chưa ghi nợ.": [
+    "Lập bản tính định kỳ ở phần Tính phí; phí dịch vụ được lập từ mục Phí và VNPay. Bản nháp chưa ghi nợ.",
+    "Sets the regular edition in the Computing Section; service fees are set up from the Cost and VNPay section. The unregistered draft."
+  ],
+  "Lập gói trao đổi": "Set swap packages",
+  "Lập lệnh đồng bộ thẻ": "Set the tab sync command",
+  "Lập phiếu giao việc": "Create work order",
+  "Lệnh công việc": [
+    "Phiếu giao việc",
+    "Work order"
+  ],
+  "Lịch ca & thay thế": [
+    "Lịch ca và thay thế",
+    "Calendar & Replacement"
+  ],
+  "Lịch gắn & điểm đo": [
+    "Lịch gắn và điểm đo",
+    "Organisation"
+  ],
+  "Lịch ngừng thiết bị": "Time to Stop Device",
+  "Lịch sử Asset": [
+    "Lịch sử tài sản",
+    "Asset history"
+  ],
+  "Lịch sử được lưu riêng theo site trên thiết bị này. Bạn có thể xóa lịch sử site hiện tại tại đây.": [
+    "Lịch sử được lưu riêng theo khu đô thị trên thiết bị này. Bạn có thể xóa lịch sử khu đô thị hiện tại tại đây.",
+    "History is kept separately according to Urban Area on this device. You can delete the current Urban Area history."
+  ],
+  "Liên hệ quản trị viên của Ban quản lý nếu không đăng nhập được. Không gửi mật khẩu qua kênh hỗ trợ.": "Contact your management office administrator if you cannot sign in. Do not share your password with support.",
+  "Liên hệ snapshot": [
+    "Liên hệ số liệu đã lưu",
+    "Contact Snapshot"
+  ],
+  "Liên kết incident": "Incident Links",
+  "Liên kết tài sản & công việc": [
+    "Liên kết tài sản và công việc",
+    "Asset Links and Work"
+  ],
+  "Loại": "Category",
+  "Loại công việc": "Job Type",
+  "Loại hồ sơ": "Profile Type",
+  "Loại xe": "Car Type",
+  "lỗi": "error",
+  "Lượt đặt hết hạn giữ suất hoặc tư cách sử dụng đã kết thúc. Hồ sơ cọc được kế toán xử lý riêng.": "The booking hold or eligibility has expired. The deposit is processed separately by the finance team.",
+  "Lưu bản nháp. Xem tác động và công bố độc lập tại Dịch vụ cư dân → Vận hành & nguồn lực.": [
+    "Lưu bản nháp. Xem tác động và công bố độc lập tại Dịch vụ cư dân → Vận hành và nguồn lực.",
+    "Save Draft. See impact and Publishing Independent at the People's Services (\"Dure and Resources\"."
+  ],
+  "Lưu đề nghị từ bản xem trước": "Save offers from the preview",
+  "Lưu giữ & bàn giao bưu phẩm": [
+    "Lưu giữ và bàn giao bưu phẩm",
+    "Archived and delivered delivery tables"
+  ],
+  "Lưu nháp rồi xem tác động và duyệt công bố tại Vận hành & nguồn lực.": [
+    "Lưu nháp rồi xem tác động và duyệt công bố tại Vận hành và nguồn lực.",
+    "Saves and sees effects and releases at Operations and Resources."
+  ],
+  "Lý do": "Reason",
+  "Lý do mở Case": [
+    "Lý do mở hồ sơ xử lý",
+    "Case Open Reason"
+  ],
+  "Mã": "Code",
+  "Mã bưu phẩm": "Postal Code",
+  "Mã bưu phẩm đã tồn tại trong site này. Kiểm tra mã rồi thử lại.": [
+    "Mã bưu phẩm đã tồn tại trong khu đô thị này. Kiểm tra mã rồi thử lại.",
+    "The package code already exists in this Urban Area. Check the code and try again."
+  ],
+  "Mã căn": [
+    "Mã căn hộ",
+    "Apartment identifier"
+  ],
+  "Mã căn hộ": "Apartment number",
+  "Mã chứng từ": "Certificate Code From",
+  "Mã đối chiếu": "Computation Code",
+  "Mã đối chiếu:": "Reference code:",
+  "Mã đối chiếu: {0}": "Reference code: {0}",
+  "Mã hạng mục": "Section Code",
+  "Mã hồ sơ nguồn": "Source Profile Code",
+  "Mã kỳ": "Term Code",
+  "Mã lời mời trong email": [
+    "Mã lời mời trong thư điện tử",
+    "Invitation code in email"
+  ],
+  "Mã lượt": "Turncode",
+  "Mã nguồn": "Source Code",
+  "Mã quyết định": "Decision Code",
+  "Mã số thuế": "Tax Number",
+  "Mã tham chiếu": "Reference number",
+  "Ảnh tem bưu phẩm": "Parcel label image",
+  "Tạm thời chưa đọc được tem. Bạn vẫn có thể nhập thông tin bưu phẩm bằng tay.": "The label could not be read. You can still enter parcel information manually.",
+  "Mã xác minh trong email": [
+    "Mã xác minh trong thư điện tử",
+    "Confirm code in email"
+  ],
+  "Mã yêu cầu xác minh email": [
+    "Mã yêu cầu xác minh thư điện tử",
+    "Cannot initialise Evolution's mail component"
+  ],
+  "Maintenance Plan": [
+    "Kế hoạch bảo trì",
+    "Maintenance plan"
+  ],
+  "Match": [
+    "Đối chiếu",
+    "Match"
+  ],
+  "Match Billing Account": [
+    "Đối chiếu tài khoản phí",
+    "Match billing account"
+  ],
+  "Máy chủ chưa xác nhận thu hồi phiên. Hãy đăng xuất lại khi có kết nối.": "The server could not confirm sign-out. Sign in and sign out again once connected.",
+  "Máy chủ không tìm thấy site hoặc tòa nhà mà phiên hiện tại được phép xem. Hãy liên hệ quản trị viên nếu lỗi tiếp diễn.": [
+    "Không tìm thấy khu đô thị hoặc tòa nhà trong phạm vi của bạn. Hãy liên hệ quản trị viên nếu lỗi tiếp diễn.",
+    "No urban area or building was found within your access scope. Contact your administrator if the issue persists."
+  ],
+  "Mặt bằng thương mại": "Commercial premises",
+  "Mật khẩu": "Password",
+  "Mật khẩu BQL xác thực lại": [
+    "Mật khẩu Ban quản lý xác thực lại",
+    "Could not close temporary folder: %s"
+  ],
+  "Mật khẩu cấp ban đầu chỉ dùng để mở phiên đầu tiên. Hãy đổi mật khẩu để vào không gian làm việc.": "The initial password is used only to open the first session. Change the password to enter the workspace.",
+  "Mật khẩu đã được đổi. Hãy đăng nhập lại bằng mật khẩu mới.": "Your password has been changed. Sign in again with your new password.",
+  "Mật khẩu hiện tại": "Current password",
+  "Mật khẩu mới": "New password",
+  "Mật khẩu mới cần có ít nhất 12 ký tự.": "The new password needs at least twelve characters.",
+  "Menu của phiên chỉ gồm các bề mặt được suy ra từ vai trò mà": [
+    "Các chức năng hiển thị tùy theo quyền của tài khoản.",
+    "Available features depend on your account permissions."
+  ],
+  "Menu theo quyền máy chủ cấp": [
+    "Các chức năng phù hợp với quyền của tài khoản",
+    "Features based on your account permissions"
+  ],
+  "Mô tả": "Description",
+  "Mỗi dòng trong checklist trở thành một mục cần ghi nhận kết quả.": [
+    "Mỗi dòng trong danh sách kiểm tra trở thành một mục cần ghi nhận kết quả.",
+    "Each line in Checklist becomes an item to record the results."
+  ],
+  "Mở": "Open",
+  "Mở Case": [
+    "Mở hồ sơ xử lý",
+    "Open Case"
+  ],
+  "Mở gói dữ liệu & mã đối chiếu": [
+    "Mở gói dữ liệu và mã đối chiếu",
+    "Open data packages and cross-reference codes"
+  ],
+  "Mở hồ sơ nguồn & căn cứ": [
+    "Mở hồ sơ nguồn và căn cứ",
+    "Open source and base records"
+  ],
+  "Mở kỳ": "Synchronising folder",
+  "Mở kỳ kế toán": "Open accounting term",
+  "Mở lại": "Re-open",
+  "Mở GreenAssistant": "Open GreenAssistant",
+  "Mở Work Order": [
+    "Mở phiếu giao việc",
+    "Open work order"
+  ],
+  "Mới": "New",
+  "Mới tiếp nhận": "New",
+  "Mức độ": "Levels",
+  "Ngày hiệu lực": "_Other Organiser",
+  "Ngày kết thúc": "_Other Organiser",
+  "Ngày kết thúc thuê": "Lease end date",
+  "Ngày thay": "_Other Organiser",
+  "Ngân sách": "Budget",
+  "Ngân sách & quỹ": [
+    "Ngân sách và quỹ",
+    "budgets and funds"
+  ],
+  "Nghĩa vụ": "Roles",
+  "Nghĩa vụ chi còn lại": "What's left of it?",
+  "Nghiệm thu": "Collection Addiction",
+  "Nghiệp vụ": "Activity",
+  "Nghiệp vụ BQL cho phép khi thi công": [
+    "Nghiệp vụ Ban quản lý cho phép khi thi công",
+    "Business Management Office allows for construction"
+  ],
+  "Ngoài phạm vi": "Outside your access scope",
+  "Ngôn ngữ": "Language",
+  "Nguồn": "Source",
+  "Nguồn hiện tại đã khác snapshot": [
+    "Nguồn hiện tại đã khác số liệu đã lưu",
+    "Current source is different"
+  ],
+  "Nguồn không có": "Source not available",
+  "Ngừng hiệu lực": [
+    "Ngừng sử dụng",
+    "Deactivate"
+  ],
+  "Người chịu phí": "You're wasting money.",
+  "Người được ủy quyền": "_Other Organiser",
+  "Người nghi trùng cần xác minh": [
+    "Hồ sơ cá nhân có dấu hiệu trùng lặp",
+    "Potential duplicate personal records"
+  ],
+  "Người nhận": "Recipient",
+  "Người thực hiện": "Performor",
+  "Người tiếp đón": "Welcomer",
+  "Nhà thầu": "CategoryName",
+  "Nháp": "Draft",
+  "Nhắc nợ": "Synchronising folder",
+  "Nhắc thanh toán": "Payment reminder",
+  "nhận bàn giao": "receive console",
+  "Nhân sự & kỹ năng": [
+    "Nhân sự và kỹ năng",
+    "Personnel and Skills"
+  ],
+  "Nhân sự vận hành": "Human Operations",
+  "Nhận việc": "Accept assignment",
+  "Nhân viên": "Staff",
+  "Nhân viên được phân công cần tiếp nhận tại Đào tạo & Nhận việc và tự bắt đầu ca trực.": [
+    "Nhân viên được phân công cần tiếp nhận tại Đào tạo và Nhận việc và tự bắt đầu ca trực.",
+    "The assigned staff needed to receive at the Training and Get the Work and start the shift on their own."
+  ],
+  "Nhập dữ liệu": "Organisation",
+  "Nhập dữ liệu căn hộ": "Import apartment data",
+  "Nhập kho": "& Import Archive",
+  "Nhập lại mật khẩu": "Organisation",
+  "Nhập lại mật khẩu mới": "Confirm new password",
+  "Nhập lý do Case ít nhất 3 ký tự để giữ được bối cảnh xử lý.": [
+    "Nhập lý do hồ sơ xử lý ít nhất 3 ký tự để giữ được bối cảnh xử lý.",
+    "Enter the reason Case at least 3 characters to retain the processing context."
+  ],
+  "Nhập mã tòa trong site đang hoạt động. Không nhập tenant, site ID hoặc role.": [
+    "Nhập mã tòa trong khu đô thị đang hoạt động. Không nhập tenant, khu đô thị ID hoặc role.",
+    "Enter court code in Urban Area active. Do not enter tenant, Urban Area ID or role."
+  ],
+  "Nhập tên đăng nhập và mật khẩu đã được cấp.": "Enter the username and password you were assigned.",
+  "Nhiệm vụ & tồn đọng": [
+    "Nhiệm vụ và tồn đọng",
+    "Missions and Remainings"
+  ],
+  "Nhóm": "Group",
+  "Nhóm nguyên nhân & CSAT": [
+    "Nhóm nguyên nhân và CSAT",
+    "Group of Causes and CSAT"
+  ],
+  "Nội dung": "Contents",
+  "Nội dung cần hỗ trợ": "Contents to Support",
+  "Nội dung trao đổi": "Exchange Content",
+  "Nước": "Water",
+  "Occurrence": [
+    "Lịch bảo trì",
+    "Maintenance occurrence"
+  ],
+  "Occurrence & Work Order": [
+    "Lịch bảo trì và phiếu giao việc",
+    "Maintenance schedule and work orders"
+  ],
+  "Overpayment Credit": [
+    "Khoản thanh toán thừa",
+    "Overpayment credit"
+  ],
+  "Ô đỗ": "Parking",
+  "Ở lại": "Stay signed in",
+  "payment": [
+    "khoản thanh toán",
+    "payment"
+  ],
+  "Payment": [
+    "Khoản thanh toán",
+    "Payment"
+  ],
+  "Payment hiển thị sau khi backend xác nhận.": [
+    "Payment hiển thị sau khi máy chủ xác nhận.",
+    "Payment displays after Server confirmation."
+  ],
+  "Payment thiếu mã": "Payment Missing Code",
+  "PCCC": [
+    "Phòng cháy và chữa cháy",
+    "Fire safety"
+  ],
+  "Phạm vi": "Range",
+  "Phạm vi do máy chủ cấp": [
+    "Phạm vi được cấp quyền",
+    "Authorized access"
+  ],
+  "Phạm vi dữ liệu không còn hợp lệ. Hãy đổi site hoặc liên hệ quản trị viên.": [
+    "Phạm vi dữ liệu không còn hợp lệ. Hãy đổi khu đô thị hoặc liên hệ quản trị viên.",
+    "The data range is no longer valid. Change Urban Area or administrator contact."
+  ],
+  "Phạm vi mở kỳ & phát sinh": [
+    "Phạm vi mở kỳ và phát sinh",
+    "The Open Range and Development"
+  ],
+  "Phạm vi ủy quyền": "Organisation",
+  "Phản hồi Asset không đúng định dạng.": [
+    "Phản hồi tài sản không đúng định dạng.",
+    "The Asset feedback is not in the right format."
+  ],
+  "Phản hồi bằng chứng Work Order không đúng định dạng.": [
+    "Phản hồi bằng chứng phiếu giao việc không đúng định dạng.",
+    "The evidence feedback works Order is not in the correct format."
+  ],
+  "Phản hồi Billing Run không đúng định dạng.": [
+    "Phản hồi đợt tính phí không đúng định dạng.",
+    "Billing Run's feedback isn't the right format."
+  ],
+  "Phản hồi Case bưu phẩm không đúng định dạng.": [
+    "Phản hồi hồ sơ xử lý bưu phẩm không đúng định dạng.",
+    "The Case postage feedback is not in the right format."
+  ],
+  "Phản hồi checklist vệ sinh không đúng định dạng.": [
+    "Phản hồi danh sách kiểm tra vệ sinh không đúng định dạng.",
+    "The checklist feedback is not in the right format."
+  ],
+  "Phản hồi checklist Work Order không đúng định dạng.": [
+    "Phản hồi danh sách kiểm tra phiếu giao việc không đúng định dạng.",
+    "Checklist Works Order Disformation."
+  ],
+  "Phản hồi danh sách Asset không đúng định dạng.": [
+    "Phản hồi danh sách tài sản không đúng định dạng.",
+    "The list of Assets is incorrect."
+  ],
+  "Phản hồi danh sách bằng chứng Work Order không đúng định dạng.": [
+    "Phản hồi danh sách bằng chứng phiếu giao việc không đúng định dạng.",
+    "Responding to the List of Evidence Works Order incorrectly Formated."
+  ],
+  "Phản hồi danh sách chi phí Work Order không đúng định dạng.": [
+    "Phản hồi danh sách chi phí phiếu giao việc không đúng định dạng.",
+    "Responding to the Work Order cost list incorrectly."
+  ],
+  "Phản hồi danh sách Work Order không đúng định dạng.": [
+    "Phản hồi danh sách phiếu giao việc không đúng định dạng.",
+    "The Work Order list feedback is incorrect."
+  ],
+  "Phản hồi đổi site không có phiên hợp lệ.": [
+    "Phản hồi đổi khu đô thị không có phiên hợp lệ.",
+    "Urban Area feedback has no valid session."
+  ],
+  "Phản hồi mới từ cư dân": "New reply from a resident",
+  "Phản hồi Work Order không đúng định dạng.": [
+    "Phản hồi phiếu giao việc không đúng định dạng.",
+    "The Work Order feedback is incorrect."
+  ],
+  "Phản hồi yêu cầu dịch vụ": "Service request reply",
+  "Phát sinh nợ thuần": "Born Purely inducted",
+  "Phân bổ": "Deletion",
+  "Phân bổ phải có đối tượng và bằng tổng chứng từ.": "The distribution must have the subject and the general evidence from.",
+  "Phân bổ thu tiền": "Money Collections Plugin",
+  "Phân bổ tiền thu": "Collections",
+  "Phân công": "Delegation",
+  "Phân hệ": "Distribution",
+  "Phân khu": "Zone",
+  "Phê duyệt": "Browser",
+  "Phí": "Cost",
+  "Phí & đối soát VNPay": [
+    "Phí và đối soát VNPay",
+    "The fee and opposite VNPay"
+  ],
+  "Phí & VNPay": [
+    "Phí và VNPay",
+    "Cost and VNPay"
+  ],
+  "Phiên bản": "Version",
+  "Phiên bản & quyết định": [
+    "Phiên bản và quyết định",
+    "Version and Decision"
+  ],
+  "Phiên CSKH hiện tại chưa có grant tòa nhà phù hợp. Liên hệ quản trị viên để được cấp quyền.": [
+    "Phiên chăm sóc khách hàng hiện tại chưa có grant tòa nhà phù hợp. Liên hệ quản trị viên để được cấp quyền.",
+    "The current version of Customer Support does not have a match building. The administrator's connection to be licensed."
+  ],
+  "Phiên đã được thu hồi trên máy chủ.": "Your session has ended.",
+  "Phiên đã được thu hồi. Hãy đăng nhập lại.": "Your session has ended. Sign in again.",
+  "Phiên đã hết hạn. Vui lòng đăng nhập lại.": "Your session has expired. Sign in again.",
+  "Phiên đã xác thực, nhưng backend hiện chưa cấp endpoint công việc phù hợp. Frontend không gọi Service Request thay cho một module khác.": [
+    "Vai trò hiện tại chưa có danh sách công việc. Bạn có thể mở các mục được cấp quyền trong thanh điều hướng.",
+    "Your role does not have a work list. Use the navigation menu to open the sections you can access."
+  ],
+  "Phiên đăng nhập đã hết hạn": "The login session expires",
+  "Phiên giới hạn": "Limited Session",
+  "Phiên truy cập & lịch sử quyền": [
+    "Phiên truy cập và lịch sử quyền",
+    "Access and History Session Rights"
+  ],
+  "Phiên và phạm vi do backend quyết định.": [
+    "Phạm vi truy cập",
+    "The session and range are decided by Server."
+  ],
+  "Phiên xác thực": "Signed in",
+  "Phiếu giao việc": "Work order",
+  "PIN không hiển thị lại sau khi lưu và chỉ được hash ở backend.": [
+    "PIN không hiển thị lại sau khi lưu và chỉ được hash ở máy chủ.",
+    "PIN does not re-show after saving and is only hash at Server."
+  ],
+  "Quá hạn SLA": [
+    "Quá hạn thời hạn xử lý",
+    "SLA expired"
+  ],
+  "Quá SLA trong trang": [
+    "Quá thời hạn xử lý trong trang",
+    "OverSLA in page"
+  ],
+  "Quan hệ": "Relationships",
+  "Quan hệ cư trú": "Housing Relations",
+  "Quản lý": "Management",
+  "Quản lý khu đô thị": "Urban area management",
+  "Quản lý khu đô thị GreenCity": "GreenCity urban area management",
+  "Quản trị": "Admin",
+  "Quản trị Vận hành Đô thị": [
+    "Quản lý khu đô thị",
+    "Urban area management"
+  ],
+  "Quản trị viên": "Administrator",
+  "Quay lại": "Back",
+  "Quota lượt đặt / căn": [
+    "hạn mức lượt đặt / căn",
+    "Quota turn set/base"
+  ],
+  "Quota xe / căn hộ": [
+    "hạn mức xe / căn hộ",
+    "Quota car / apartment"
+  ],
+  "Quỹ": "Funding",
+  "Quỹ chi": "Substance",
+  "Quyền và phạm vi tiếp tục được xác minh bởi máy chủ.": "Rights and ranges continue to be verified by Servers.",
+  "Quyết định": "Decision",
+  "Quyết định & nhiệm vụ": [
+    "Quyết định và nhiệm vụ",
+    "Decisions and tasks"
+  ],
+  "Recipient Person ID": [
+    "Mã hồ sơ cá nhân của người nhận",
+    "Recipient record number"
+  ],
+  "Retry": [
+    "Thử lại",
+    "Retry"
+  ],
+  "Rủi ro & khắc phục": [
+    "Rủi ro và khắc phục",
+    "Risks and Reconstructions"
+  ],
+  "Run key": [
+    "Mã đợt tính phí",
+    "Billing run identifier"
+  ],
+  "Sản lượng": "Product",
+  "Sau khi đổi mật khẩu, phiên hiện tại sẽ kết thúc và bạn cần đăng nhập lại.": "After switching the password, the current session will be over and you need to log in again.",
+  "Scope:": [
+    "Phạm vi:",
+    "Scope:"
+  ],
+  "Security incident": [
+    "Sự cố an ninh",
+    "Security incident"
+  ],
+  "Site đang hoạt động": [
+    "Khu đô thị",
+    "Urban area"
+  ],
+  "Site hiện hành": [
+    "Khu đô thị",
+    "Urban area"
+  ],
+  "Site hiện tại · {0}": [
+    "Khu đô thị hiện tại · {0}",
+    "Site Present · {0}"
+  ],
+  "Site này không còn nằm trong phạm vi phiên hiện tại.": [
+    "Bạn không còn quyền truy cập khu đô thị này.",
+    "You no longer have access to this urban area."
+  ],
+  "SLA / Hạn xử lý": [
+    "Hạn xử lý",
+    "Resolution deadline"
+  ],
+  "SLA & chất lượng": [
+    "Thời hạn xử lý và chất lượng dịch vụ",
+    "Resolution deadlines and service quality"
+  ],
+  "SLA & chất lượng dịch vụ": [
+    "Thời hạn xử lý và chất lượng dịch vụ",
+    "Resolution deadlines and service quality"
+  ],
+  "SLA, bàn giao & chất lượng dịch vụ": [
+    "thời hạn xử lý, bàn giao và chất lượng dịch vụ",
+    "SLA, console and service quality"
+  ],
+  "Snapshot": [
+    "số liệu đã lưu",
+    "Snapshot"
+  ],
+  "Snapshot lịch sử không đổi sau khi bàn giao. PIN attempts hiện tại:": [
+    "số liệu đã lưu lịch sử không đổi sau khi bàn giao. PIN attempts hiện tại:",
+    "Snapshot history unchanged after handover. PIN Attempts current:"
+  ],
+  "Snapshot người nhận được lưu tại thời điểm nhận; không nhập tenant hoặc site vào request.": [
+    "Thông tin người nhận được lưu theo thời điểm tiếp nhận bưu phẩm.",
+    "Recipient information is saved as it was when the parcel arrived."
+  ],
+  "Snapshot người nhận và PIN": [
+    "số liệu đã lưu người nhận và PIN",
+    "Snapshot receiver and PIN"
+  ],
+  "So sánh ngân sách & chứng từ": [
+    "So sánh ngân sách và chứng từ",
+    "Compare budgets and certificates from"
+  ],
+  "Source/reference": [
+    "Nguồn và mã tham chiếu",
+    "Source and reference"
+  ],
+  "Số dư quỹ": "Number of funds",
+  "Số điện thoại": "Phone number",
+  "Số hóa đơn": "Number of bills",
+  "Số hợp đồng": "Number of contracts",
+  "Số liệu chỉ đọc từ AR ledger và snapshot hóa đơn tại một mốc xem cố định.": [
+    "Số liệu chỉ đọc từ AR ledger và số liệu đã lưu hóa đơn tại một mốc xem cố định.",
+    "The data reads only from the ARIedger and Snapshot bill at a fixed view."
+  ],
+  "Số lượng": "Count",
+  "Số ô": "Number of cells",
+  "Số serial": [
+    "Số sê-ri",
+    "Serial number"
+  ],
+  "Số suất": "Number of",
+  "Số tiền": "Amount",
+  "Số tiền (VND)": "Number (VND)",
+  "Sự cố nguy hiểm": "\"Dangerous Accidents\"",
+  "Sức chứa": "Organisation",
+  "Tài chính": "Financial Mode",
+  "Tài chính & công nợ": [
+    "Tài chính và công nợ",
+    "Finance and receivables"
+  ],
+  "Tài chính & Công nợ": [
+    "Tài chính và công nợ",
+    "Finance and receivables"
+  ],
+  "Tài chính và công nợ": "Finance and receivables",
+  "Tải CSV": "Downloaded",
+  "Tải CSV lên": "Upload",
+  "Tải gói JSON": "Download JSON Package",
+  "Tài khoản": "Account",
+  "Tài khoản & phiên": [
+    "Tài khoản và phiên",
+    "Accounts & Sessions"
+  ],
+  "Tài khoản không có quyền thao tác trên hàng đợi outbox của site.": [
+    "Tài khoản không có quyền thao tác trên hàng đợi outbox của khu đô thị.",
+    "The account does not have the right to manipulate on the outbox queue of Urban Area."
+  ],
+  "Tài khoản thu phí": "The fee account",
+  "Tải lại": "Reload",
+  "Tải lại thông tin căn hộ": "Reload the apartment information",
+  "Tài liệu": "Document",
+  "Tài sản": "Asset",
+  "Tài sản thay thế": "Asset replaces",
+  "Tải snapshot và chỉ tiêu": [
+    "Tải số liệu đã lưu và chỉ tiêu",
+    "Download Snapshot and quota"
+  ],
+  "Tạm dừng": "Standby",
+  "Tạm ứng": "Advance",
+  "Tạm vắng": "Missing",
+  "Tạo Asset": [
+    "Tạo tài sản",
+    "Create Asset"
+  ],
+  "Tạo hồ sơ người": [
+    "Thêm hồ sơ cá nhân",
+    "Add personal record"
+  ],
+  "Tạo kế hoạch bảo trì, sinh Work Order và theo dõi lịch sử nghiệm thu theo tòa nhà được cấp.": [
+    "Tạo kế hoạch bảo trì, sinh phiếu giao việc và theo dõi lịch sử nghiệm thu theo tòa nhà được cấp.",
+    "Create maintenance planning, breed Work Order and track the record of the recording of the building under the rank."
+  ],
+  "Tạo phiên bản chính sách SLA": [
+    "Tạo phiên bản chính sách thời hạn xử lý",
+    "Create SLA Policy Version"
+  ],
+  "Tạo snapshot theo tòa": [
+    "Tạo số liệu đã lưu theo tòa",
+    "Create Snapshot in Court"
+  ],
+  "Tạo Work Order": [
+    "Lập phiếu giao việc",
+    "Create work order"
+  ],
+  "Tạo yêu cầu": "Create request",
+  "Tạo yêu cầu dịch vụ": "Create service request",
+  "task": [
+    "công việc",
+    "task"
+  ],
+  "Tầng": "Floor",
+  "Tất cả": "All",
+  "Tên": "Name",
+  "Tên bộ dữ liệu": "File Name",
+  "Tên đăng nhập": "Username",
+  "Tên không gian mới": [
+    "Tên khu vực mới",
+    "New area name"
+  ],
+  "Tên tài liệu": "Document Name",
+  "Tệp": "Gop",
+  "Tệp CSV": "kdd",
+  "Tệp PDF / PNG / JPEG (tối đa 10 MB)": "PDF / PDF / JPEG / PHP (most 10 MB)",
+  "Thanh toán": "Payment",
+  "Thanh toán một phần": "One part payment",
+  "Thao tác": "Organisation",
+  "Thấp": "Low",
+  "Thẻ": "Tags",
+  "Thẻ hết hạn hoặc tư cách sử dụng đã kết thúc.": "The card has expired or is no longer valid for use.",
+  "Thẻ ra vào & thẻ khách": [
+    "Thẻ ra vào và thẻ khách",
+    "Access card and guest card"
+  ],
+  "Theo dõi yêu cầu trong site đang hoạt động.": [
+    "Theo dõi yêu cầu trong khu đô thị đang hoạt động.",
+    "Tracking requirements in Urban Area are in operation."
+  ],
+  "Theo hồ sơ đã được BQL duyệt": [
+    "Theo hồ sơ đã được Ban quản lý duyệt",
+    "According to records approved by Management Office"
+  ],
+  "Theo quyền máy chủ cấp": [
+    "Theo quyền truy cập",
+    "Based on your access permissions"
+  ],
+  "Thêm": "Add",
+  "Thêm ít nhất một mục checklist trước khi tạo Work Order.": [
+    "Thêm ít nhất một mục cần kiểm tra trước khi lập phiếu giao việc.",
+    "Add at least one checklist item before creating the work order."
+  ],
+  "Thiết lập & trao đổi dữ liệu": [
+    "Thiết lập và trao đổi dữ liệu",
+    "Set and swap data"
+  ],
+  "Thiết lập tòa và hồ sơ đơn vị tại Vận hành & nguồn lực. Mã đã cấp được giữ ổn định.": [
+    "Thiết lập tòa và hồ sơ đơn vị tại Vận hành và nguồn lực. Mã đã cấp được giữ ổn định.",
+    "Sets court and unit records at Operations and Resources. The code has been granted to hold steady."
+  ],
+  "Thiếu mã": "Missing Code",
+  "Thiếu mã Billing Account": "Missing Billing Accunit",
+  "Thông báo": "Notifications",
+  "Thông tin đã đối chiếu theo hồ sơ hiện tại:": "Information verified against the current record:",
+  "Thông tin gửi tới đúng tài khoản và site hiện hành; mã đối chiếu giúp tra cứu khi cần hỗ trợ.": [
+    "Thông tin gửi tới đúng tài khoản và khu đô thị hiện hành; mã đối chiếu giúp tra cứu khi cần hỗ trợ.",
+    "The information sent to the right account and Urban Area currently; the cross-reference code helps with research when there is a need for assistance."
+  ],
+  "Thông tin hiển thị là projection do backend quyết định cho đúng record và quyền phiên.": [
+    "Thông tin hiển thị theo quyền truy cập của bạn.",
+    "You can see the information your account has access to."
+  ],
+  "Thông tin snapshot và các bước xử lý sẽ hiển thị ở đây.": [
+    "Thông tin số liệu đã lưu và các bước xử lý sẽ hiển thị ở đây.",
+    "Snapshot information and processing steps will be shown here."
+  ],
+  "Thời điểm": "Organisation",
+  "Thời điểm nhận": "Organisation",
+  "Thời điểm nhận tiền": "The Time to Take the Money",
+  "Thời hạn nhận suất hoặc quyền đăng ký đã kết thúc.": "The parking space offer or registration eligibility has ended.",
+  "Thu gom & bàn giao chất thải": [
+    "Thu gom và bàn giao chất thải",
+    "Retrieved and delivered wastes"
+  ],
+  "Thu hồi": "Retrieved",
+  "Thu tiền": "Retrieved",
+  "Thử lại": "Try again",
+  "Thực chi & quyết toán tạm ứng": [
+    "Thực chi và quyết toán tạm ứng",
+    "The genus and the decision of the application"
+  ],
+  "Thực hiện checklist cho các khu vực được máy chủ phân công.": [
+    "Thực hiện danh sách kiểm tra cho các khu vực được máy chủ phân công.",
+    "Perform Checklist for designated domains."
+  ],
+  "Tiến độ, nghĩa vụ & nguồn kết quả": [
+    "Tiến độ, nghĩa vụ và nguồn kết quả",
+    "Progress, Obligation, and Source of Results"
+  ],
+  "Tiện ích": "Utilities",
+  "Tiếp nhận": "Organisation",
+  "Tiếp nhận & chăm sóc cư dân": [
+    "Tiếp nhận và hỗ trợ cư dân",
+    "Resident support"
+  ],
+  "Tiếp nhận dữ liệu": "Retrieve Data",
+  "Tiếp tục tính SLA": [
+    "Tiếp tục tính thời hạn xử lý",
+    "Continue to calculate SLA"
+  ],
+  "Tiêu đề": "Title",
+  "Timeline audit": [
+    "Lịch sử xử lý",
+    "Activity log"
+  ],
+  "Tính nháp": "Can not open message",
+  "Tính nháp định kỳ": "Periodic Draft",
+  "Tình trạng": "State",
+  "Tòa": "Court",
+  "Tòa nhà": "Building",
+  "Toàn bộ dòng phí giữ nguyên snapshot lịch sử.": [
+    "Toàn bộ dòng phí giữ nguyên số liệu đã lưu lịch sử.",
+    "The entire line of fees kept Snapshot history."
+  ],
+  "Tóm tắt diễn biến": "A Summary of Events",
+  "Tôi": "I am.",
+  "Tổng": "Total",
+  "Tổng quan": "Overview",
+  "Tra cứu": "Lookup",
+  "Tra cứu căn hộ": "Apartment lookup",
+  "Tra cứu căn hộ 360°": [
+    "Tra cứu căn hộ",
+    "Apartment lookup"
+  ],
+  "Tra cứu Căn hộ 360°": [
+    "Tra cứu căn hộ",
+    "Apartment lookup"
+  ],
+  "Tra cứu nguồn được công bố, xem hồ sơ và chuyển nội dung tới CSKH.": [
+    "Tra cứu nguồn được công bố, xem hồ sơ và chuyển nội dung tới chăm sóc khách hàng.",
+    "The source research was released, see the profile and transfer the content to Customer Support."
+  ],
+  "Hỏi nội quy": "Ask about building rules",
+  "Dùng làm nguồn cho GreenAssistant": "Use as a GreenAssistant source",
+  "Hỏi nội quy chưa được bật.": "Questions about building rules are currently disabled.",
+  "Chưa có điều khoản đủ căn cứ để trả lời câu hỏi này. Bạn có thể liên hệ bộ phận chăm sóc khách hàng.": "The current guide does not provide enough information to answer this question. You can contact customer service.",
+  "GreenAssistant tạm thời chưa trả lời được. Bạn có thể xem nguồn liên quan hoặc liên hệ bộ phận chăm sóc khách hàng.": "GreenAssistant cannot answer right now. You can open the related source or contact customer service.",
+  "trả về. Frontend không thể tự mở rộng phạm vi.": [
+    "trả về. Giao diện không thể tự mở rộng phạm vi.",
+    "return. App cannot expand the range on its own."
+  ],
+  "Trách nhiệm & lịch sử căn": [
+    "Trách nhiệm và lịch sử căn hộ",
+    "responsibilities and history bases"
+  ],
+  "Trạng thái": "Status",
+  "Tranh chấp": "Controversy",
+  "Trao đổi": "Exchange",
+  "Trao đổi & phản hồi": [
+    "Trao đổi và phản hồi",
+    "Exchange and Respond"
+  ],
+  "Trân trọng, Ban quản lý GreenCity.": "Regards, the GreenCity management office.",
+  "Trên 90 ngày": "Over 90 days.",
+  "Trợ lý hỗ trợ GreenCity": "GreenCity Support Assistant",
+  "Trung bình": "Medium",
+  "Trước": "Front",
+  "trước khi tiếp tục.": "Before we continue.",
+  "Trưởng kỹ thuật": "Engineering supervisor",
+  "Tuyến": "Line",
+  "Tư cách đăng ký đã kết thúc.": "You are no longer eligible for this registration.",
+  "Tỷ lệ": "Rate",
+  "Tỷ lệ sở hữu": "Owners rate",
+  "Unit ID": [
+    "Mã căn hộ",
+    "Apartment identifier"
+  ],
+  "Ước tính kỳ đầy đủ": "A full estimate of the time",
+  "Ưu tiên": "Priority",
+  "Vai trò": "Role",
+  "Vận hành": "Performance",
+  "Vận hành & nguồn lực": [
+    "Vận hành và nguồn lực",
+    "Performance and Resources"
+  ],
+  "Vật tư": "Materials",
+  "Vật tư & vị trí kho": [
+    "Vật tư và vị trí kho",
+    "Property and Archived Positions"
+  ],
+  "Version phí": "Version",
+  "Về không gian của tôi": [
+    "Về trang tổng quan",
+    "Go to overview"
+  ],
+  "Vệ sinh": "Cleaning staff",
+  "Vệ sinh & an ninh": [
+    "Vệ sinh và an ninh",
+    "Toilet and Security"
+  ],
+  "Vi phạm & giải trình": [
+    "Vi phạm và giải trình",
+    "Trespasses and Resolutions"
+  ],
+  "Vị trí": "Organisation",
+  "Vị trí khai thác": "Pioneering Position",
+  "Vị trí lưu": "Save Position",
+  "vụ": "The case.",
+  "WO": [
+    "phiếu giao việc",
+    "WO"
+  ],
+  "Work Order": [
+    "phiếu giao việc",
+    "Work Order"
+  ],
+  "Work Orders": [
+    "Các phiếu giao việc",
+    "Work orders"
+  ],
+  "Xác minh & giao nhận": [
+    "Xác minh và giao nhận",
+    "Confirm and conscript"
+  ],
+  "Xác minh & thời hạn": [
+    "Xác minh và thời hạn",
+    "Confirmation & Timeout"
+  ],
+  "Xác nhận": "Confirmation",
+  "Xác nhận email": [
+    "Xác nhận thư điện tử",
+    "Confirm email"
+  ],
+  "Xác nhận tiếp nhận": "Confirmation",
+  "Xe & thẻ": [
+    "Xe và thẻ",
+    "Cars & Tags"
+  ],
+  "Xem": "View",
+  "Xem chỉ tiêu & chi tiết": [
+    "Xem chỉ tiêu và chi tiết",
+    "View quotas and details"
+  ],
+  "Xem công việc quá hạn": "View overdue work",
+  "Xem tác động & công bố biểu phí": [
+    "Xem tác động và công bố biểu phí",
+    "View impacts and releases of fees"
+  ],
+  "Xóa lịch sử trò chuyện của site hiện tại? Thao tác này không thể hoàn tác.": [
+    "Xóa lịch sử trò chuyện của khu đô thị hiện tại? Thao tác này không thể hoàn tác.",
+    "Delete the current Urban Area conversation history? This operation cannot be completed."
+  ],
+  "Xử lý": "Processing",
+  "Yêu cầu": "Requirements",
+  "Yêu cầu & kỹ thuật": [
+    "Yêu cầu và kỹ thuật",
+    "Requirement and Engineering"
+  ],
+  "Yêu cầu bổ sung": "Plugin Requests",
+  "Yêu cầu CSKH quá hạn SLA": [
+    "Yêu cầu chăm sóc khách hàng quá hạn thời hạn xử lý",
+    "Customer Support request expired SLA"
+  ],
+  "Yêu cầu dịch vụ": "Service requests",
+  "Yêu cầu dịch vụ đúng phạm vi dữ liệu": [
+    "Theo dõi yêu cầu dịch vụ trong phạm vi được giao",
+    "Track service requests in your assigned area"
+  ],
+  "Yêu cầu dịch vụ trong site": [
+    "Yêu cầu dịch vụ trong khu đô thị",
+    "Services Required in Urban Area"
+  ],
+  "Yêu cầu khôi phục": "Recovery Requests",
+  "Yêu cầu vi phạm SLA": [
+    "Yêu cầu vi phạm thời hạn xử lý",
+    "SLA breach request"
+  ],
+  "Loại thiết bị": "Asset type",
+  "Mức ưu tiên cao": "High priority",
+  "Phản ánh này không còn đủ điều kiện để đóng theo liên kết trùng.": "This report is no longer eligible for duplicate closure.",
+  "Chỉ được đóng phản ánh trùng sau khi phản ánh gốc đã đóng.": "Close the duplicate only after the main report is closed.",
+  "Cần giải quyết khiếu nại trước khi đóng phản ánh trùng.": "Resolve the complaint before closing the duplicate report.",
+  "Nhập kết quả riêng gửi cư dân của phản ánh trùng.": "Enter a separate outcome for the resident who submitted the duplicate report.",
+  "Lập phiếu giao việc trên phản ánh gốc đã liên kết.": "Create the work order on the linked main report.",
+  "Chọn phản ánh": "Select report",
+  "Gỡ liên kết": "Unlink",
+  "Phiếu bảo trì đang hoãn đến thời điểm đã duyệt.": "The work order is deferred until the approved time.",
+  "Chuyên môn của phiếu đã thay đổi. Cần cấp lại phân công.": "The required qualification has changed. The work must be reassigned.",
+  "Mã kỹ năng phải thuộc danh mục đang có hiệu lực của tòa nhà.": "The skill code must be in the building's active catalog.",
+  "Kỹ năng gốc không còn trong hồ sơ nhân sự.": "The original skill is no longer in the staff profile.",
+  "Chỉ đối chiếu kỹ năng nhập tự do với mã đang có hiệu lực.": "Map only free-text skills to an active code.",
+  "Chưa tạo được bản nháp. Bạn vẫn có thể viết phản hồi trực tiếp.": "Unable to create a draft. You can still write a reply directly.",
+  "Gợi ý phân loại chưa được bật.": "Triage suggestions are disabled.",
+  "Tạm thời chưa lấy được gợi ý. Bạn vẫn có thể phân loại yêu cầu thủ công.": "A suggestion is temporarily unavailable. You can still triage the request manually.",
+  "Chưa tới": "Upcoming",
+  "Kỹ thuật": "Technical",
+  "Bộ phận xử lý": "Handling department",
+  "CSKH xử lý trực tiếp": "CSKH direct handling",
+  "Dịch tự động": "Translate",
+  "Xem trước bản dịch": "Preview translation",
+  "Bản dịch tự động hỗ trợ giao tiếp; vui lòng đối chiếu nội dung gốc khi xác nhận chi phí hoặc cam kết.": "Automated translation assists communication; verify against the original text for fees or commitments.",
+  "Phản ánh đã quá hạn cam kết xử lý (SLA).": "Request has exceeded its SLA deadline.",
+  "Đang có hồ sơ khiếu nại dịch vụ mở.": "An open service complaint case exists.",
+  "Cư dân đã gửi đề nghị xem lại kết quả xử lý trước đó.": "Resident requested a recheck of the previous resolution.",
+  "Hồ sơ đang trong lượt yêu cầu bộ phận xử lý lại.": "Request is currently undergoing department rework.",
+  "Mức độ ưu tiên của phản ánh là Khẩn cấp (URGENT).": "Request priority is Urgent (URGENT).",
+  "Nội dung trao đổi của cư dân có dấu hiệu bức xúc cao.": "Resident messages show signs of strong frustration.",
+  "Cư dân phản ánh tình trạng kéo dài hoặc sốt ruột chờ xử lý.": "Resident reported a prolonged issue or impatience waiting for resolution.",
+  "Tính năng dịch tự động hiện chưa được bật.": "Automated translation is currently disabled.",
+  "Tạm thời chưa dịch được nội dung này. Bạn vẫn có thể xem nguyên bản.": "Translation is temporarily unavailable. You can still view the original text.",
+  "Tạm thời chưa dịch được bản xem trước. Bạn vẫn có thể gửi nội dung gốc.": "Translation preview is temporarily unavailable. You can still send the original text.",
+  "Nội dung gốc đã thay đổi. Hãy tải lại rồi thử lại.": "The source text has changed. Reload and try again.",
+  "Phát hiện {0} → {1}.": "Detected {0} → {1}.",
+  "Trò chuyện nhanh GreenAssistant": "Quick chat GreenAssistant",
+  "Mở phân hệ liên quan": "Open related section",
+  "Kiểm tra công nợ căn hộ": "Check unit balance & invoices",
+  "Trợ lý hội thoại đa bước hiện chưa được bật.": "Multi-step AI chat workflow is currently disabled.",
+  "Đề xuất này đã được xử lý hoặc không còn hiệu lực.": "This proposal has already been processed or is no longer active.",
+  "Xác nhận tạo yêu cầu": "Confirm & create request",
+  "Hủy đề xuất": "Cancel proposal",
+  "Đã hủy đề xuất": "Proposal cancelled",
+  "Chờ xác nhận": "Approval requested",
+  "Đã cấu hình": "Configured",
+  "Trợ lý": "Assistant",
+  "Mở Hệ thống kết nối": "Open Integrations",
+  "Chuyển chốt kỳ": "Start closing",
+  "Chốt kỳ": "Close period",
+  "Số dư tiền thừa khả dụng": "Available overpayment balance",
+  "Số dư tiền thừa": "Overpayment credits",
+  "Tạo mã thanh toán theo lựa chọn": "Generate QR for selected payment",
+  "Lưu & trình duyệt ngay": "Save & submit for approval",
+  "Tất cả tòa nhà": "All buildings",
+  "Nhóm tuổi nợ": "Aging bucket",
+  "Tất cả nhóm tuổi nợ": "All aging buckets",
+  "Tìm căn hộ / hóa đơn": "Search apartment / invoice",
+  "· Tiền thừa chưa bù trừ: {0}": "· Unapplied overpayment credit: {0}",
+  "Danh sách công nợ phải thu": "Open accounts receivable",
+  "Chọn theo dõi": "Select for follow-up",
+  "Bù trừ & trình duyệt": "Offset & submit",
+  "Không có hóa đơn khớp bộ lọc đang chọn.": "No open invoices match the selected filters.",
+  "Khoản tiền thừa đã có đề nghị bù trừ đang xử lý. Hãy mở hồ sơ hiện có.": "An overpayment credit offset proposal is already in progress. Open the existing record.",
+  "Số tiền thanh toán vượt tổng số còn phải trả của hóa đơn đã chọn.": "Payment amount exceeds the total remaining balance of the selected invoices.",
+  "Hóa đơn không còn số tiền phải thanh toán.": "The selected invoice no longer has an open balance to pay.",
+  "Phân bổ & trình duyệt": "Allocate & submit",
+  "Tự động gắn mã khớp chuẩn": "Auto-match unambiguous receipts",
+  "Đã tự động gắn {0} khoản thu khớp chuẩn (bỏ qua {1} khoản cần kiểm tra thủ công).": "Auto-matched {0} unambiguous receipts (skipped {1} requiring manual review).",
+  "Xuất Excel (.xlsx)": "Export Excel (.xlsx)",
+  "Xuất CSV": "Export CSV",
+  "Nhắc nợ tự động hàng loạt": "Automated batch debt reminders",
+  "Giãn cách chống nhắc trùng (ngày)": "Anti-spam cooldown (days)",
+  "Xem trước lô nhắc nợ": "Preview batch reminders",
+  "Giãn cách chống nhắc trùng phải là số nguyên từ 0 đến 90 ngày.": "Anti-spam cooldown must be an integer between 0 and 90 days.",
+  "· Thiếu căn cứ chịu phí: {0}.": "· Missing liability snapshot: {0}.",
+  "Quản trị hệ thống": "System Administrator",
+  "Báo cáo điều hành": "Executive report",
+  "Đối soát khoản thu chưa gắn": "Reconcile unmatched receipts",
+  "Ca trực của tôi": "My security shifts"
+}

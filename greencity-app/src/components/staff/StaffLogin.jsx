@@ -3,11 +3,22 @@ import { LanguageSelect, ThemeToggle } from '../../preferences/Preferences.jsx';
 import React, { useEffect, useState } from 'react';
 import { AlertCircle, ArrowRight, Building2, Eye, EyeOff, ShieldCheck, LockKeyhole, LoaderCircle, Monitor, Info } from 'lucide-react';
 import { GreenCityMark } from '../GreenCityLogo';
-import { clearApartmentLink, initialApartmentLink, initialRegistrationActivation, ResidentRegistrationActivation, ResidentRegistrationForm, ResidentRegistrationTracking } from '../ResidentRegistration';
-import { initialStaffActivation, StaffInvitationActivation, initialMerchantActivation, MerchantInvitationActivation } from '../StaffProvisioningPanel';
+import { LazySection, lazyNamed } from '../LazySection';
+import {
+  clearApartmentLink,
+  initialApartmentLink,
+  initialMerchantActivation,
+  initialRegistrationActivation,
+  initialStaffActivation,
+} from '../../data/activationLinks';
 import './staff.css';
-const RecoveryForm = React.lazy(() => import('../PortalExtraPanels').then(module => ({ default: module.RecoveryForm })));
-const InvitationActivationForm = React.lazy(() => import('../OperationalWorkspacePanel').then(module => ({ default: module.InvitationActivationForm })));
+const ResidentRegistrationForm = lazyNamed(() => import('../ResidentRegistration'), 'ResidentRegistrationForm');
+const ResidentRegistrationTracking = lazyNamed(() => import('../ResidentRegistration'), 'ResidentRegistrationTracking');
+const ResidentRegistrationActivation = lazyNamed(() => import('../ResidentRegistration'), 'ResidentRegistrationActivation');
+const StaffInvitationActivation = lazyNamed(() => import('../StaffProvisioningPanel'), 'StaffInvitationActivation');
+const MerchantInvitationActivation = lazyNamed(() => import('../StaffProvisioningPanel'), 'MerchantInvitationActivation');
+const RecoveryForm = lazyNamed(() => import('../PortalExtraPanels'), 'RecoveryForm');
+const InvitationActivationForm = lazyNamed(() => import('../OperationalWorkspacePanel'), 'InvitationActivationForm');
 
 export function StaffLogin({ client, onLogin, notice = '', error = null, isLoading = false }) {
   const [username, setUsername] = useState('');
@@ -103,16 +114,18 @@ export function StaffLogin({ client, onLogin, notice = '', error = null, isLoadi
       </form>
       <button type="button" className="button-text staff-login-help" aria-expanded={help} onClick={() => setHelp(!help)}>{copyText("Cần hỗ trợ đăng nhập?")}</button>
       {help && <p className="context-note">{copyText("Liên hệ quản trị viên của Ban quản lý nếu không đăng nhập được. Không gửi mật khẩu qua kênh hỗ trợ.")}</p>}
-      {help && client && <React.Suspense fallback={<p role="status">{copyText("Đang mở hỗ trợ tài khoản…")}</p>}><RecoveryForm client={client} /><InvitationActivationForm client={client} /></React.Suspense>}
+      {help && client && <LazySection resetKey="login-help" fallback={<p role="status">{copyText("Đang mở hỗ trợ tài khoản…")}</p>}><RecoveryForm client={client} /><InvitationActivationForm client={client} /></LazySection>}
       <p className="staff-login-disclaimer"><Info size={15} aria-hidden="true" /><span>{copyText("Bạn không thể chọn hoặc thay đổi vai trò tại màn hình này. Quyền truy cập được xác nhận sau khi đăng nhập.")}</span></p>
       </>}
-      {screen === 'register' && <ResidentRegistrationForm client={client} apartmentCode={apartmentCode || ''} />}
-      {screen === 'track' && <ResidentRegistrationTracking client={client} onActivate={identifier => {
-        setActivation({ identifier }); setScreen('activate');
-      }} />}
-      {screen === 'activate' && <ResidentRegistrationActivation client={client} initial={activation} />}
-      {screen === 'merchant-activate' && <MerchantInvitationActivation client={client} initial={merchantActivation} />}
-      {screen === 'staff-activate' && <StaffInvitationActivation client={client} initial={staffActivation} />}
+      {screen !== 'login' && <LazySection resetKey={screen} fallback={<p role="status">{copyText("Đang tải màn hình…")}</p>}>
+        {screen === 'register' && <ResidentRegistrationForm client={client} apartmentCode={apartmentCode || ''} />}
+        {screen === 'track' && <ResidentRegistrationTracking client={client} onActivate={identifier => {
+          setActivation({ identifier }); setScreen('activate');
+        }} />}
+        {screen === 'activate' && <ResidentRegistrationActivation client={client} initial={activation} />}
+        {screen === 'merchant-activate' && <MerchantInvitationActivation client={client} initial={merchantActivation} />}
+        {screen === 'staff-activate' && <StaffInvitationActivation client={client} initial={staffActivation} />}
+      </LazySection>}
       {client && <nav className="registration-login-actions" aria-label={copyText('Tài khoản cư dân')}>
         {screen !== 'login' && <button type="button" className="button-text" onClick={() => {
           setActivation(null);

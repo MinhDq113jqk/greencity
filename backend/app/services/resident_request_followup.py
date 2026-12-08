@@ -1,7 +1,8 @@
 from datetime import UTC
 from uuid import UUID
 
-from sqlalchemy import and_, cast, or_, select, String
+from sqlalchemy import and_, cast, or_, select, String, tuple_
+from sqlalchemy.orm import aliased
 
 from app.core.exceptions import AppError
 from app.core.policy import context_for_account
@@ -136,6 +137,65 @@ def open_request_complaints(row):
     )
 
 
+def has_open_request_complaint(model=ServiceRequest, *, tenant_id: UUID | None = None, site_id: UUID | None = None):
+    conds = [
+        CaseRecord.status != 'CLOSED',
+        CaseRecord.source_service_request_id.is_not(None),
+        CaseRecord.building_id.is_not(None),
+    ]
+    if tenant_id is not None:
+        conds.append(CaseRecord.tenant_id == tenant_id)
+    if site_id is not None:
+        conds.append(CaseRecord.site_id == site_id)
+    return tuple_(
+        model.id,
+        model.tenant_id,
+        model.site_id,
+        model.building_id,
+    ).in_(
+        select(
+            CaseRecord.source_service_request_id,
+            CaseRecord.tenant_id,
+            CaseRecord.site_id,
+            CaseRecord.building_id,
+        ).where(*conds)
+    )
+
+
+def latest_recheck_subquery(*, tenant_id: UUID | None = None, site_id: UUID | None = None):
+    conds = [
+        AuditEvent.event_type == RECHECK_EVENT,
+        AuditEvent.resource_type == 'ServiceRequest',
+        AuditEvent.resource_id.is_not(None),
+        AuditEvent.site_id.is_not(None),
+    ]
+    if tenant_id is not None:
+        conds.append(AuditEvent.tenant_id == tenant_id)
+    if site_id is not None:
+        conds.append(AuditEvent.site_id == site_id)
+    return (
+        select(
+            AuditEvent.tenant_id.label('tenant_id'),
+            AuditEvent.site_id.label('site_id'),
+            AuditEvent.resource_id.label('sr_id'),
+            AuditEvent.action.label('action'),
+            AuditEvent.created_at.label('created_at'),
+            AuditEvent.after_data['message_id'].as_string().label('message_id_str'),
+            AuditEvent.after_data['work_order_id'].as_string().label('work_order_id_str'),
+        )
+        .where(*conds)
+        .distinct(AuditEvent.tenant_id, AuditEvent.site_id, AuditEvent.resource_id)
+        .order_by(
+            AuditEvent.tenant_id,
+            AuditEvent.site_id,
+            AuditEvent.resource_id,
+            AuditEvent.after_data['version'].as_integer().desc(),
+            AuditEvent.id,
+        )
+        .subquery()
+    )
+
+
 def recheck_redispatch_needed():
     linked_order = latest_recheck_value(AuditEvent.after_data['work_order_id'].as_string())
     return and_(
@@ -149,11 +209,46 @@ def recheck_redispatch_needed():
     )
 
 
-def recheck_needs_staff():
-    latest = latest_recheck_value(AuditEvent.action)
-    return or_(latest == 'request_recheck',
-               and_(latest == 'accept_recheck', ServiceRequest.status == 'IN_PROGRESS'),
-               recheck_redispatch_needed())
+def recheck_needs_staff(*, tenant_id: UUID | None = None, site_id: UUID | None = None):
+    sr_sub = aliased(ServiceRequest)
+    lr = latest_recheck_subquery(tenant_id=tenant_id, site_id=site_id)
+    wo_cancelled = (
+        select(WorkOrder.id)
+        .where(
+            WorkOrder.service_request_id == sr_sub.id,
+            WorkOrder.tenant_id == sr_sub.tenant_id,
+            WorkOrder.site_id == sr_sub.site_id,
+            WorkOrder.building_id == sr_sub.building_id,
+            cast(WorkOrder.id, String) == lr.c.work_order_id_str,
+            WorkOrder.status == 'CANCELLED',
+        )
+        .correlate(sr_sub, lr)
+        .exists()
+    )
+    matching = (
+        select(sr_sub.id, sr_sub.tenant_id, sr_sub.site_id)
+        .select_from(lr)
+        .join(
+            sr_sub,
+            and_(
+                sr_sub.id == lr.c.sr_id,
+                sr_sub.tenant_id == lr.c.tenant_id,
+                sr_sub.site_id == lr.c.site_id,
+            ),
+        )
+        .where(
+            or_(
+                lr.c.action == 'request_recheck',
+                and_(lr.c.action == 'accept_recheck', sr_sub.status == 'IN_PROGRESS'),
+                and_(
+                    sr_sub.status.in_(('IN_PROGRESS', 'RESOLVED')),
+                    lr.c.work_order_id_str.is_not(None),
+                    wo_cancelled,
+                ),
+            )
+        )
+    )
+    return tuple_(ServiceRequest.id, ServiceRequest.tenant_id, ServiceRequest.site_id).in_(matching)
 
 
 def resident_recheck_view(session, context, row):

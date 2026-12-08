@@ -1,0 +1,7 @@
+# [QD-0412] Quy định cấp phép vận hành kinh doanh nội khu, danh bạ và bình chọn tiện ích
+Điều 1 Điều kiện niêm yết trên Danh bạ tiện ích thương mại cư dân
+Cơ sở kinh doanh nội khu chỉ được hiển thị trên Danh bạ tiện ích của Cổng Cư dân khi đã được Giám đốc phê duyệt trạng thái Đang hoạt động, bật cờ cho phép hiển thị danh bạ và toàn bộ giấy phép chuyên ngành bắt buộc đều đã được xác minh còn hiệu lực, không bị thu hồi hoặc cách ly tệp chứng từ. Ngay tại thời điểm bất kỳ giấy phép bắt buộc nào hết hạn, hệ thống tự động ẩn cơ sở khỏi Danh bạ cư dân mà không cần chờ tác vụ quét cuối ngày.
+Điều 2 Yêu cầu giấy phép chuyên ngành theo nhóm ngành hoạt động
+Mọi cơ sở thương mại nội khu bắt buộc có Giấy chứng nhận đăng ký doanh nghiệp hoặc hộ kinh doanh đúng địa điểm và hồ sơ PCCC theo quy mô mặt bằng. Cơ sở ẩm thực F&B có chế biến nhiệt tại chỗ bắt buộc có Giấy chứng nhận đủ điều kiện an toàn thực phẩm và hệ thống bẫy tách mỡ; nhà thuốc bắt buộc có chứng nhận đạt chuẩn GPP còn hạn; phòng tập Gym bắt buộc có lớp sàn giảm chấn đảm bảo độ ồn truyền âm kết cấu không vượt quá 55 dBA.
+Điều 3 Quy trình cư dân đề xuất mở tiện ích mới và nguyên tắc bình chọn
+Cư dân có quyền chủ sở hữu, người thuê hợp lệ hoặc người được ủy quyền còn hiệu lực có thể gửi đề xuất mở mới loại hình tiện ích thương mại còn thiếu theo tòa nhà và tham gia bình chọn ủng hộ theo nguyên tắc mỗi căn hộ tính tối đa 01 phiếu ủng hộ. Khi một đề xuất đạt mốc khảo sát từ 20 căn hộ ủng hộ trở lên trong cùng tòa nhà, Phòng Kinh doanh đưa loại hình đó vào danh mục ưu tiên mời gọi khách thuê mặt bằng.

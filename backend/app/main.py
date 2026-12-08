@@ -1,5 +1,7 @@
+import asyncio
 import logging
-from contextlib import AsyncExitStack, asynccontextmanager
+import threading
+from contextlib import AsyncExitStack, asynccontextmanager, suppress
 
 import httpx
 from fastapi import FastAPI
@@ -46,6 +48,7 @@ from app.middleware.correlation_id import CorrelationMiddleware
 from app.schemas.errors import ERROR_RESPONSES
 from app.services.gemini_client import GeminiClient
 from app.services.local_assistant_client import LocalAssistantClient
+from app.services.summary_cache import ScopedSummaryCache
 
 
 def create_app(settings: Settings | None = None, database: Database | None = None) -> FastAPI:
@@ -72,7 +75,36 @@ def create_app(settings: Settings | None = None, database: Database | None = Non
                         local_http, vision_port=settings.assistant_vision_port, vision_model=settings.assistant_vision_model,
                         vision_timeout=settings.assistant_vision_timeout_seconds,
                     )
-                yield
+                if app.middleware_stack is None:
+                    app.middleware_stack = app.build_middleware_stack()
+                warmup_scope = {"type": "http", "path": "/api/v1/__warmup__", "method": "GET", "root_path": ""}
+                for route in app.router.routes:
+                    route.matches(warmup_scope)
+                warm_stop = threading.Event()
+                warm_task: asyncio.Task | None = None
+                warm_probe_task: asyncio.Task | None = None
+                if hasattr(app.state, "local_assistant_client") and app.state.local_assistant_client is not None:
+                    warm_probe_task = asyncio.create_task(app.state.local_assistant_client.warm_probe())
+                if settings.assistant_knowledge_enabled:
+                    from app.services.hybrid_rag import load_guides_for_warmup, warm_knowledge_from_guides
+
+                    detached_guides = load_guides_for_warmup(app.state.database)
+                    if detached_guides:
+                        warm_task = asyncio.create_task(
+                            asyncio.to_thread(warm_knowledge_from_guides, detached_guides, warm_stop)
+                        )
+                        app.state.knowledge_warm_task = warm_task
+                try:
+                    yield
+                finally:
+                    warm_stop.set()
+                    if warm_probe_task is not None and not warm_probe_task.done():
+                        warm_probe_task.cancel()
+                        with suppress(asyncio.CancelledError, Exception):
+                            await warm_probe_task
+                    if warm_task is not None:
+                        with suppress(asyncio.CancelledError, Exception):
+                            await warm_task
         finally:
             if database is None:
                 app.state.database.close()
@@ -88,6 +120,7 @@ def create_app(settings: Settings | None = None, database: Database | None = Non
     app = FastAPI(title="GreenCity API", version="0.1.0", lifespan=lifespan,
                   responses=ERROR_RESPONSES)
     app.state.settings = settings
+    app.state.summary_cache = ScopedSummaryCache()
     register_exception_handlers(app)
     app.include_router(health_router, prefix="/api/v1")
     from app.api.auth import router as auth_router
@@ -151,6 +184,8 @@ def create_app(settings: Settings | None = None, database: Database | None = Non
     @app.middleware("http")
     async def private_api_response_headers(request, call_next):
         response = await call_next(request)
+        if request.method not in ("GET", "HEAD", "OPTIONS") and response.status_code < 400:
+            app.state.summary_cache.clear()
         path = request.url.path
         if (path == "/api/v1/auth" or path.startswith("/api/v1/auth/")
                 or path == "/api/v1/assistant" or path.startswith("/api/v1/assistant/")
