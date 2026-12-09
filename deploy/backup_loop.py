@@ -106,17 +106,27 @@ def create_backup(database_url: str, backup_root: Path = BACKUP_ROOT,
             env=client_env, check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
             timeout=3600,
         )
+        evidence_file_count = 0
         with tarfile.open(staged_evidence, "w:gz") as archive:
             if evidence_root.exists():
+                resolved_evidence_root = evidence_root.resolve()
                 for path in sorted(evidence_root.rglob("*")):
-                    if path.is_file():
-                        archive.add(path, arcname=path.relative_to(evidence_root).as_posix(), recursive=False)
+                    if path.is_symlink() or not path.is_file():
+                        continue
+                    resolved_file = path.resolve()
+                    try:
+                        resolved_file.relative_to(resolved_evidence_root)
+                    except ValueError:
+                        continue
+                    archive.add(resolved_file, arcname=path.relative_to(evidence_root).as_posix(), recursive=False)
+                    evidence_file_count += 1
 
         artifacts = {
             "database_dump": {"name": staged_dump.name, "size_bytes": staged_dump.stat().st_size,
                               "sha256": _file_sha256(staged_dump)},
             "private_evidence": {"name": staged_evidence.name, "size_bytes": staged_evidence.stat().st_size,
-                                 "sha256": _file_sha256(staged_evidence)},
+                                 "sha256": _file_sha256(staged_evidence),
+                                 "file_count": evidence_file_count},
         }
         manifest = {
             "format_version": 1,
@@ -135,6 +145,7 @@ def create_backup(database_url: str, backup_root: Path = BACKUP_ROOT,
         return {"status": "PASS", "backup_id": backup_id,
                 "database_bytes": artifacts["database_dump"]["size_bytes"],
                 "evidence_bytes": artifacts["private_evidence"]["size_bytes"],
+                "evidence_file_count": evidence_file_count,
                 "manifest": str(final_paths[-1])}
     finally:
         service_temp.cleanup()
@@ -146,7 +157,67 @@ def create_backup(database_url: str, backup_root: Path = BACKUP_ROOT,
         stage.rmdir()
 
 
-def main() -> int:
+def verify_backup(manifest_path: Path) -> dict[str, object]:
+    resolved_manifest = manifest_path.resolve()
+    backup_root = resolved_manifest.parent
+    manifest = json.loads(resolved_manifest.read_text(encoding="utf-8"))
+    if manifest.get("format_version") != 1:
+        raise ValueError("unsupported backup manifest format")
+    artifacts = manifest.get("artifacts")
+    if not isinstance(artifacts, dict):
+        raise ValueError("backup manifest is missing artifacts")
+
+    verified_evidence_files = 0
+    for key in ("database_dump", "private_evidence"):
+        meta = artifacts.get(key)
+        if not isinstance(meta, dict):
+            raise ValueError(f"backup manifest is missing {key}")
+        name = meta.get("name")
+        if not isinstance(name, str) or not name or "/" in name or "\\" in name or ".." in name:
+            raise ValueError(f"unsafe artifact filename for {key}")
+        artifact_path = (backup_root / name).resolve()
+        if artifact_path.parent != backup_root or not artifact_path.is_file():
+            raise ValueError(f"missing artifact for {key}")
+        if artifact_path.stat().st_size != meta.get("size_bytes"):
+            raise ValueError(f"artifact size mismatch for {key}")
+        if _file_sha256(artifact_path) != meta.get("sha256"):
+            raise ValueError(f"artifact checksum mismatch for {key}")
+        if key == "private_evidence":
+            with tarfile.open(artifact_path, "r:gz") as archive:
+                members = archive.getmembers()
+                for member in members:
+                    member_path = Path(member.name)
+                    if (
+                        not member.isfile()
+                        or member.issym()
+                        or member.islnk()
+                        or member_path.is_absolute()
+                        or ".." in member_path.parts
+                    ):
+                        raise ValueError("unsafe member in private evidence archive")
+                    verified_evidence_files += 1
+            expected_count = meta.get("file_count")
+            if expected_count is not None and verified_evidence_files != expected_count:
+                raise ValueError("private evidence archive file count mismatch")
+
+    return {
+        "status": "PASS",
+        "backup_id": manifest.get("backup_id"),
+        "evidence_file_count": verified_evidence_files,
+        "manifest": str(resolved_manifest),
+    }
+
+
+def main(argv: list[str] | None = None) -> int:
+    args = sys.argv[1:] if argv is None else argv
+    if len(args) == 2 and args[0] == "--verify":
+        try:
+            report = verify_backup(Path(args[1]))
+            print(json.dumps(report, sort_keys=True), flush=True)
+            return 0
+        except Exception as exc:
+            print(json.dumps({"status": "FAILED", "error": type(exc).__name__}), flush=True)
+            return 1
     try:
         retention_days = int(os.getenv("BACKUP_RETENTION_DAYS", ""))
         interval_seconds = int(os.getenv("BACKUP_INTERVAL_SECONDS", ""))

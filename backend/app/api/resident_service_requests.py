@@ -58,6 +58,17 @@ from app.services.resident_request_followup import (
     RECHECK_EVENT, previous_request_results, published_request_result, published_result_photo,
     resident_recheck_view, resident_request_ownership,
 )
+from app.schemas.repair_appointments import (
+    AppointmentView,
+    ResidentAppointmentConfirmInput,
+    ResidentAppointmentRescheduleInput,
+)
+from app.services.repair_appointments import (
+    appointment_view_for_request,
+    appointment_views_by_request,
+    confirm_resident_appointment,
+    request_resident_reschedule,
+)
 from app.services.sad_work import work_order_assignment_pending
 
 
@@ -262,8 +273,20 @@ def list_resident_service_requests(
         records = session.scalars(select(ServiceRequest).where(*conditions).order_by(
             ServiceRequest.created_at.desc(), ServiceRequest.id.desc(),
         ).offset((page - 1) * page_size).limit(page_size)).all()
+        appointments = appointment_views_by_request(
+            session,
+            current_user.tenant_id,
+            current_user.assert_active_site(),
+            [record.id for record in records],
+            include_resident_identity=True,
+        )
+        items = []
+        for record in records:
+            item = _view(record)
+            item.repair_appointment = appointments.get(record.id)
+            items.append(item)
         return ResidentServiceRequestListResponse(
-            items=[_view(record) for record in records], page=page, page_size=page_size, total=total,
+            items=items, page=page, page_size=page_size, total=total,
         )
 
 
@@ -337,6 +360,7 @@ def get_resident_service_request(
         record = _resident_request(session, current_user, request_id)
         result = _view(record)
         result.resident_recheck = resident_recheck_view(session, current_user, record)
+        result.repair_appointment = appointment_view_for_request(session, record, include_resident_identity=True)
         published = published_request_result(session, current_user, record)
         if published is not None:
             result.resident_result = ResidentRequestResult(**published)
@@ -368,6 +392,104 @@ def get_resident_service_request(
         else:
             result.technical_stage = "PROCESSING"
         return result
+
+
+@router.post("/resident/service-requests/{request_id}/appointment/confirm", response_model=AppointmentView)
+def confirm_resident_service_request_appointment(
+    request: Request,
+    request_id: UUID,
+    body: ResidentAppointmentConfirmInput,
+    current_user: UserContext = Depends(get_current_user_context),
+    idempotency_key: str = Header(..., alias="Idempotency-Key"),
+):
+    payload = {"request_id": str(request_id), **body.model_dump(mode="json")}
+    with request.app.state.database.get_session() as session:
+        safe_key = _lock_idempotency(
+            session, current_user, operation="resident-service-request.appointment.confirm", key=idempotency_key,
+        )
+        replay = idempotency_replay(
+            session, current_user, operation="resident-service-request.appointment.confirm", key=safe_key, payload=payload,
+        )
+        if replay is not None:
+            record = _resident_request(session, current_user, request_id)
+            view = appointment_view_for_request(session, record, include_resident_identity=True)
+            if view is None:
+                raise scope_not_found()
+            return view
+        record = _resident_request(session, current_user, request_id, lock=True)
+        appointment = confirm_resident_appointment(
+            session,
+            current_user,
+            request,
+            record,
+            expected_version=body.expected_version,
+            note=body.note,
+        )
+        remember_idempotency(
+            session,
+            current_user,
+            operation="resident-service-request.appointment.confirm",
+            key=safe_key,
+            payload=payload,
+            resource_type="ServiceRequestAppointment",
+            resource_id=appointment.id,
+            response_status=200,
+        )
+        session.commit()
+        view = appointment_view_for_request(session, record, include_resident_identity=True)
+        if view is None:
+            raise scope_not_found()
+        return view
+
+
+@router.post("/resident/service-requests/{request_id}/appointment/reschedule", response_model=AppointmentView)
+def reschedule_resident_service_request_appointment(
+    request: Request,
+    request_id: UUID,
+    body: ResidentAppointmentRescheduleInput,
+    current_user: UserContext = Depends(get_current_user_context),
+    idempotency_key: str = Header(..., alias="Idempotency-Key"),
+):
+    payload = {"request_id": str(request_id), **body.model_dump(mode="json")}
+    with request.app.state.database.get_session() as session:
+        safe_key = _lock_idempotency(
+            session, current_user, operation="resident-service-request.appointment.reschedule", key=idempotency_key,
+        )
+        replay = idempotency_replay(
+            session, current_user, operation="resident-service-request.appointment.reschedule", key=safe_key, payload=payload,
+        )
+        if replay is not None:
+            record = _resident_request(session, current_user, request_id)
+            view = appointment_view_for_request(session, record, include_resident_identity=True)
+            if view is None:
+                raise scope_not_found()
+            return view
+        record = _resident_request(session, current_user, request_id, lock=True)
+        appointment = request_resident_reschedule(
+            session,
+            current_user,
+            request,
+            record,
+            expected_version=body.expected_version,
+            preferred_starts_at=body.preferred_starts_at,
+            preferred_ends_at=body.preferred_ends_at,
+            reason=body.reason,
+        )
+        remember_idempotency(
+            session,
+            current_user,
+            operation="resident-service-request.appointment.reschedule",
+            key=safe_key,
+            payload=payload,
+            resource_type="ServiceRequestAppointment",
+            resource_id=appointment.id,
+            response_status=200,
+        )
+        session.commit()
+        view = appointment_view_for_request(session, record, include_resident_identity=True)
+        if view is None:
+            raise scope_not_found()
+        return view
 
 
 @router.post('/resident/service-requests/{request_id}/recheck', status_code=201)

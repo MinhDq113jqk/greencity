@@ -10,11 +10,11 @@ export const StatusBadge = ({ task }) => <span className={`status-badge status-$
 const errorCopy = error => {
   if (error?.code === 'ERR-SCOPE-NOTFOUND') return {
     title: 'Chưa xác định được phạm vi dữ liệu',
-    message: 'Máy chủ không tìm thấy site hoặc tòa nhà mà phiên hiện tại được phép xem. Hãy liên hệ quản trị viên nếu lỗi tiếp diễn.',
+    message: 'Không tìm thấy khu đô thị hoặc tòa nhà trong phạm vi của bạn. Hãy liên hệ quản trị viên nếu lỗi tiếp diễn.',
   };
   if (error?.code === 'ERR-NETWORK') return {
     title: 'Mất kết nối tới máy chủ',
-    message: 'Danh sách chưa được cập nhật. Kiểm tra mạng hoặc trạng thái backend rồi thử lại.',
+    message: 'Không tải được danh sách. Vui lòng kiểm tra kết nối và thử lại.',
   };
   return { title: 'Không tải được danh sách yêu cầu', message: error?.message || 'Máy chủ chưa thể trả dữ liệu. Vui lòng thử lại.' };
 };
@@ -99,7 +99,7 @@ export function TasksDesktopView({
       {loading && <div className="request-state request-loading" role="status"><LoaderCircle className="request-spinner" size={20} aria-hidden="true" /><span>{copyText("Đang tải yêu cầu đúng phạm vi…")}</span></div>}
       {error && <div className="request-state request-error" role="alert"><AlertCircle size={22} aria-hidden="true" /><div><strong>{copyText(errorMessage.title)}</strong><p>{copyText(errorMessage.message)}</p>{error.correlationId && <small>{phrase("Mã đối chiếu: {0}", error.correlationId)}</small>}</div><button className="button-secondary" type="button" onClick={onRetry}><RefreshCw size={16} aria-hidden="true" />{copyText("Thử lại")}</button></div>}
 
-      {!loading && !error && filtered.length === 0 && <div className="empty-state"><ListFilter size={30} aria-hidden="true" /><h2>{hasFilters ? copyText("Không có yêu cầu phù hợp") : copyText("Chưa có yêu cầu trong phạm vi")}</h2><p>{hasFilters ? copyText("Thử đổi từ khóa hoặc xóa bộ lọc. Bộ lọc trạng thái được áp dụng tại máy chủ.") : copyText("Khi có yêu cầu thuộc site hoặc tòa nhà được cấp, danh sách sẽ xuất hiện tại đây.")}</p>{hasFilters && <button className="button-secondary" onClick={reset}>{copyText("Hiển thị tất cả yêu cầu")}</button>}</div>}
+      {!loading && !error && filtered.length === 0 && <div className="empty-state"><ListFilter size={30} aria-hidden="true" /><h2>{hasFilters ? copyText("Không có yêu cầu phù hợp") : copyText("Chưa có yêu cầu trong phạm vi")}</h2><p>{hasFilters ? copyText("Thử đổi từ khóa hoặc xóa bộ lọc. Bộ lọc trạng thái được áp dụng tại máy chủ.") : copyText("Khi có yêu cầu thuộc khu đô thị hoặc tòa nhà được phân công, danh sách sẽ xuất hiện tại đây.")}</p>{hasFilters && <button className="button-secondary" onClick={reset}>{copyText("Hiển thị tất cả yêu cầu")}</button>}</div>}
 
       {filtered.length > 0 && viewMode === 'workflow' && (
         <WorkflowMonitorView
@@ -114,7 +114,7 @@ export function TasksDesktopView({
 
       {filtered.length > 0 && viewMode === 'table' && <div className="table-scroll" role="region" aria-label={copyText("Bảng yêu cầu dịch vụ, có thể cuộn ngang")} tabIndex={0}>
         <table className="tasks-table"><caption className="sr-only">{copyText("Yêu cầu dịch vụ trong phạm vi phiên hiện tại")}</caption>
-          <thead><tr><th scope="col">{copyText("Yêu cầu / Vị trí")}</th><th scope="col">{copyText("Trạng thái")}</th><th scope="col">{copyText("Ưu tiên")}</th><th scope="col">{copyText("Thời điểm tạo")}</th><th scope="col" aria-sort={sort === 'asc' ? 'ascending' : 'descending'}><button onClick={() => set({ sort: sort === 'asc' ? 'desc' : 'asc' })}>{copyText("SLA / Hạn xử lý ")}{sort === 'asc' ? <ArrowDown size={14} aria-hidden="true" /> : <ArrowUp size={14} aria-hidden="true" />}</button></th><th scope="col"><span className="sr-only">{copyText("Thao tác")}</span></th></tr></thead>
+          <thead><tr><th scope="col">{copyText("Yêu cầu / Vị trí")}</th><th scope="col">{copyText("Trạng thái")}</th><th scope="col">{copyText("Ưu tiên")}</th><th scope="col">{copyText("Thời điểm tạo")}</th><th scope="col" aria-sort={sort === 'asc' ? 'ascending' : 'descending'}><button onClick={() => set({ sort: sort === 'asc' ? 'desc' : 'asc' })}>{copyText("Hạn xử lý ")}{sort === 'asc' ? <ArrowDown size={14} aria-hidden="true" /> : <ArrowUp size={14} aria-hidden="true" />}</button></th><th scope="col"><span className="sr-only">{copyText("Thao tác")}</span></th></tr></thead>
           <tbody>{filtered.map(task => <tr key={task.recordId}>
             <td><button className="task-title" onClick={() => onSelectTask(task)}>{task.title}</button><p className="task-meta"><span>{task.id}</span> · {task.location}{task.routingDepartmentLabel && <> · <span className={`wf-dept-badge is-${String(task.routingDepartment || 'technical').toLowerCase()}`}>{copyText(task.routingDepartmentLabel)}</span></>}</p></td>
             <td><StatusBadge task={task} /></td><td><span className={`priority-badge priority-${String(task.priority).toLowerCase()}`}>{copyText(task.priorityLabel)}</span></td><td>{task.createdAt}</td><td className={task.isOverdue ? 'deadline-overdue' : ''}>{task.isOverdue && <span className="sr-only">{copyText("Đã quá hạn. ")}</span>}{task.deadline}</td>

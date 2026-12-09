@@ -103,7 +103,7 @@ const response = (payload, status = 200, headers = {}) => ({
     await page.getByRole('button', { name: 'Kiểm tra dữ liệu', exact: true }).click();
     await page.getByText('INVALID_FLOOR', { exact: true }).waitFor();
     check('preview surfaces row-level error returned by the API');
-    await page.getByRole('button', { name: 'Áp dụng vào database', exact: true }).click();
+    await page.getByRole('button', { name: 'Lưu vào hệ thống', exact: true }).click();
     await page.getByText('Đã nhập 1 dòng.', { exact: true }).waitFor();
     check('success notice appears only after API apply response');
     const errorDownload = page.waitForEvent('download');

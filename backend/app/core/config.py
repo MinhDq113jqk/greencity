@@ -34,6 +34,10 @@ class Settings(BaseSettings):
     # Required by the HTTP app; migration/probe commands need only DB config.
     secret_key: SecretStr | None = None
     gemini_api_key: SecretStr | None = None
+    support_calls_enabled: bool = False
+    support_call_stun_urls: list[str] = Field(default_factory=list)
+    support_call_turn_urls: list[str] = Field(default_factory=list)
+    support_call_turn_secret: SecretStr | None = None
     # Provider use is held off until quota, budget, and retention policy is approved.
     assistant_enabled: bool = False
     assistant_triage_enabled: bool = False
@@ -112,6 +116,7 @@ class Settings(BaseSettings):
     smtp_password: SecretStr | None = None
     smtp_from_email: str = ""
     smtp_timeout_seconds: int = Field(default=15, ge=1, le=30)
+    appointment_reminder_lead_minutes: int = Field(default=60, ge=5, le=1440)
 
     @property
     def summary_cache_ttl_seconds(self) -> int:

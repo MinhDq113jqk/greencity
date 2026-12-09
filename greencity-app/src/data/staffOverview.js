@@ -191,3 +191,57 @@ export const staffOverviews = {
     outcomes: { patrols_completed: 'Lượt tuần tra đã hoàn thành' },
   },
 };
+
+export const staffPriorityLegend = [
+  ['Quá hạn', 'Hồ sơ đã vượt quá thời hạn cam kết xử lý, cần ưu tiên hoàn tất ngay.'],
+  ['Khẩn', 'Yêu cầu được đánh dấu mức ưu tiên khẩn cấp vì ảnh hưởng trực tiếp tới an toàn hoặc sinh hoạt.'],
+  ['Mở hồ sơ', 'Bấm trực tiếp để mở đúng hồ sơ cần xử lý; khi quay lại, bộ lọc hiện tại vẫn được giữ nguyên.'],
+];
+
+export const staffQuickstartGuides = {
+  cskh: [
+    ['Phản ánh sự cố và Hồ sơ đăng ký', 'Phản ánh dùng cho sự cố kỹ thuật, vệ sinh, an ninh cần xử lý; Hồ sơ đăng ký dùng cho thủ tục cư trú, tạm vắng, cải tạo hoặc ủy quyền.'],
+    ['Chờ bổ sung', 'Trạng thái khi đã nhắn cư dân gửi thêm thông tin hoặc ảnh; mở hồ sơ để xem trao đổi và theo dõi phản hồi.'],
+    ['Cần xem lại', 'Cư dân báo sự cố vẫn chưa dứt điểm sau khi đã có kết quả; cần kiểm tra và chuyển điều phối lại nếu xác nhận còn lỗi.'],
+  ],
+  technical_lead: [
+    ['Phiếu công việc kỹ thuật', 'Lệnh giao việc tách từ phản ánh cư dân hoặc lịch bảo trì định kỳ để phân cho từng kỹ thuật viên.'],
+    ['Chờ kỹ thuật viên nhận', 'Phiếu đã phân công nhưng người thực hiện chưa xác nhận tiếp nhận trên ứng dụng.'],
+    ['Chờ nghiệm thu', 'Kỹ thuật viên đã gửi báo cáo và ảnh kết quả; trưởng kỹ thuật kiểm tra đạt yêu cầu trước khi công bố cho cư dân.'],
+  ],
+  technician: [
+    ['Tiếp nhận phân công', 'Xác nhận nhận phiếu mới để hệ thống chuyển trạng thái sang đang chuẩn bị xử lý.'],
+    ['Cập nhật hiện trường và gửi nghiệm thu', 'Ghi nhận tiến độ, tải ảnh trước và sau khi sửa để trưởng kỹ thuật kiểm tra nghiệm thu.'],
+    ['Tạm dừng xử lý', 'Chỉ dùng khi đang chờ vật tư, chờ hẹn lại với cư dân hoặc chờ điều kiện thi công.'],
+  ],
+  accountant: [
+    ['Kỳ kế toán (Đang mở → Đang chốt kỳ → Đã chốt)', 'Kỳ đang mở dùng để ghi nhận phí và thu tiền; chuyển sang đang chốt kỳ để rà soát trước khi khóa sổ chính thức.'],
+    ['Phân bổ khoản thu', 'Gắn số tiền cư dân đã nộp vào từng hóa đơn còn nợ; công nợ chỉ giảm sau khi đề nghị phân bổ được duyệt và ghi nhận.'],
+    ['Tiền thừa và Tiền cọc', 'Tiền nộp thừa được tách riêng để bù trừ hóa đơn kỳ sau hoặc hoàn lại; tiền cọc giữ làm bảo đảm riêng cho thuê, cải tạo hoặc đặt tiện ích.'],
+  ],
+  cleaning: [
+    ['Việc cần làm lại', 'Hạng mục chưa đạt tiêu chuẩn kiểm tra, cần ưu tiên hoàn thiện và chụp ảnh xác nhận lại trước.'],
+    ['Bắt đầu và nộp kết quả', 'Xác nhận bắt đầu đúng giờ ca, đánh dấu hoàn thành từng hạng mục và gửi kết quả chờ nghiệm thu.'],
+    ['Kiểm tra lịch cá nhân', 'Xem trước khu vực và khung giờ trực trong ngày để chủ động phân bổ dụng cụ.'],
+  ],
+  security: [
+    ['Lượt tuần tra', 'Danh sách các điểm cần đi kiểm tra theo lịch trực và ghi nhận bất thường ngay tại điểm trực.'],
+    ['Sự cố an ninh và phòng cháy chữa cháy', 'Ưu tiên mở hồ sơ, ghi nhận diễn biến và thông báo ngay cho bộ phận liên quan khi phát sinh.'],
+    ['Bưu phẩm và thi công thương mại', 'Bàn giao bưu phẩm đúng mã nhận tại sảnh và đối chiếu thẻ nhân sự, lịch thi công của các cửa hàng nội khu.'],
+  ],
+  director: [
+    ['Nguyên tắc hai người duyệt', 'Mọi bản tính phí, điều chỉnh công nợ và hoàn tiền đều do kế toán lập và người duyệt độc lập phê duyệt trước khi thực hiện.'],
+    ['Phê duyệt thương mại', 'Kiểm tra hồ sơ pháp lý cơ sở kinh doanh, giấy phép thi công mặt bằng và quyết định tạm đình chỉ khi vi phạm.'],
+    ['Theo dõi tổng thể', 'Ưu tiên xử lý các mục gắn nhãn Quá hạn, Khẩn hoặc sự cố an ninh trọng yếu ngay tại bảng Cần xử lý trước.'],
+  ],
+  admin: [
+    ['Duyệt nhân sự và nội quy', 'Kiểm soát hồ sơ cấp tài khoản nhân viên, phân quyền theo khu đô thị và nội quy vận hành trước khi công bố.'],
+    ['Xác minh đăng ký và khôi phục tài khoản', 'Đối chiếu thông tin căn hộ trước khi duyệt liên kết cư dân hoặc khôi phục quyền đăng nhập.'],
+    ['Kiểm tra dấu hiệu truy cập', 'Rà soát các cảnh báo đăng nhập bất thường để kịp thời khóa hoặc xác minh tài khoản.'],
+  ],
+  commercial_manager: [
+    ['Thẩm định cơ sở và giấy phép', 'Kiểm tra hồ sơ đăng ký hộ kinh doanh và hạn hiệu lực của các giấy phép chuyên ngành trước khi trình duyệt.'],
+    ['Thi công mặt bằng', 'Theo dõi hồ sơ thiết kế, phối hợp bộ phận kỹ thuật kiểm tra hệ thống điện nước, phòng cháy và kế toán xác nhận tiền cọc.'],
+    ['Thẻ nhân sự và đề xuất tiện ích', 'Duyệt cấp thẻ ra vào cho nhân viên cửa hàng và tổng hợp ý kiến khảo sát tiện ích từ cư dân.'],
+  ],
+};

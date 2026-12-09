@@ -219,10 +219,10 @@ async function openAs(browser, role) {
     await director.page.getByLabel('Tiêu đề').fill('Phát hiện người lạ tại tầng hầm');
     await director.page.getByLabel('Mô tả').fill('Bảo vệ phát hiện người lạ ở khu vực kỹ thuật.');
     await director.page.getByRole('button', { name: 'Gửi sự cố' }).click();
-    await director.page.getByText('Đã lập sự cố và escalation nếu mức độ cao.', { exact: true }).waitFor();
+    await director.page.getByText('Đã ghi nhận sự cố và chuyển cấp xử lý nếu ở mức độ cao.', { exact: true }).waitFor();
     check('high severity incident creates both security and director escalations', incidents[0].escalations.length === 2);
-    await director.page.getByRole('button', { name: 'Xác nhận director' }).click();
-    await director.page.getByText('Đã acknowledgement escalation.', { exact: true }).waitFor();
+    await director.page.getByRole('button', { name: 'Xác nhận Giám đốc' }).click();
+    await director.page.getByText('Đã xác nhận tiếp nhận chuyển cấp.', { exact: true }).waitFor();
     const incidentPanel = director.page.getByLabel('Sự cố an ninh và PCCC');
     await incidentPanel.getByLabel('Bằng chứng / ghi chú').fill('Đã kiểm tra camera và vị trí hiện trường.');
     await incidentPanel.getByRole('button', { name: 'Thêm bằng chứng' }).click();
@@ -239,8 +239,8 @@ async function openAs(browser, role) {
     await director.context.close();
 
     const security = await openAs(browser, 'security'); opened.push(security);
-    await security.page.getByRole('button', { name: 'Xác nhận security' }).click();
-    await security.page.getByText('Đã acknowledgement escalation.', { exact: true }).waitFor();
+    await security.page.getByRole('button', { name: 'Xác nhận An ninh' }).click();
+    await security.page.getByText('Đã xác nhận tiếp nhận chuyển cấp.', { exact: true }).waitFor();
     check('Security account acknowledges its own escalation target', Boolean(incidents[0].escalations.find(item => item.target_role === 'security').acknowledgement));
     await security.context.close();
 

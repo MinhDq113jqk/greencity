@@ -1,7 +1,7 @@
 from app.services.sad_completion import capture_sla, end_sla_pauses, sla_deadline, sla_is_paused
 from app.services.sad_work import next_code, prepare_direct_assignment, work_order_assignment_pending
 import hashlib
-from datetime import timedelta
+from datetime import date, timedelta
 from pathlib import Path
 from typing import get_args
 from uuid import UUID, uuid4
@@ -43,6 +43,7 @@ from app.schemas.r2 import (
     ReasonCommand,
     RoutingDepartment,
     ServiceRequestClose,
+    ServiceRequestAttachmentView,
     ServiceRequestCreate,
     ServiceRequestFormBuilding,
     ServiceRequestFormCategory,
@@ -73,6 +74,7 @@ from app.services.r2 import (
     complete_maintenance,
     emit,
     idempotency_replay,
+    lock_idempotency_key,
     lock_work_order_and_request,
     recalculate_request_state,
     remember_idempotency,
@@ -121,6 +123,21 @@ from app.services.work_order_dispatch import (
     add_dispatch_recommendations, dispatch_decision_evidence, dispatch_metrics, displayed_recommendations,
     make_dispatch_preview, work_deadline, work_order_context_query,
 )
+from app.schemas.repair_appointments import (
+    AppointmentAvailabilityResponse,
+    AppointmentCancelInput,
+    AppointmentProposeInput,
+    AppointmentView,
+)
+from app.services.repair_appointments import (
+    APPOINTMENT_AUDIT_LABELS,
+    appointment_view_for_request,
+    appointment_views_by_request,
+    assert_staff_can_manage_appointment,
+    build_appointment_availability,
+    cancel_appointment,
+    propose_or_update_appointment,
+)
 from app.services.work_order_skills import SKILL_SNAPSHOT, SKILL_SOURCE, current_work_order_skill, work_order_skill_fields
 
 router = APIRouter(tags=["R2 service and work orders"])
@@ -150,6 +167,7 @@ WORKFLOW_AUDIT_EVENT_LABELS = {
     "WorkOrderReopened": "Mở lại phiếu công việc",
     "WorkOrderClosed": "Đóng phiếu công việc",
     "ServiceRequestClosed": "Công bố kết quả và đóng yêu cầu",
+    **APPOINTMENT_AUDIT_LABELS,
 }
 WORKFLOW_SAFE_REASON_EVENTS = frozenset({
     "WorkOrderReworkRequested",
@@ -157,6 +175,10 @@ WORKFLOW_SAFE_REASON_EVENTS = frozenset({
     "WorkOrderReopened",
     "ServiceRequestDuplicateLinkChanged",
     "ServiceRequestDepartmentReworkRequested",
+    "RepairAppointmentProposed",
+    "RepairAppointmentUpdated",
+    "RepairAppointmentRescheduleRequested",
+    "RepairAppointmentCancelled",
 })
 WORK_ORDER_PRIORITY_RANK = {
     "ON_HOLD": 0,
@@ -582,6 +604,13 @@ def list_service_requests(
             offers_by_order_id = {}
 
         default_offer = {"assignment_pending": False, "assignment_needs_redispatch": False}
+        appointments_by_request = appointment_views_by_request(
+            session,
+            current_user.tenant_id,
+            current_user.assert_active_site(),
+            [record.id for record, _, _, _ in rows],
+            include_resident_identity=_can_read_resident_identity(current_user),
+        )
         items = []
         for record, building, unit, category in rows:
             req_orders = orders_by_request.get(record.id, [])
@@ -603,6 +632,7 @@ def list_service_requests(
                 scored.sort(key=lambda item: item[0])
                 _, primary_order, primary_offer = scored[0]
             routing = extract_routing(record)
+            appointment = appointments_by_request.get(record.id)
             items.append(ServiceRequestListItem(
                 id=record.id,
                 code=record.code,
@@ -632,6 +662,9 @@ def list_service_requests(
                 routing_note=routing["routing_note"],
                 routing_result_summary=routing["routing_result_summary"],
                 routing_rework_reason=routing["routing_rework_reason"],
+                repair_appointment_status=appointment.status if appointment is not None else None,
+                repair_appointment_starts_at=appointment.starts_at if appointment is not None else None,
+                repair_appointment_ends_at=appointment.ends_at if appointment is not None else None,
                 version=record.version,
             ))
 
@@ -825,7 +858,141 @@ def get_service_request(request: Request, request_id: UUID,
             )
             if result.resident_recheck:
                 result.request_location = _request_location(session, record)
+        result.repair_appointment = appointment_view_for_request(
+            session,
+            record,
+            include_resident_identity=_can_read_resident_identity(current_user),
+        )
         return result
+
+
+@router.get("/service-requests/{request_id}/appointment-availability", response_model=AppointmentAvailabilityResponse)
+def get_service_request_appointment_availability(
+    request: Request,
+    response: Response,
+    request_id: UUID,
+    day: date = Query(...),
+    staff_id: UUID | None = Query(default=None),
+    current_user: UserContext = Depends(get_current_user_context),
+):
+    with request.app.state.database.get_session() as session:
+        record = scoped_service_request(session, current_user, request_id)
+        _assert_request_view(session, current_user, record)
+        result = build_appointment_availability(session, current_user, record, day=day, staff_id=staff_id)
+    response.headers["Cache-Control"] = "private, no-store"
+    return result
+
+
+@router.post("/service-requests/{request_id}/appointment", response_model=AppointmentView)
+def propose_service_request_appointment(
+    request: Request,
+    request_id: UUID,
+    body: AppointmentProposeInput,
+    current_user: UserContext = Depends(get_current_user_context),
+    idempotency_key: str = Header(..., alias="Idempotency-Key"),
+):
+    payload = {"request_id": str(request_id), **body.model_dump(mode="json")}
+    with request.app.state.database.get_session() as session:
+        safe_key = lock_idempotency_key(
+            session, current_user, operation="service-request.appointment.propose", key=idempotency_key,
+        )
+        replay = idempotency_replay(
+            session, current_user, operation="service-request.appointment.propose", key=safe_key, payload=payload,
+        )
+        if replay is not None:
+            record = scoped_service_request(session, current_user, request_id)
+            assert_staff_can_manage_appointment(
+                session, current_user, record, assigned_staff_id=body.assigned_staff_id,
+            )
+            view = appointment_view_for_request(
+                session, record, include_resident_identity=_can_read_resident_identity(current_user),
+            )
+            if view is None:
+                raise scope_not_found()
+            return view
+        record = scoped_service_request(session, current_user, request_id, lock=True)
+        appointment = propose_or_update_appointment(
+            session,
+            current_user,
+            request,
+            record,
+            assigned_staff_id=body.assigned_staff_id,
+            starts_at=body.starts_at,
+            ends_at=body.ends_at,
+            work_order_id=body.work_order_id,
+            note=body.note,
+            expected_version=body.expected_version,
+        )
+        remember_idempotency(
+            session,
+            current_user,
+            operation="service-request.appointment.propose",
+            key=safe_key,
+            payload=payload,
+            resource_type="ServiceRequestAppointment",
+            resource_id=appointment.id,
+            response_status=200,
+        )
+        session.commit()
+        view = appointment_view_for_request(
+            session, record, include_resident_identity=_can_read_resident_identity(current_user),
+        )
+        if view is None:
+            raise scope_not_found()
+        return view
+
+
+@router.post("/service-requests/{request_id}/appointment/cancel", response_model=AppointmentView)
+def cancel_service_request_appointment(
+    request: Request,
+    request_id: UUID,
+    body: AppointmentCancelInput,
+    current_user: UserContext = Depends(get_current_user_context),
+    idempotency_key: str = Header(..., alias="Idempotency-Key"),
+):
+    payload = {"request_id": str(request_id), **body.model_dump(mode="json")}
+    with request.app.state.database.get_session() as session:
+        safe_key = lock_idempotency_key(
+            session, current_user, operation="service-request.appointment.cancel", key=idempotency_key,
+        )
+        replay = idempotency_replay(
+            session, current_user, operation="service-request.appointment.cancel", key=safe_key, payload=payload,
+        )
+        if replay is not None:
+            record = scoped_service_request(session, current_user, request_id)
+            assert_staff_can_manage_appointment(session, current_user, record)
+            view = appointment_view_for_request(
+                session, record, include_resident_identity=_can_read_resident_identity(current_user),
+            )
+            if view is None:
+                raise scope_not_found()
+            return view
+        record = scoped_service_request(session, current_user, request_id, lock=True)
+        appointment = cancel_appointment(
+            session,
+            current_user,
+            request,
+            record,
+            expected_version=body.expected_version,
+            reason=body.reason,
+        )
+        remember_idempotency(
+            session,
+            current_user,
+            operation="service-request.appointment.cancel",
+            key=safe_key,
+            payload=payload,
+            resource_type="ServiceRequestAppointment",
+            resource_id=appointment.id,
+            response_status=200,
+        )
+        session.commit()
+        view = appointment_view_for_request(
+            session, record, include_resident_identity=_can_read_resident_identity(current_user),
+        )
+        if view is None:
+            raise scope_not_found()
+        return view
 
 
 @router.get("/service-requests/{request_id}/duplicate-suggestions", response_model=DuplicateSuggestions)
@@ -919,6 +1086,38 @@ def get_recheck_photo(request: Request, request_id: UUID, attachment_id: UUID,
         if recheck is None or recheck.photo_id != attachment_id:
             raise scope_not_found()
         return _recheck_photo_response(session, current_user, request, row.id, row.building_id, attachment_id)
+
+
+@router.get("/service-requests/{request_id}/evidence", response_model=list[ServiceRequestAttachmentView])
+def list_service_request_evidence(
+    request: Request,
+    request_id: UUID,
+    current_user: UserContext = Depends(get_current_user_context),
+):
+    with request.app.state.database.get_session() as session:
+        record = scoped_service_request(session, current_user, request_id)
+        _assert_request_view(session, current_user, record)
+        attachments = session.scalars(select(Attachment).where(
+            Attachment.service_request_id == record.id,
+            *current_user.scope_conditions(Attachment),
+            Attachment.building_id == record.building_id,
+            Attachment.is_quarantined.is_(False),
+            Attachment.mime_type.in_(("image/png", "image/jpeg")),
+        ).order_by(Attachment.created_at.asc(), Attachment.id.asc())).all()
+        return [ServiceRequestAttachmentView.model_validate(attachment) for attachment in attachments]
+
+
+@router.get("/service-requests/{request_id}/evidence/{attachment_id}/content", response_class=FileResponse)
+def download_service_request_evidence(
+    request: Request,
+    request_id: UUID,
+    attachment_id: UUID,
+    current_user: UserContext = Depends(get_current_user_context),
+):
+    with request.app.state.database.get_session() as session:
+        record = scoped_service_request(session, current_user, request_id)
+        _assert_request_view(session, current_user, record)
+        return _recheck_photo_response(session, current_user, request, record.id, record.building_id, attachment_id)
 
 
 def _recheck_photo_response(session, context, request, request_id, building_id, attachment_id):

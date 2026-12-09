@@ -87,6 +87,13 @@ const HTTP_ERRORS = {
 };
 const SERVER_ERROR = ['Không thể hoàn tất yêu cầu. Vui lòng thử lại.', 'Unable to complete the request. Please try again.'];
 const API_ERRORS = {
+  'ERR-SUPPORT-DUTY': ['Hãy bắt đầu ca trực để tiếp nhận và trả lời.', 'Start your shift to pick up conversations and reply.'],
+  'ERR-SUPPORT-CALL-UNAVAILABLE': ['Cần nhân viên đang phụ trách để gọi thoại.', 'A support agent must be assigned before you can call.'],
+  'ERR-SUPPORT-CALL-BUSY': ['Đang có cuộc gọi khác. Hãy tiếp tục nhắn tin hoặc thử lại sau.', 'Another call is in progress. Keep chatting or try again later.'],
+  'ERR-SUPPORT-CALL-STATE': ['Lời mời gọi không còn hiệu lực.', 'The call invitation is no longer available.'],
+  'ERR-SUPPORT-CAPACITY': ['Bạn đã nhận đủ số cuộc trò chuyện trong ca.', 'You have reached your active conversation limit.'],
+  'ERR-SUPPORT-CLOSED': ['Cuộc trò chuyện đã kết thúc.', 'This conversation has ended.'],
+  'ERR-SUPPORT-RATE-LIMIT': ['Bạn đang gửi tin nhắn hoặc mở cuộc trò chuyện quá nhanh. Vui lòng đợi ít giây rồi thử lại.', 'You are sending messages or starting conversations too quickly. Please wait a moment and try again.'],
   'ERR-NETWORK': ['Không thể kết nối. Vui lòng kiểm tra mạng và thử lại.', 'Unable to connect. Check your connection and try again.'],
   'ERR-SCOPE-NOTFOUND': HTTP_ERRORS[404],
   'ERR-INVALID-RESPONSE': ['Không thể đọc phản hồi từ máy chủ.', 'The server response could not be read.'],
@@ -104,6 +111,13 @@ const API_ERRORS = {
   'ERR-ASSISTANT-WORKFLOW-DISABLED': ['Trợ lý hội thoại đa bước hiện chưa được bật.', 'Multi-step AI chat workflow is currently disabled.'],
   'ERR-ASSISTANT-WORKFLOW-UNAVAILABLE': ['Trợ lý hội thoại đa bước tạm thời chưa phản hồi được.', 'Multi-step AI chat workflow is temporarily unavailable.'],
   'ERR-ASSISTANT-CHECKPOINT-STALE': ['Đề xuất này đã được xử lý hoặc không còn hiệu lực.', 'This proposal has already been processed or is no longer active.'],
+  'ERR-APPOINTMENT-CONFLICT': ['Nhân viên đã có lịch bận trong khung giờ này. Vui lòng chọn giờ khác hoặc nhân viên khác.', 'This staff member already has a conflict during that time slot. Choose another slot or technician.'],
+  'ERR-APPOINTMENT-UNIT-CONFLICT': ['Căn hộ đã có lịch sửa chữa khác trùng khung giờ này. Vui lòng chọn khung giờ khác.', 'This apartment already has another repair appointment during that time slot. Choose another time.'],
+  'ERR-APPOINTMENT-TIME': ['Khung giờ hẹn không hợp lệ. Vui lòng kiểm tra giờ bắt đầu và giờ kết thúc.', 'The appointment time window is invalid. Check the start and end times.'],
+  'ERR-APPOINTMENT-DURATION': ['Thời lượng mỗi khung giờ hẹn cần từ 15 phút đến 8 giờ.', 'Each appointment slot must be between 15 minutes and 8 hours long.'],
+  'ERR-APPOINTMENT-UNIT-REQUIRED': ['Phản ánh này không gắn với căn hộ cụ thể nên chưa thể hẹn lịch vào căn hộ.', 'This request is not tied to a specific apartment, so an in-unit appointment cannot be scheduled.'],
+  'ERR-APPOINTMENT-TECHNICAL-ONLY': ['Tính năng hẹn lịch hiện chỉ áp dụng cho phản ánh sửa chữa kỹ thuật trong căn hộ.', 'Repair appointments currently apply only to in-unit technical maintenance requests.'],
+  'ERR-APPOINTMENT-STAFF-INVALID': ['Nhân viên được chọn không thuộc phạm vi tòa nhà của phản ánh này.', 'The selected staff member is not assigned to this request building.'],
 };
 
 export function errorMessage(error) {

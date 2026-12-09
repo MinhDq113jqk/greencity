@@ -103,6 +103,33 @@ class UserContext:
                      and (grant.building_id == building_id
                           or (grant.building_id is None and grant.role not in BUILDING_UNIT_ROLES)))
 
+    def has_site_wide_role(self, *required_roles: str) -> bool:
+        allowed = frozenset(required_roles)
+        return any(
+            grant.role in allowed
+            and grant.building_id is None
+            and grant.role not in BUILDING_UNIT_ROLES
+            for grant in self.role_grants
+        )
+
+    def assert_site_wide_role(self, *required_roles: str) -> None:
+        self.assert_role(*required_roles)
+        self.assert_active_site()
+        if not self.has_site_wide_role(*required_roles):
+            raise scope_not_found()
+
+    def building_ids_for(self, *required_roles: str) -> tuple[UUID, ...] | None:
+        self.assert_role(*required_roles)
+        self.assert_active_site()
+        if self.has_site_wide_role(*required_roles):
+            return None
+        allowed = frozenset(required_roles)
+        return tuple(dict.fromkeys(
+            grant.building_id
+            for grant in self.role_grants
+            if grant.role in allowed and grant.building_id is not None
+        ))
+
     def assert_building_role(self, building_id: UUID, *required_roles: str) -> None:
         self.assert_active_site()
         self.assert_role(*required_roles)
@@ -333,3 +360,10 @@ def get_current_user_context(
         request.state.auth_session_id = auth_session.id
     request.state.user_id = str(context.account_id)
     return context
+
+
+def reload_current_user_context(request: Request) -> UserContext:
+    override = request.app.dependency_overrides.get(get_current_user_context)
+    if override is not None:
+        return override()
+    return get_current_user_context(request, request.headers.get("Authorization"))

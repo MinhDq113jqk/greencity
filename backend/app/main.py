@@ -23,6 +23,9 @@ from app.api.resident_billing import router as resident_billing_router
 from app.api.resident_notifications import router as resident_notifications_router
 from app.api.observability import router as observability_router
 from app.api.portal import router as portal_router
+from app.api.realtime import router as realtime_router
+from app.api.support_chat import router as support_chat_router
+from app.api.support_calls import router as support_calls_router
 from app.api.portal_registrations import router as portal_registrations_router
 from app.api.portal_finance import router as portal_finance_router
 from app.api.property import router as property_router
@@ -48,6 +51,7 @@ from app.middleware.correlation_id import CorrelationMiddleware
 from app.schemas.errors import ERROR_RESPONSES
 from app.services.gemini_client import GeminiClient
 from app.services.local_assistant_client import LocalAssistantClient
+from app.services.realtime_events import BROKER_OVERRIDE_KEY, RealtimeEventBroker
 from app.services.summary_cache import ScopedSummaryCache
 
 
@@ -83,6 +87,7 @@ def create_app(settings: Settings | None = None, database: Database | None = Non
                 warm_stop = threading.Event()
                 warm_task: asyncio.Task | None = None
                 warm_probe_task: asyncio.Task | None = None
+                reminder_task: asyncio.Task | None = None
                 if hasattr(app.state, "local_assistant_client") and app.state.local_assistant_client is not None:
                     warm_probe_task = asyncio.create_task(app.state.local_assistant_client.warm_probe())
                 if settings.assistant_knowledge_enabled:
@@ -94,10 +99,44 @@ def create_app(settings: Settings | None = None, database: Database | None = Non
                             asyncio.to_thread(warm_knowledge_from_guides, detached_guides, warm_stop)
                         )
                         app.state.knowledge_warm_task = warm_task
+                if settings.app_env != "test":
+                    async def appointment_reminder_loop():
+                        from app.services.repair_appointments import dispatch_due_appointment_reminders
+
+                        def run_once():
+                            for _ in range(5):
+                                with app.state.database.get_session() as session:
+                                    session.info[BROKER_OVERRIDE_KEY] = app.state.realtime_broker
+                                    sent = dispatch_due_appointment_reminders(
+                                        session,
+                                        lead_minutes=settings.appointment_reminder_lead_minutes,
+                                    )
+                                    if sent > 0:
+                                        session.commit()
+                                    if sent < 100:
+                                        break
+
+                        delay_seconds = 30
+                        while True:
+                            await asyncio.sleep(delay_seconds)
+                            delay_seconds = 300
+                            try:
+                                await asyncio.to_thread(run_once)
+                            except asyncio.CancelledError:
+                                raise
+                            except Exception:
+                                logging.getLogger("greencity").warning("appointment_reminder_tick_failed")
+
+                    reminder_task = asyncio.create_task(appointment_reminder_loop())
                 try:
                     yield
                 finally:
                     warm_stop.set()
+                    app.state.realtime_broker.close_all()
+                    if reminder_task is not None and not reminder_task.done():
+                        reminder_task.cancel()
+                        with suppress(asyncio.CancelledError, Exception):
+                            await reminder_task
                     if warm_probe_task is not None and not warm_probe_task.done():
                         warm_probe_task.cancel()
                         with suppress(asyncio.CancelledError, Exception):
@@ -117,10 +156,19 @@ def create_app(settings: Settings | None = None, database: Database | None = Non
         handler = logging.StreamHandler()
         handler.setFormatter(logging.Formatter("%(levelname)s %(message)s"))
         logger.addHandler(handler)
-    app = FastAPI(title="GreenCity API", version="0.1.0", lifespan=lifespan,
-                  responses=ERROR_RESPONSES)
+    is_prod = settings.app_env == "production"
+    app = FastAPI(
+        title="GreenCity API",
+        version="0.1.0",
+        lifespan=lifespan,
+        responses=ERROR_RESPONSES,
+        docs_url=None if is_prod else "/docs",
+        redoc_url=None if is_prod else "/redoc",
+        openapi_url=None if is_prod else "/openapi.json",
+    )
     app.state.settings = settings
     app.state.summary_cache = ScopedSummaryCache()
+    app.state.realtime_broker = RealtimeEventBroker()
     register_exception_handlers(app)
     app.include_router(health_router, prefix="/api/v1")
     from app.api.auth import router as auth_router
@@ -145,6 +193,9 @@ def create_app(settings: Settings | None = None, database: Database | None = Non
     app.include_router(cleaning_request_evidence_router, prefix="/api/v1")
     app.include_router(work_order_skills_router, prefix="/api/v1")
     app.include_router(resident_service_requests_router, prefix="/api/v1")
+    app.include_router(realtime_router, prefix="/api/v1")
+    app.include_router(support_chat_router, prefix="/api/v1")
+    app.include_router(support_calls_router, prefix="/api/v1")
     app.include_router(resident_billing_router, prefix="/api/v1")
     app.include_router(resident_notifications_router, prefix="/api/v1")
     app.include_router(resident_registration_router, prefix="/api/v1")
@@ -184,15 +235,13 @@ def create_app(settings: Settings | None = None, database: Database | None = Non
     @app.middleware("http")
     async def private_api_response_headers(request, call_next):
         response = await call_next(request)
-        if request.method not in ("GET", "HEAD", "OPTIONS") and response.status_code < 400:
-            app.state.summary_cache.clear()
         path = request.url.path
-        if (path == "/api/v1/auth" or path.startswith("/api/v1/auth/")
-                or path == "/api/v1/assistant" or path.startswith("/api/v1/assistant/")
-                or path == "/api/v1/ai/translate" or path.startswith("/api/v1/ai/translate/")
-                or path == "/api/v1/portal" or path.startswith("/api/v1/portal/")
-                or path == "/api/v1/commercial" or path.startswith("/api/v1/commercial/")
-                or path == "/api/v1/resident" or path.startswith("/api/v1/resident/")):
+        if (
+            request.method not in ("GET", "HEAD", "OPTIONS") and response.status_code < 400
+            and not path.startswith("/api/v1/support-chat/")
+        ):
+            app.state.summary_cache.clear()
+        if path == "/api" or path.startswith("/api/"):
             response.headers["Cache-Control"] = "private, no-store"
             response.headers["Pragma"] = "no-cache"
             response.headers["Expires"] = "0"

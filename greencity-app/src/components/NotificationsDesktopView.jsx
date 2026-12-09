@@ -2,8 +2,10 @@ import { notificationCopy } from '../preferences/serverCopy.js';
 import { messageLocale, codeLabel, message as copyText, phrase } from "../preferences/messages.js";
 import React, { useCallback, useEffect, useId, useMemo, useRef, useState } from 'react';
 import { NotificationAcknowledgement } from './NotificationAcknowledgement';
+import { BrowserNotificationToggle } from './BrowserNotificationToggle';
 import { WorkOrderDetailDialog } from './WorkOrderDetailDialog';
 import { money } from './PortalPanels';
+import { useRealtimeChannel } from '../services/useRealtimeChannel.js';
 
 import {
   AlertCircle,
@@ -26,6 +28,13 @@ const technicalTemplates = {
   TECHNICAL_ASSIGNMENT: 'Mở phiếu để nhận việc',
   TECHNICAL_ACCEPTANCE: 'Mở phiếu để nghiệm thu',
   TECHNICAL_REWORK: 'Xem yêu cầu làm lại',
+};
+const appointmentTemplates = {
+  REPAIR_APPOINTMENT_RESCHEDULE_REQUESTED: 'Xem đề nghị đổi giờ hẹn',
+  REPAIR_APPOINTMENT_CONFIRMED: 'Xem lịch hẹn đã xác nhận',
+  REPAIR_APPOINTMENT_STAFF_ASSIGNED: 'Xem lịch hẹn sửa chữa',
+  REPAIR_APPOINTMENT_CANCELLED_STAFF: 'Xem chi tiết phản ánh',
+  REPAIR_APPOINTMENT_REMINDER_STAFF: 'Xem lịch hẹn sắp tới',
 };
 const billingTemplates = {
   BILLING_REVIEW_SUBMITTED: 'Mở bản tính để duyệt',
@@ -87,7 +96,7 @@ const errorCopy = error => {
     return 'Bản ghi không còn thuộc phạm vi phiên hiện tại hoặc không tìm thấy.';
   }
   if (error?.code === 'ERR-FORBIDDEN') {
-    return 'Tài khoản không có quyền thao tác trên hàng đợi outbox của site.';
+    return 'Tài khoản của bạn chưa có quyền thao tác trên hàng đợi gửi thông báo của khu đô thị này.';
   }
   return error?.message || 'Máy chủ chưa thể xử lý yêu cầu này.';
 };
@@ -95,7 +104,7 @@ const errorCopy = error => {
 function DeliveryBadge({ status }) {
   if (status === 'PENDING') {
     return (
-      <span className="status-badge status-amber" title={copyText("Đang xếp hàng chờ worker gửi")}>
+      <span className="status-badge status-amber" title={copyText("Đang chờ hệ thống gửi đi")}>
         <Clock size={12} aria-hidden="true" />
         <span>{copyText("Chờ gửi")}</span>
       </span>
@@ -150,6 +159,7 @@ export function NotificationsDesktopView({
   onOpen,
   onOpenFinanceNotice,
   onShowLive,
+  workflowRevision = 0,
 }) {
   const isApiMode = Boolean(client?.listNotifications);
   const canManageOutbox = Boolean(account?.canManageOutbox);
@@ -207,6 +217,16 @@ export function NotificationsDesktopView({
     if (actionError || error) errorRef.current?.focus();
   }, [actionError, error]);
 
+  const loadDataRef = useRef(null);
+  useRealtimeChannel(client, {
+    enabled: Boolean(isApiMode && !asOf),
+    onEvent: event => {
+      if (event?.kind === 'notification') {
+        void loadDataRef.current?.();
+      }
+    },
+  });
+
   const loadData = useCallback(async () => {
     pendingLoad.current?.abort();
     const controller = new AbortController(); pendingLoad.current = controller;
@@ -249,9 +269,13 @@ export function NotificationsDesktopView({
   }, [asOf, canManageOutbox, client, fallbackNotifications, isApiMode]);
 
   useEffect(() => {
+    loadDataRef.current = loadData;
+  }, [loadData]);
+
+  useEffect(() => {
     loadData();
     return () => pendingLoad.current?.abort();
-  }, [loadData]);
+  }, [loadData, workflowRevision]);
 
   const handleMarkRead = async (notification, quiet = false) => {
     const key = `read:${notification.id}`;
@@ -329,12 +353,12 @@ export function NotificationsDesktopView({
       clearIntent(key);
       setIsOffline(false);
       setOutboxEvents(previous => previous.map(item => (item.id === event.id ? updated : item)));
-      onToast?.(`Đã gửi yêu cầu retry cho sự kiện ${event.event_type}.`);
+      onToast?.(phrase('Đã gửi lại thông báo ({0}).', codeLabel(event.event_type)));
     } catch (err) {
       if (err?.name !== 'AbortError') {
         setActionError({
-          title: 'Thử lại gửi outbox chưa thành công',
-          message: `${errorCopy(err)} (Mã chống trùng lặp được giữ nguyên cho lần nhấn kế tiếp)`,
+          title: 'Chưa thể gửi lại thông báo',
+          message: `${errorCopy(err)} (Hệ thống giữ nguyên mã chống trùng lặp cho lần thử tiếp theo)`,
           correlationId: err?.correlationId || '',
         });
         if (err?.code === 'ERR-NETWORK') setIsOffline(true);
@@ -383,7 +407,7 @@ export function NotificationsDesktopView({
           <WifiOff size={18} aria-hidden="true" />
           <div>
             <strong>{copyText("Mất kết nối tới máy chủ (Ngoại tuyến)")}</strong>
-            <p>{copyText("Hệ thống không thể gửi yêu cầu mới. Thao tác thử lại được bảo vệ bằng Idempotency-Key để chống trùng lặp bản ghi khi kết nối trở lại. ")}</p>
+            <p>{copyText("Chưa thể gửi yêu cầu do mất kết nối. Khi mạng ổn định trở lại, bạn có thể bấm thử lại mà không lo gửi trùng thông báo.")}</p>
           </div>
           <button
             type="button"
@@ -404,6 +428,7 @@ export function NotificationsDesktopView({
           {asOf && <p className="helper-text" role="note">{copyText("Danh sách giới hạn bản ghi tạo trước ")}{new Intl.DateTimeFormat(messageLocale(), { dateStyle: 'short', timeStyle: 'short', timeZone: 'Asia/Ho_Chi_Minh' }).format(new Date(asOf))}{copyText("; trạng thái đọc/giao nhận là trạng thái hiện tại.")}</p>}
         </div>
         <div className="page-actions">
+          <BrowserNotificationToggle accountKey={account?.workspaceKey || account?.accountId} />
           {asOf && onShowLive && <button type="button" className="button-secondary" onClick={onShowLive}>
             {copyText('Mở hộp thư hiện tại')}
           </button>}
@@ -473,7 +498,7 @@ export function NotificationsDesktopView({
             onClick={() => setActiveTab('outbox')}
           >
             <Send size={16} aria-hidden="true" />
-            <span>{copyText("Hàng đợi Outbox & Kênh gửi")}</span>
+            <span>{copyText("Hàng đợi gửi thông báo và kênh gửi")}</span>
             {failedOutboxCount > 0 && (
               <span className="tab-badge tab-badge-rose">{phrase("{0} lỗi", failedOutboxCount)}</span>
             )}
@@ -604,10 +629,12 @@ export function NotificationsDesktopView({
                       {!technicalLabel && !finance && taskId && onOpen && (
                         <button
                           type="button"
-                          className="button-text"
+                          className={item.requires_work ? 'button-primary' : 'button-text'}
                           onClick={() => onOpen(item)}
                         >
-                          <ExternalLink size={14} aria-hidden="true" />{copyText("Mở hồ sơ liên quan ")}</button>
+                          <ExternalLink size={14} aria-hidden="true" />
+                          {copyText(appointmentTemplates[item.template_code] || 'Mở hồ sơ liên quan ')}
+                        </button>
                       )}
                       {isUnread ? (
                         <button
@@ -663,10 +690,10 @@ export function NotificationsDesktopView({
       )}
 
       {!loading && !error && activeTab === 'outbox' && canManageOutbox && (
-        <section id={outboxPanelId} className="surface outbox-panel" role="tabpanel" aria-labelledby="notification-outbox-tab" aria-label={copyText("Hàng đợi Outbox & Kênh gửi")}>
+        <section id={outboxPanelId} className="surface outbox-panel" role="tabpanel" aria-labelledby="notification-outbox-tab" aria-label={copyText("Hàng đợi gửi thông báo và kênh gửi")}>
           <header className="outbox-header">
             <div>
-              <h2>{copyText("Hàng đợi Outbox & Kênh gửi")}</h2>
+              <h2>{copyText("Hàng đợi gửi thông báo và kênh gửi")}</h2>
             </div>
             <div className="filter-group">
               <button
@@ -688,7 +715,7 @@ export function NotificationsDesktopView({
                 type="button"
                 className={`filter-chip ${outboxStatusFilter === 'failed' ? 'is-active' : ''}`}
                 onClick={() => setOutboxStatusFilter('failed')}
-              >{phrase("Thất bại / Dead-letter ({0}) ", failedOutboxCount)}</button>
+              >{phrase("Gửi thất bại ({0}) ", failedOutboxCount)}</button>
             </div>
           </header>
 
@@ -696,7 +723,7 @@ export function NotificationsDesktopView({
             <div className="surface request-state request-error" role="alert" tabIndex={-1}>
               <AlertCircle size={24} aria-hidden="true" />
               <div>
-                <strong>{copyText("Không thể tải hàng đợi outbox")}</strong>
+                <strong>{copyText("Không thể tải hàng đợi gửi thông báo")}</strong>
                 <p>{errorCopy(outboxError)}</p>
                 {outboxError?.correlationId && <span className="helper-text">{phrase("Mã đối chiếu: {0}", outboxError.correlationId)}</span>}
               </div>
@@ -726,9 +753,9 @@ export function NotificationsDesktopView({
                       <td>
                         <strong>{codeLabel(event.event_type)}</strong>
                         <div className="billing-line">
-                          {event.resource_type} · ID: {event.resource_id?.slice?.(0, 8)}…
+                          {event.resource_type} · {copyText("Mã hồ sơ: ")}{event.resource_id?.slice?.(0, 8)}…
                         </div>
-                        <div className="helper-text" title={`Correlation ID: ${event.correlation_id}`}>{copyText("Corr: ")}{event.correlation_id?.slice?.(0, 8)}…
+                        <div className="helper-text" title={phrase("Mã đối chiếu: {0}", event.correlation_id)}>{copyText("Mã đối chiếu: ")}{event.correlation_id?.slice?.(0, 8)}…
                         </div>
                       </td>
                       <td>
@@ -757,7 +784,7 @@ export function NotificationsDesktopView({
                             className="button-secondary"
                             disabled={isRetrying}
                             onClick={() => handleRetryOutboxEvent(event)}
-                            title={copyText("Thử lại giao nhận outbox với Idempotency-Key")}
+                            title={copyText("Gửi lại thông báo này")}
                           >
                             <RotateCcw
                               size={14}
@@ -781,8 +808,8 @@ export function NotificationsDesktopView({
             {visibleOutboxEvents.length === 0 && (
               <div className="empty-state">
                 <Send size={36} aria-hidden="true" />
-                <h2>{copyText("Không có sự kiện outbox")}</h2>
-                <p>{copyText("Không tìm thấy sự kiện nào trong hàng đợi outbox phù hợp với bộ lọc hiện tại.")}</p>
+                <h2>{copyText("Chưa có thông báo trong hàng đợi")}</h2>
+                <p>{copyText("Không tìm thấy thông báo nào phù hợp với bộ lọc hiện tại.")}</p>
               </div>
             )}
           </div>

@@ -1,6 +1,7 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { errorMessage, message as copyText, phrase } from '../preferences/messages.js';
 import { Field } from './PortalPanels';
+import { CameraCaptureButton } from './CameraCaptureButton';
 
 const IMAGE_TYPES = ['image/jpeg', 'image/png'];
 const MAX_IMAGE_BYTES = 5 * 1024 * 1024;
@@ -35,7 +36,7 @@ export function MeterPhotoPanel({ client, meterId, buildingId, unitId, meterVers
     return () => URL.revokeObjectURL(url);
   }, [file]);
 
-  const selectImage = event => {
+  const applyImageFile = (next, inputElement = null) => {
     pending.current?.abort();
     pending.current = null;
     setReading(false);
@@ -43,15 +44,16 @@ export function MeterPhotoPanel({ client, meterId, buildingId, unitId, meterVers
     setResult(null);
     setApplied(false);
     setError('');
-    const next = event.target.files?.[0] ?? null;
     if (next && (!IMAGE_TYPES.includes(next.type) || !next.size || next.size > MAX_IMAGE_BYTES)) {
-      event.target.value = '';
+      if (inputElement) inputElement.value = '';
       setFile(null);
       setError(copyText('Chọn ảnh công tơ JPEG hoặc PNG tối đa 5 MB.'));
       return;
     }
     setFile(next);
   };
+
+  const selectImage = event => applyImageFile(event.target.files?.[0] ?? null, event.target);
 
   const read = async () => {
     if (disabled || pending.current || !file) return;
@@ -80,7 +82,10 @@ export function MeterPhotoPanel({ client, meterId, buildingId, unitId, meterVers
     <legend>{copyText('Đọc chỉ số công tơ từ ảnh')}</legend>
     {meterId && readOn ? <>
       <Field label={copyText('Ảnh mặt công tơ')}>
-        <input type="file" accept="image/jpeg,image/png" disabled={disabled} onChange={selectImage} />
+        <div className="field-upload-controls">
+          <input type="file" accept="image/jpeg,image/png" disabled={disabled} onChange={selectImage} />
+          <CameraCaptureButton disabled={disabled} onCapture={next => applyImageFile(next)} />
+        </div>
       </Field>
       {preview && <img className="meter-photo-preview" src={preview} alt={copyText('Ảnh mặt công tơ đã chọn')} />}
       <div className="portal-actions">

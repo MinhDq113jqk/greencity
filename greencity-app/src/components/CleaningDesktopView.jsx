@@ -129,12 +129,12 @@ export function CleaningDesktopView({ account, client, onToast, initialRecordId 
   const canWork = task => task.assigned_to_id === account.accountId;
 
   return <div className="desktop-page cleaning-page">
-    <div className="page-heading"><div><p className="eyebrow">{copyText("Vận hành môi trường")}</p><h1>{title}</h1></div><span className="subtle-badge">{state.items.length}{copyText(" task")}</span></div>
+    <div className="page-heading"><div><p className="eyebrow">{copyText("Vận hành môi trường")}</p><h1>{title}</h1></div><span className="subtle-badge">{state.items.length}{copyText(" công việc")}</span></div>
 
     {!focusId && <DepartmentRoutedRequestsPanel department="CLEANING" account={account} client={client} onToast={onToast} />}
 
     {!focusId && account.canManageCleaning && <section className="surface cleaning-create" aria-label={copyText("Tạo ca vệ sinh")}>
-      <div><h2><CalendarPlus size={19} aria-hidden="true" />{copyText("Tạo ca theo tuyến")}</h2><p>{copyText("Checklist được snapshot theo từng khu vực khi tạo ca.")}</p></div>
+      <div><h2><CalendarPlus size={19} aria-hidden="true" />{copyText("Tạo ca theo tuyến")}</h2><p>{copyText("Danh mục công việc kiểm tra được cố định theo từng khu vực ngay khi tạo ca.")}</p></div>
       <form onSubmit={createShift} noValidate>
         {createError && <div id="cleaning-shift-error" ref={formErrorRef} className="cleaning-error-summary" role="alert" tabIndex={-1}><AlertCircle size={18} aria-hidden="true" /><span>{createError}</span></div>}
         <label>{copyText("Tuyến")}<select value={shiftForm.route_id} onChange={event => setShiftForm(previous => ({ ...previous, route_id: event.target.value }))} required aria-describedby={createError ? 'cleaning-shift-error' : undefined}><option value="">{copyText("Chọn tuyến được cấp quyền")}</option>{routes.map(route => <option key={route.id} value={route.id}>{route.code} · {route.name}</option>)}</select></label>
@@ -144,10 +144,10 @@ export function CleaningDesktopView({ account, client, onToast, initialRecordId 
       </form>
     </section>}
 
-    <section className="surface cleaning-workspace" aria-label={copyText("Danh sách task vệ sinh")} aria-busy={state.loading}>
-      {state.loading && <div className="request-state request-loading" role="status"><LoaderCircle className="request-spinner" size={20} aria-hidden="true" />{copyText("Đang tải task vệ sinh đúng phạm vi…")}</div>}
+    <section className="surface cleaning-workspace" aria-label={copyText("Danh sách công việc vệ sinh")} aria-busy={state.loading}>
+      {state.loading && <div className="request-state request-loading" role="status"><LoaderCircle className="request-spinner" size={20} aria-hidden="true" />{copyText("Đang tải danh sách công việc vệ sinh…")}</div>}
       {state.error && <div className="request-state request-error" role="alert"><AlertCircle size={22} aria-hidden="true" /><div><strong>{copyText("Không tải được ca vệ sinh")}</strong><p>{errorCopy(state.error)}</p>{state.error.correlationId && <small>{phrase("Mã đối chiếu: {0}", state.error.correlationId)}</small>}</div><button type="button" className="button-secondary" onClick={refresh}><RefreshCw size={16} aria-hidden="true" />{copyText("Thử lại")}</button></div>}
-      {!focusId && !state.loading && !state.error && state.items.length === 0 && <div className="empty-state"><ClipboardCheck size={32} aria-hidden="true" /><h2>{copyText("Chưa có task vệ sinh trong phạm vi")}</h2><p>{account.canManageCleaning ? copyText("Tạo ca theo tuyến để sinh các khu vực cần thực hiện.") : copyText("Khi được phân công, task của bạn sẽ xuất hiện tại đây.")}</p></div>}
+      {!focusId && !state.loading && !state.error && state.items.length === 0 && <div className="empty-state"><ClipboardCheck size={32} aria-hidden="true" /><h2>{copyText("Chưa có công việc vệ sinh nào")}</h2><p>{account.canManageCleaning ? copyText("Tạo ca theo tuyến để sinh các khu vực cần thực hiện.") : copyText("Khi được phân công, công việc của bạn sẽ xuất hiện tại đây.")}</p></div>}
       {focusId && <button className="button-secondary" type="button" onClick={() => setFocusId('')}>{copyText('Xem tất cả việc vệ sinh')}</button>}
       {focusId && !state.loading && !state.error && !state.items.some(task => task.id === focusId) && <p role="status">{copyText('Công việc này hiện không còn trong danh sách của bạn.')}</p>}
       {!state.loading && !state.error && state.items.length > 0 && <div className="cleaning-task-list">{state.items.filter(task => !focusId || task.id === focusId).map(task => {

@@ -188,14 +188,14 @@ export function MaintenanceDesktopView({ account, client, initialRecordId = '' }
     const created = await perform(name, () => client.createMaintenancePlan({
       asset_id: assetId, code: planCode, title: planTitle, interval_days: Number(intervalDays),
       next_due_at: localDateTimeToIso(nextDueAt), checklist, evidence_required: evidenceRequired,
-    }, { idempotencyKey: actionKey(name) }), 'Đã tạo Maintenance Plan.');
+    }, { idempotencyKey: actionKey(name) }), 'Đã tạo kế hoạch bảo trì.');
     if (created) { setPlanCode(''); setPlanTitle(''); }
   };
 
   const runScheduler = () => {
     const asOf = new Date().toISOString();
     const name = `scheduler:${buildingId}:${asOf}`;
-    return perform(name, () => client.runMaintenanceScheduler(asOf, { idempotencyKey: actionKey(name) }), 'Đã chạy scheduler; occurrence và Work Order đã được đọc lại từ máy chủ.');
+    return perform(name, () => client.runMaintenanceScheduler(asOf, { idempotencyKey: actionKey(name) }), 'Đã tạo lịch bảo trì tự động và cập nhật lại danh sách phiếu giao việc.');
   };
 
   const openWorkOrder = async workOrderId => {
@@ -210,7 +210,7 @@ export function MaintenanceDesktopView({ account, client, initialRecordId = '' }
     expected_version: occurrence.version,
     defer_until: localDateTimeToIso(deferUntil),
     reason: deferReason,
-  }), 'Đã hoãn occurrence.');
+  }), 'Đã hoãn lịch bảo trì.');
 
   const selectAsset = async id => {
     setAssetId(id);
@@ -246,7 +246,7 @@ export function MaintenanceDesktopView({ account, client, initialRecordId = '' }
   </div>;
 
   return <div className="desktop-page maintenance-page">
-    <div className="page-heading"><div><p className="eyebrow">{copyText("Tài sản · Kế hoạch · Lịch sử")}</p><h1>{copyText("Kỹ thuật & Bảo trì")}</h1><p>{copyText("Tạo kế hoạch bảo trì, sinh Work Order và theo dõi lịch sử nghiệm thu theo tòa nhà được cấp.")}</p></div><button className="button-primary" type="button" onClick={runScheduler} disabled={Boolean(busy) || !buildingId}><RefreshCw size={16} />{copyText("Chạy scheduler")}</button></div>
+    <div className="page-heading"><div><p className="eyebrow">{copyText("Tài sản · Kế hoạch · Lịch sử")}</p><h1>{copyText("Kỹ thuật & Bảo trì")}</h1><p>{copyText("Tạo kế hoạch bảo trì, sinh Work Order và theo dõi lịch sử nghiệm thu theo tòa nhà được cấp.")}</p></div><button className="button-primary" type="button" onClick={runScheduler} disabled={Boolean(busy) || !buildingId}><RefreshCw size={16} />{copyText("Tạo lịch bảo trì tự động")}</button></div>
     <section className="surface maintenance-toolbar">
       <label>
         <span id="maintenance-building-label">{copyText("Tòa nhà")}</span>
@@ -268,11 +268,11 @@ export function MaintenanceDesktopView({ account, client, initialRecordId = '' }
       </div>
     )}
     {error && <p className="maintenance-error" role="alert">{messageFor(error)}</p>}
-    {!loading && buildings.length === 0 && <section className="surface maintenance-empty"><Wrench size={28} /><h2>{copyText("Chưa có tòa nhà kỹ thuật được cấp")}</h2><p>{copyText("Kiểm tra role và building grant của tài khoản trên máy chủ.")}</p></section>}
+    {!loading && buildings.length === 0 && <section className="surface maintenance-empty"><Wrench size={28} /><h2>{copyText("Chưa có tòa nhà kỹ thuật được cấp")}</h2><p>{copyText("Vui lòng liên hệ quản trị viên để được phân công tòa nhà phụ trách.")}</p></section>}
     {isLead && buildingId && <MaintenanceRiskPanel key={buildingId} account={account} client={client} buildingId={buildingId} />}
     {buildingId && <div className="maintenance-grid">
       <section className="surface maintenance-panel">
-        <div className="maintenance-panel-heading"><div><h2>{copyText("Assets")}</h2><p>{phrase("{0} thiết bị trong phạm vi tòa nhà.", assets.length)}</p></div><span className="maintenance-count">{selectedAsset?.status || '—'}</span></div>
+        <div className="maintenance-panel-heading"><div><h2>{copyText("Thiết bị và tài sản")}</h2><p>{phrase("{0} thiết bị trong phạm vi tòa nhà.", assets.length)}</p></div><span className="maintenance-count">{selectedAsset?.status || '—'}</span></div>
         <div className="maintenance-asset-list">{assets.map(asset => <button key={asset.id} className={`maintenance-asset ${asset.id === assetId ? 'is-selected' : ''}`} onClick={() => selectAsset(asset.id)}><span><strong>{asset.code}</strong><small>{asset.name}</small></span><span aria-hidden="true">›</span></button>)}{assets.length === 0 && <p className="maintenance-empty-copy">{copyText("Chưa có Asset. Tạo thiết bị để bắt đầu lập kế hoạch.")}</p>}</div>
         <div className="maintenance-form"><h3><Plus size={16} />{copyText("Tạo Asset")}</h3><label><span id="maintenance-asset-type-label">{copyText("Mã loại tài sản (tự cấp mã AST)")}</span><input value={assetCode} onChange={event => setAssetCode(event.target.value.toUpperCase())} maxLength={30} placeholder={copyText("Ví dụ: PUMP")} aria-labelledby="maintenance-asset-type-label" aria-describedby="maintenance-asset-type-hint" /><small id="maintenance-asset-type-hint">{copyText("Nhập mã loại thiết bị, ví dụ PUMP. Hệ thống tự cấp mã tài sản AST khi lưu.")}</small></label><label>{copyText("Tên thiết bị")}<input value={assetName} onChange={event => setAssetName(event.target.value)} maxLength={200} /></label><label>{copyText("Mô tả")}<textarea value={assetDescription} onChange={event => setAssetDescription(event.target.value)} rows={2} maxLength={4000} /></label><button className="button-secondary" type="button" disabled={Boolean(busy) || !buildingId || assetCode.trim().length < 2 || assetName.trim().length < 2} onClick={createAsset}>{copyText("Tạo Asset")}</button></div>
       </section>
@@ -280,12 +280,12 @@ export function MaintenanceDesktopView({ account, client, initialRecordId = '' }
       <section className="surface maintenance-panel">
         <div className="maintenance-panel-heading"><div><h2>{copyText("Maintenance Plan")}</h2><p>{selectedAsset ? phrase("{0} · {1} kế hoạch", selectedAsset.code, plans.length) : copyText("Chọn Asset để xem hoặc tạo kế hoạch.")}</p></div><CalendarClock size={20} /></div>
         {plans.map(plan => <div className="maintenance-plan-row" key={plan.id}><span><strong>{plan.code} · {plan.title}</strong><small>{phrase("Mỗi {0} ngày · đến hạn ", plan.interval_days)}{new Date(plan.next_due_at).toLocaleDateString(messageLocale())}</small></span><span className={plan.is_active ? 'maintenance-active' : 'maintenance-inactive'}>{plan.is_active ? copyText("Đang hoạt động") : copyText("Đã dừng")}</span></div>)}
-        {selectedAsset && <div className="maintenance-form"><h3><Plus size={16} />{copyText("Tạo kế hoạch")}</h3><div className="maintenance-form-grid"><label>{copyText("Mã kế hoạch")}<input value={planCode} onChange={event => setPlanCode(event.target.value.toUpperCase())} maxLength={50} /></label><label>{copyText("Chu kỳ (ngày)")}<input type="number" min="1" max="3650" value={intervalDays} onChange={event => setIntervalDays(event.target.value)} /></label><label className="maintenance-form-wide">{copyText("Tên kế hoạch")}<input value={planTitle} onChange={event => setPlanTitle(event.target.value)} maxLength={200} /></label><label className="maintenance-form-wide">{copyText("Lần bảo trì kế tiếp")}<input type="datetime-local" value={nextDueAt} onChange={event => setNextDueAt(event.target.value)} /></label><label className="maintenance-form-wide">{copyText("Checklist, mỗi dòng một mục")}<textarea rows={3} value={planChecklist} onChange={event => setPlanChecklist(event.target.value)} /></label></div><label className="maintenance-check"><input type="checkbox" checked={evidenceRequired} onChange={event => setEvidenceRequired(event.target.checked)} />{copyText("Bắt buộc ảnh trước khi gửi nghiệm thu")}</label><button className="button-secondary" type="button" disabled={Boolean(busy) || !assetId || planCode.trim().length < 2 || planTitle.trim().length < 3 || !nextDueAt} onClick={createPlan}>{copyText("Tạo Maintenance Plan")}</button></div>}
+        {selectedAsset && <div className="maintenance-form"><h3><Plus size={16} />{copyText("Tạo kế hoạch")}</h3><div className="maintenance-form-grid"><label>{copyText("Mã kế hoạch")}<input value={planCode} onChange={event => setPlanCode(event.target.value.toUpperCase())} maxLength={50} /></label><label>{copyText("Chu kỳ (ngày)")}<input type="number" min="1" max="3650" value={intervalDays} onChange={event => setIntervalDays(event.target.value)} /></label><label className="maintenance-form-wide">{copyText("Tên kế hoạch")}<input value={planTitle} onChange={event => setPlanTitle(event.target.value)} maxLength={200} /></label><label className="maintenance-form-wide">{copyText("Lần bảo trì kế tiếp")}<input type="datetime-local" value={nextDueAt} onChange={event => setNextDueAt(event.target.value)} /></label><label className="maintenance-form-wide">{copyText("Checklist, mỗi dòng một mục")}<textarea rows={3} value={planChecklist} onChange={event => setPlanChecklist(event.target.value)} /></label></div><label className="maintenance-check"><input type="checkbox" checked={evidenceRequired} onChange={event => setEvidenceRequired(event.target.checked)} />{copyText("Bắt buộc ảnh trước khi gửi nghiệm thu")}</label><button className="button-secondary" type="button" disabled={Boolean(busy) || !assetId || planCode.trim().length < 2 || planTitle.trim().length < 3 || !nextDueAt} onClick={createPlan}>{copyText("Tạo kế hoạch bảo trì")}</button></div>}
       </section>
 
       <section className="surface maintenance-panel maintenance-occurrences">
         <div className="maintenance-panel-heading"><div><h2>{copyText("Occurrence & Work Order")}</h2><p>{phrase("{0} lịch sử phát sinh trong tòa nhà.", occurrences.length)}</p></div><Activity size={20} /></div>
-        {occurrences.length === 0 ? <p className="maintenance-empty-copy">{copyText("Chưa có occurrence. Tạo plan đến hạn rồi chạy scheduler.")}</p> : <div className="maintenance-occurrence-list">{occurrences.filter(item => !focusedOccurrenceId || item.id === focusedOccurrenceId).map(item => <div className={`maintenance-occurrence-row ${focusedOccurrenceId === item.id ? 'is-selected' : ''}`} id={`maintenance-occurrence-${item.id}`} tabIndex={-1} key={item.id}>
+        {occurrences.length === 0 ? <p className="maintenance-empty-copy">{copyText("Chưa có lịch bảo trì phát sinh. Hãy tạo kế hoạch đến hạn rồi bấm Tạo lịch bảo trì tự động.")}</p> : <div className="maintenance-occurrence-list">{occurrences.filter(item => !focusedOccurrenceId || item.id === focusedOccurrenceId).map(item => <div className={`maintenance-occurrence-row ${focusedOccurrenceId === item.id ? 'is-selected' : ''}`} id={`maintenance-occurrence-${item.id}`} tabIndex={-1} key={item.id}>
           <div><span className={`maintenance-status maintenance-status-${item.status.toLowerCase()}`}>{copyText(OCCURRENCE_LABELS[item.status]) || codeLabel(item.status)}</span><strong>{copyText("Đến hạn ")}{new Date(item.due_at).toLocaleString(messageLocale())}</strong><small>{copyText("Occurrence ")}{item.id.slice(0, 8)}{copyText(" · Asset ")}{item.asset_id.slice(0, 8)}</small>{item.defer_reason && <small>{phrase("Lý do hoãn: {0}", item.defer_reason)}</small>}</div>
           {item.work_order_id && <button className="button-secondary" type="button" onClick={() => openWorkOrder(item.work_order_id)}>{copyText("Mở Work Order")}</button>}
           {['DUE', 'WO_CREATED'].includes(item.status) && <button className="button-text" type="button" onClick={() => setDeferId(deferId === item.id ? '' : item.id)}>{copyText("Hoãn lịch")}</button>}

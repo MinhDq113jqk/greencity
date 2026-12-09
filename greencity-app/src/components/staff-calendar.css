@@ -143,6 +143,7 @@
 }
 
 .staff-calendar-block.kind-training { --schedule-accent: #4f46e5; }
+.staff-calendar-block.kind-repair_appointment { --schedule-accent: #059669; }
 .staff-calendar-block:hover { background: color-mix(in srgb, var(--schedule-accent) 24%, var(--surface)); box-shadow: var(--shadow-sm); }
 .staff-calendar-block strong { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow: hidden; overflow-wrap: anywhere; }
 .staff-calendar-block span { width: 100%; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; font-size: .7rem; }

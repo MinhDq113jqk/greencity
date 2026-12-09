@@ -107,6 +107,22 @@ class DashboardTrendPoint(BaseModel):
     cleaning_reworks: int
 
 
+class DashboardSupportCareSummary(BaseModel):
+    window_days: int
+    total_chats: int
+    open_chats: int
+    closed_chats: int
+    avg_first_response_minutes: float | None = None
+    converted_request_count: int
+    conversion_rate_pct: float | None = None
+    total_calls: int
+    missed_calls: int
+    csat_count: int
+    avg_csat_score: float | None = None
+    confirmed_appointments_count: int
+    pending_appointments_count: int
+
+
 class DashboardView(BaseModel):
     """A read-only, server-scoped operational snapshot at one UTC cutoff."""
 
@@ -126,6 +142,7 @@ class DashboardView(BaseModel):
     overdue_invoice_count: int | None = None
     buildings: list[DashboardBuildingOption] | None = None
     trend: list[DashboardTrendPoint] | None = None
+    support_care: DashboardSupportCareSummary | None = None
 
 
 class DashboardDrillDownItem(BaseModel):

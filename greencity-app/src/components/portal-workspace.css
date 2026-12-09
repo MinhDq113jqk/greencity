@@ -489,12 +489,84 @@
   font-size: 12.5px;
 }
 
+.portal-focused-record {
+  border-left: 4px solid var(--primary-vivid);
+  box-shadow: var(--shadow-sm);
+}
+.portal-intent-filters,
+.resident-request-filters {
+  display: grid;
+  gap: 10px;
+  padding: 12px 14px;
+}
+.resident-request-filters {
+  border-bottom: 1px solid var(--line);
+}
+.resident-filter-chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+.resident-filter-search-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+.resident-filter-search {
+  flex: 1 1 180px;
+  min-width: 0;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-height: 40px;
+  padding: 0 11px;
+  border: 1px solid var(--control-border, #b8cdd8);
+  border-radius: 9px;
+  background: var(--surface);
+  color: var(--muted);
+}
+.resident-filter-search input {
+  flex: 1 1 auto;
+  min-width: 0;
+  border: 0;
+  background: transparent;
+  color: var(--ink);
+  font: inherit;
+  min-height: 36px;
+  outline: none;
+}
+.resident-filter-search:focus-within {
+  border-color: var(--primary-vivid);
+  box-shadow: 0 0 0 3px rgba(20, 184, 166, 0.16);
+}
+.resident-detail-nav {
+  display: flex;
+  align-items: center;
+  margin-bottom: 8px;
+}
+.portal-context-hint {
+  margin: 10px 0 4px;
+  padding: 10px 13px;
+  border-radius: 10px;
+  border: 1px solid var(--badge-teal-line);
+  background: var(--badge-teal-bg);
+  color: var(--ink);
+  font-size: 13px;
+  line-height: 1.55;
+  overflow-wrap: anywhere;
+}
+.portal-context-hint strong {
+  color: var(--badge-teal-ink);
+}
+
 @media (max-width: 640px) {
   .portal-form, .portal-record { padding: 16px; }
-  .portal-unit-selector { padding: 12px 15px; }
+  .portal-unit-selector { padding: 10px 12px; }
   .portal-unit-selector select { margin: 8px 0 0; width: 100%; }
   .portal-action-form { width: 100%; }
   .assistant-page-logo { width: 56px; height: 56px; border-radius: 14px; }
   .assistant-page-logo .green-pet { width: 50px; height: 50px; }
   .capabilities-panel { padding: 14px; }
+  .resident-request-filters { padding: 10px 12px; }
 }

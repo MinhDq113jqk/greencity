@@ -975,7 +975,7 @@ export function CommercialDesktopView({ initialSection = '', account, client, on
                     }}
                   >
                     <Sparkles size={15} aria-hidden="true" />
-                    {busy === 'biz-copilot' ? copyText('Đang phân tích…') : copyText('AI Copilot rà soát hồ sơ')}
+                    {busy === 'biz-copilot' ? copyText('Đang phân tích…') : copyText('Trợ lý AI rà soát hồ sơ')}
                   </button>
                 )}
               </div>
@@ -998,8 +998,8 @@ export function CommercialDesktopView({ initialSection = '', account, client, on
               )}
 
               {bizCopilot && (
-                <section className="portal-record" aria-label={copyText('Kết quả AI Copilot thẩm định')}>
-                  <strong>{copyText('AI Copilot rà soát hồ sơ')} · {bizCopilot.overall_readiness}</strong>
+                <section className="portal-record" aria-label={copyText('Kết quả trợ lý AI thẩm định')}>
+                  <strong>{copyText('Trợ lý AI rà soát hồ sơ')} · {bizCopilot.overall_readiness}</strong>
                   <p>{bizCopilot.executive_summary}</p>
                   <ul>
                     {(bizCopilot.checklist || []).map((item, idx) => (

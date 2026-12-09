@@ -391,7 +391,7 @@ export function ResidentCommercialPanel({
                         </span>
                         {selectedStore.verified_badge && (
                           <span className="portal-badge status-configured">
-                            <CheckCircle2 size={13} aria-hidden="true" /> {copyText('BQL đã xác minh giấy phép còn hiệu lực')}
+                            <CheckCircle2 size={13} aria-hidden="true" /> {copyText('Ban quản lý đã xác minh giấy phép hoạt động')}
                           </span>
                         )}
                         <button
@@ -427,7 +427,7 @@ export function ResidentCommercialPanel({
                         <dd><Compass size={14} aria-hidden="true" /> {values.wayfinding_note || copyText('Đi theo biển chỉ dẫn sảnh thương mại tầng đế.')}</dd>
                       </div>
                       <div>
-                        <dt>{copyText('Hotline phục vụ cư dân')}</dt>
+                        <dt>{copyText('Số điện thoại hỗ trợ cư dân')}</dt>
                         <dd>{selectedStore.hotline || copyText('Liên hệ quầy lễ tân tòa nhà')}</dd>
                       </div>
                       <div>
@@ -438,7 +438,7 @@ export function ResidentCommercialPanel({
 
                     {selectedStore.operating_hours && Object.keys(selectedStore.operating_hours).length > 0 && (
                       <div className="portal-detail">
-                        <strong>{copyText('Khung giờ hoạt động (GMT+7)')}</strong>
+                        <strong>{copyText('Giờ mở cửa (giờ Việt Nam)')}</strong>
                         <dl className="portal-facts" style={{ marginTop: 8 }}>
                           {DAY_LABELS.filter(([key]) => selectedStore.operating_hours[key]).map(([key, label]) => (
                             <div key={key}>

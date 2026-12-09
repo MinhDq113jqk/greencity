@@ -17,7 +17,9 @@ from app.models.financial_control import FinanceCommand
 from app.models.building import Building
 from app.models.maintenance import MaintenanceOccurrence, MaintenancePlan
 from app.models.operations import CleaningArea, CleaningRouteStop, CleaningTask, SecurityIncident
-from app.models.service import ServiceCategory, ServiceRequest, WorkOrder
+from app.models.service import ServiceCategory, ServiceRequest, ServiceRequestAppointment, WorkOrder
+from app.models.support_call import SupportCall
+from app.models.support_chat import SupportChat
 from app.schemas.r5 import (
     AuditEventListResponse,
     AuditEventView,
@@ -26,6 +28,7 @@ from app.schemas.r5 import (
     DashboardDrillDownResponse,
     DashboardMetric,
     DashboardPreviousSnapshot,
+    DashboardSupportCareSummary,
     DashboardTrendPoint,
     DashboardView,
     DeliveryStatus,
@@ -41,6 +44,7 @@ from app.services.executive_briefing import (
 )
 from app.services.operational_control import building_scope
 from app.services.work_order_inbox import active_technical_notifications
+from app.services.repair_appointments import active_repair_appointment_notifications
 from app.services.billing_review_inbox import active_billing_review_notifications
 from app.services.finance_command_inbox import active_finance_command_notifications
 from app.services.utility_bill_alerts import UTILITY_ALERT_NOTICE, visible_utility_notices
@@ -703,6 +707,121 @@ def _dashboard_7d_trend(
     ]
 
 
+def _dashboard_support_care_summary(
+    session,
+    context: UserContext,
+    as_of: datetime,
+    building_id=None,
+    window_days: int = 30,
+) -> DashboardSupportCareSummary:
+    window_start = as_of - timedelta(days=window_days)
+    in_window = and_(SupportChat.created_at >= window_start, SupportChat.created_at <= as_of)
+    open_at_cutoff = and_(
+        SupportChat.created_at <= as_of,
+        or_(SupportChat.closed_at.is_(None), SupportChat.closed_at > as_of),
+    )
+    closed_in_window = and_(in_window, SupportChat.closed_at.is_not(None), SupportChat.closed_at <= as_of)
+    converted_in_window = and_(in_window, SupportChat.linked_service_request_id.is_not(None))
+    replied_in_window = and_(
+        in_window,
+        SupportChat.first_staff_reply_at.is_not(None),
+        SupportChat.first_staff_reply_at <= as_of,
+    )
+    csat_in_window = and_(
+        SupportChat.csat_score.is_not(None),
+        SupportChat.csat_submitted_at.is_not(None),
+        SupportChat.csat_submitted_at >= window_start,
+        SupportChat.csat_submitted_at <= as_of,
+    )
+    reply_minutes = func.greatest(
+        0.0,
+        func.extract("epoch", SupportChat.first_staff_reply_at - SupportChat.created_at) / 60.0,
+    )
+    chat_row = session.execute(
+        select(
+            func.count(SupportChat.id).filter(in_window),
+            func.count(SupportChat.id).filter(open_at_cutoff),
+            func.count(SupportChat.id).filter(closed_in_window),
+            func.avg(reply_minutes).filter(replied_in_window),
+            func.count(SupportChat.id).filter(converted_in_window),
+            func.count(SupportChat.id).filter(csat_in_window),
+            func.avg(SupportChat.csat_score).filter(csat_in_window),
+        ).where(
+            *_dashboard_scope(context, SupportChat, building_id),
+            SupportChat.created_at <= as_of,
+        )
+    ).one()
+    total_chats = int(chat_row[0] or 0)
+    open_chats = int(chat_row[1] or 0)
+    closed_chats = int(chat_row[2] or 0)
+    avg_first_response = round(float(chat_row[3]), 1) if chat_row[3] is not None else None
+    converted_requests = int(chat_row[4] or 0)
+    csat_count = int(chat_row[5] or 0)
+    avg_csat = round(float(chat_row[6]), 2) if chat_row[6] is not None else None
+    conversion_rate_pct = round((converted_requests * 100.0) / total_chats, 1) if total_chats > 0 else None
+
+    call_row = session.execute(
+        select(
+            func.count(SupportCall.id),
+            func.count(SupportCall.id).filter(
+                and_(
+                    SupportCall.end_reason == "missed",
+                    or_(SupportCall.ended_at.is_(None), SupportCall.ended_at <= as_of),
+                )
+            ),
+        )
+        .select_from(SupportCall)
+        .join(
+            SupportChat,
+            and_(
+                SupportChat.id == SupportCall.chat_id,
+                SupportChat.tenant_id == SupportCall.tenant_id,
+                SupportChat.site_id == SupportCall.site_id,
+            ),
+        )
+        .where(
+            *_dashboard_scope(context, SupportChat, building_id),
+            SupportCall.created_at >= window_start,
+            SupportCall.created_at <= as_of,
+        )
+    ).one()
+    total_calls = int(call_row[0] or 0)
+    missed_calls = int(call_row[1] or 0)
+
+    appt_row = session.execute(
+        select(
+            func.count(ServiceRequestAppointment.id).filter(
+                and_(
+                    ServiceRequestAppointment.status == "CONFIRMED",
+                    ServiceRequestAppointment.created_at >= window_start,
+                )
+            ),
+            func.count(ServiceRequestAppointment.id).filter(
+                ServiceRequestAppointment.status.in_(("PROPOSED", "RESCHEDULE_REQUESTED"))
+            ),
+        ).where(
+            *_dashboard_scope(context, ServiceRequestAppointment, building_id),
+            ServiceRequestAppointment.created_at <= as_of,
+        )
+    ).one()
+
+    return DashboardSupportCareSummary(
+        window_days=window_days,
+        total_chats=total_chats,
+        open_chats=open_chats,
+        closed_chats=closed_chats,
+        avg_first_response_minutes=avg_first_response,
+        converted_request_count=converted_requests,
+        conversion_rate_pct=conversion_rate_pct,
+        total_calls=total_calls,
+        missed_calls=missed_calls,
+        csat_count=csat_count,
+        avg_csat_score=avg_csat,
+        confirmed_appointments_count=int(appt_row[0] or 0),
+        pending_appointments_count=int(appt_row[1] or 0),
+    )
+
+
 def _paginate_select(session, stmt, offset: int, page_size: int) -> tuple[int, list]:
     total = int(session.scalar(select(func.count()).select_from(stmt.order_by(None).subquery())) or 0)
     rows = session.execute(stmt.offset(offset).limit(page_size)).all() if offset < total else []
@@ -891,6 +1010,7 @@ def get_dashboard(
             session, current_user, as_of, building_id,
         )
         trend = _dashboard_7d_trend(session, current_user, as_of, building_id)
+        support_care = _dashboard_support_care_summary(session, current_user, as_of, building_id)
         site_id = current_user.assert_active_site()
         building_rows = session.scalars(select(Building).where(Building.site_id == site_id).order_by(Building.code, Building.id))
         buildings = [
@@ -922,6 +1042,7 @@ def get_dashboard(
             overdue_invoice_count=overdue_invoice_count,
             buildings=buildings,
             trend=trend,
+            support_care=support_care,
         )
     if ttl > 0 and cache is not None and cache_key is not None:
         cache.set(cache_key, result, ttl)
@@ -1292,6 +1413,7 @@ def list_notifications(
             ]
         utility = visible_utility_notices(session, current_user, records)
         active = (active_technical_notifications(session, current_user, records)
+                  | active_repair_appointment_notifications(session, current_user, records)
                   | active_billing_review_notifications(session, current_user, records)
                   | active_finance_command_notifications(session, current_user, records))
         return NotificationListResponse(items=[

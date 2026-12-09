@@ -139,7 +139,7 @@ fs.mkdirSync(output, { recursive: true });
     await page.locator('.notifications-page section[aria-label="Danh sách thông báo"]').waitFor();
 
     check('CSKH sees Inbox', await page.getByRole('tabpanel', { name: 'Danh sách thông báo' }).isVisible());
-    check('CSKH does NOT see Outbox tab', await page.locator('.tab-button', { hasText: 'Hàng đợi Outbox' }).count() === 0);
+    check('CSKH does NOT see Outbox tab', await page.locator('.tab-button', { hasText: 'Hàng đợi gửi thông báo' }).count() === 0);
     check('CSKH sees delivery status badge (Đã gửi)', await page.getByText('Đã gửi', { exact: true }).first().isVisible());
     check('CSKH sees delivery status badge (Thất bại)', await page.getByText('Thất bại', { exact: true }).first().isVisible());
 
@@ -163,12 +163,11 @@ fs.mkdirSync(output, { recursive: true });
     await page.getByRole('navigation', { name: 'Điều hướng chính' }).getByRole('button', { name: /Thông báo/ }).click();
     await page.getByRole('heading', { name: 'Thông báo', exact: true }).waitFor();
 
-    check('Director sees Outbox tab', await page.locator('.tab-button', { hasText: 'Hàng đợi Outbox' }).isVisible());
+    check('Director sees Outbox tab', await page.locator('.tab-button', { hasText: 'Hàng đợi gửi thông báo' }).isVisible());
 
-    // Click Outbox tab
-    await page.locator('.tab-button', { hasText: 'Hàng đợi Outbox' }).click();
-    await page.getByRole('tabpanel', { name: /Hàng đợi Outbox và Kênh gửi/ }).waitFor();
-    await page.getByText('Không thể tải hàng đợi outbox').waitFor();
+    await page.locator('.tab-button', { hasText: 'Hàng đợi gửi thông báo' }).click();
+    await page.getByRole('tabpanel', { name: /Hàng đợi gửi thông báo và kênh gửi/ }).waitFor();
+    await page.getByText('Không thể tải hàng đợi gửi thông báo').waitFor();
     check('Outbox loading failure is shown, not rendered as an empty queue', await page.getByText('outbox-load-correlation-id').isVisible());
 
     shouldFailOutboxLoad = false;
@@ -177,13 +176,14 @@ fs.mkdirSync(output, { recursive: true });
     check('Outbox retry recovers after its own load failure', true);
 
     check('Outbox table displays DEAD_LETTER status', await page.getByText('ERR-DOWNSTREAM-TIMEOUT').isVisible());
+    check('Notification queue screen avoids raw Outbox, Dead-letter and Idempotency-Key jargon',
+      !/Outbox|Dead-letter|Idempotency-Key|worker gửi/i.test(await page.locator('.notifications-page').innerText()));
     const retryBtn = page.getByRole('button', { name: 'Thử lại gửi' }).first();
     check('Retry button is available for failed outbox event', await retryBtn.isVisible());
 
-    // Click Retry - First attempt will lose connection (loseFirstRetry = true)
     await retryBtn.click();
     await page.locator('.error-summary-banner').waitFor();
-    check('Lost connection shows error alert banner and does NOT report false success', await page.getByText('Thử lại gửi outbox chưa thành công').isVisible());
+    check('Lost connection shows error alert banner and does NOT report false success', await page.getByText('Chưa thể gửi lại thông báo').isVisible());
     check('Lost connection triggers offline banner', await page.locator('.notification-offline-banner').isVisible());
 
     // Click Retry again - Second attempt will succeed with same Idempotency-Key

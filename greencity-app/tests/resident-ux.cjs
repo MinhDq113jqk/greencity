@@ -147,9 +147,25 @@ const requestView = body => ({
     check('Resident navigation exposes profile and core self-service surfaces', await page.getByRole('tab', { name: 'Hồ sơ và căn hộ', exact: true }).isVisible()
       && await page.getByRole('tab', { name: 'Yêu cầu dịch vụ', exact: true }).isVisible()
       && await page.getByRole('tab', { name: 'Công nợ và hóa đơn', exact: true }).isVisible());
+    check('Resident navigation organizes tabs into clear thematic groups without raw technical footer jargon',
+      await page.locator('.resident-nav-group-label', { hasText: 'Hằng ngày' }).isVisible()
+      && await page.locator('.resident-nav-group-label', { hasText: 'Tài chính' }).isVisible()
+      && await page.locator('.resident-nav-group-label', { hasText: 'Căn hộ và giấy tờ' }).isVisible()
+      && await page.locator('.resident-nav-group-label', { hasText: 'Hỗ trợ' }).isVisible()
+      && await page.locator('.resident-footer').getByText('GreenCity · Cổng cư dân', { exact: true }).isVisible()
+      && await page.locator('.resident-footer').getByText(/Scope:/i).count() === 0
+      && await page.locator('.resident-nav-note').getByText(/request/i).count() === 0);
     await page.getByRole('region', { name: 'Việc cần chú ý của căn hộ' }).waitFor();
     check('Resident home shows immediate action summary for requests, unread notifications, and billing',
       await page.getByRole('region', { name: 'Việc cần chú ý của căn hộ' }).getByText('1 thông báo chưa đọc').isVisible());
+    const residentQuickstart = page.locator('.resident-quickstart');
+    check('Resident newcomer quickstart starts collapsed and expands to 4 steps with quick navigation',
+      await residentQuickstart.isVisible()
+      && await residentQuickstart.evaluate(el => !el.open));
+    await residentQuickstart.locator('summary').click();
+    check('Resident newcomer quickstart renders 4 actionable steps when expanded',
+      await residentQuickstart.locator('.resident-quickstart-step').count() === 4
+      && await residentQuickstart.getByRole('button', { name: 'Đi tới Yêu cầu dịch vụ', exact: true }).isVisible());
     check('Resident portal does NOT eagerly fetch billing endpoints before opening Công nợ và hóa đơn',
       !requests.some(r => /\/resident\/billing\/(summary|invoices|payments)$/.test(r.path)));
     await page.getByRole('tab', { name: 'Yêu cầu dịch vụ', exact: true }).click();
@@ -186,6 +202,9 @@ const requestView = body => ({
     check('Request detail includes a readable timeline event from the API',
       await page.locator('.resident-timeline').getByText('Đã gửi yêu cầu dịch vụ', { exact: true }).isVisible());
     check('Request detail includes evidence workspace', await page.getByText('Ảnh bằng chứng', { exact: true }).isVisible());
+    check('Request detail hides internal optimistic-locking version and raw SLA jargon from residents',
+      await page.locator('.resident-detail-facts').getByText('Phiên bản', { exact: true }).count() === 0
+      && await page.locator('.resident-request-page').getByText(/Hạn SLA|Tạm dừng SLA/).count() === 0);
     serviceRequests[0] = { ...serviceRequests[0], status: 'IN_PROGRESS', technical_stage: 'WAITING_ACCEPTANCE' };
     await progress.getByRole('button', { name: 'Cập nhật tiến độ' }).click();
     await progress.getByText('Đang chờ nghiệm thu', { exact: true }).waitFor();
@@ -193,6 +212,9 @@ const requestView = body => ({
 
     await page.getByRole('tab', { name: 'Công nợ và hóa đơn' }).click();
     await page.getByText('250.000 ₫', { exact: true }).first().waitFor();
+    check('Resident billing shows plain-Vietnamese contextual notes distinguishing invoices from recorded receipts',
+      await page.getByText('Các khoản phí định kỳ của căn hộ cần thanh toán theo từng tháng.', { exact: true }).isVisible()
+      && await page.getByText('Lịch sử số tiền bạn đã nộp tại quầy lễ tân hoặc chuyển khoản.', { exact: true }).isVisible());
     check('Billing panel displays integer VND from server even when payments sub-request fails independently',
       await page.getByText('250.000 ₫', { exact: true }).first().isVisible()
       && await page.getByText('INV-2026-09-0101', { exact: true }).isVisible()
@@ -209,9 +231,10 @@ const requestView = body => ({
     check('Billing reads share a cutoff within each refresh', billingReads.length >= 3
       && [...cutoffGroups].every(([cutoff, kinds]) => cutoff && ['summary', 'invoices', 'payments'].every(k => kinds.has(k))));
     check('Invoice snapshot is read-only in resident portal', await page.getByText('INV-2026-09-0101', { exact: true }).isVisible() && await page.getByText(/Phí quản lý tháng/).isVisible());
-    await page.getByText('Đã nhận tiền · Chờ phân bổ', { exact: true }).waitFor();
-    check('Counter receipt explains why debt remains after funds were received',
-      await page.getByText('Công nợ cập nhật khi khoản thu được phân bổ vào hóa đơn.', { exact: true }).isVisible());
+    await page.getByText('Đã nhận tiền · Chờ cập nhật vào hóa đơn', { exact: true }).waitFor();
+    check('Counter receipt explains in natural resident language why balance remains until applied',
+      await page.getByText('Số tiền cần đóng sẽ tự giảm sau khi Ban quản lý cập nhật khoản thu vào hóa đơn.', { exact: true }).isVisible()
+      && await page.getByText('Tổng số tiền cần thanh toán', { exact: true }).isVisible());
 
     await page.getByRole('tab', { name: 'Thông báo' }).click();
     await page.getByText('Chào mừng cư dân', { exact: true }).waitFor();

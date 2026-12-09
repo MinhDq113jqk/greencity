@@ -11,6 +11,7 @@ const source = '/operations/my-schedule';
 const types = {
   PERSONAL: 'Việc tự xếp', ROSTER: 'Ca làm việc', CLEANING: 'Ca vệ sinh', SECURITY: 'Ca trực an ninh',
   TRAINING: 'Đào tạo', WORK_ORDER: 'Phiếu giao việc', SERVICE_REQUEST: 'Yêu cầu dịch vụ',
+  REPAIR_APPOINTMENT: 'Hẹn sửa chữa căn hộ',
 };
 
 function localInput(value) {
@@ -203,7 +204,7 @@ function CalendarEntryEditor({ client, item, day, onClose, onSaved }) {
   </form>;
 }
 
-export function StaffCalendar({ client, onOpenWorkOrder, workRevision = 0 }) {
+export function StaffCalendar({ client, onOpenWorkOrder, onOpenRequest, workRevision = 0 }) {
   const today = localInput(new Date()).slice(0, 10);
   const [day, setDay] = useState(today);
   const [selected, setSelected] = useState(null);
@@ -266,6 +267,11 @@ export function StaffCalendar({ client, onOpenWorkOrder, workRevision = 0 }) {
       <p>{appointmentTime}{endTime && <> · {endTime} · {durationText((Date.parse(selected.ends_at) - Date.parse(selected.starts_at)) / minute)}</>}</p>
       <div className="staff-calendar-actions">
         {selected.kind === 'PERSONAL' && <button type="button" className="button-primary" onClick={() => setEditor(true)}>{copyText('Đổi giờ')}</button>}
+        {selected.kind === 'REPAIR_APPOINTMENT' && selected.service_request_id && onOpenRequest && (
+          <button type="button" className="button-primary" onClick={() => onOpenRequest({ recordId: selected.service_request_id, id: selected.code || selected.title })}>
+            {copyText('Mở phản ánh')}
+          </button>
+        )}
         <button type="button" className="button-secondary" onClick={dismiss}>{copyText('Đóng')}</button>
       </div>
     </section>}

@@ -25,6 +25,7 @@ from app.services.login_throttle import (
     record_login_failure,
     retry_after_seconds,
 )
+from app.services.realtime_events import queue_realtime_disconnect
 
 router = APIRouter(prefix="/auth", tags=["auth"])
 SESSION_TTL_SECONDS = 86400
@@ -165,6 +166,12 @@ def logout(request: Request, current_user: UserContext = Depends(get_current_use
         ).with_for_update())
         if session_row is not None:
             session_row.revoked_at = datetime.now(UTC)
+            queue_realtime_disconnect(
+                session,
+                request,
+                account_id=current_user.account_id,
+                auth_session_id=session_row.id,
+            )
             session.commit()
     return Response(status_code=204)
 
@@ -184,6 +191,7 @@ def logout_all(request: Request, current_user: UserContext = Depends(get_current
             AuthSession.account_id == account.id,
             AuthSession.revoked_at.is_(None),
         ).values(revoked_at=datetime.now(UTC)))
+        queue_realtime_disconnect(session, request, account_id=account.id)
         session.commit()
     return Response(status_code=204)
 
@@ -208,5 +216,6 @@ def change_password(request: Request, body: ChangePasswordRequest,
             AuthSession.account_id == account.id,
             AuthSession.revoked_at.is_(None),
         ).values(revoked_at=datetime.now(UTC)))
+        queue_realtime_disconnect(session, request, account_id=account.id)
         session.commit()
     return Response(status_code=204)

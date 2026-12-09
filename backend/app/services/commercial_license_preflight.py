@@ -253,6 +253,8 @@ def evaluate_permit_observation(
 
 
 async def run_license_preflight(request: Request, context: UserContext, license_id: UUID) -> dict[str, Any]:
+    from app.api.assistant import consume_request_budget
+
     settings = request.app.state.settings
     database = request.app.state.database
     today = business_date()
@@ -269,6 +271,7 @@ async def run_license_preflight(request: Request, context: UserContext, license_
         biz: CommercialBusiness = load_business_for_actor(
             session, context, lic.business_id, staff_roles=COMMERCIAL_ADMIN_ROLES
         )
+        initial_lic_version = lic.version
         declared_num = lic.license_number
         declared_tax = biz.tax_code
         declared_eff = lic.effective_from
@@ -299,7 +302,17 @@ async def run_license_preflight(request: Request, context: UserContext, license_
                     doc.sha256,
                 )
 
-    # Deterministic declared-date check always runs first
+        will_run_vision = (
+            not (declared_exp is not None and declared_exp < today)
+            and doc_id is not None
+            and doc_mime != "application/pdf"
+            and settings.ai_dossier_ocr_enabled
+            and getattr(request.app.state, "local_assistant_client", None) is not None
+            and doc_source is not None
+        )
+        if will_run_vision:
+            consume_request_budget(session, context.account_id)
+
     if declared_exp is not None and declared_exp < today:
         summary = {
             "status": "EXPIRED",
@@ -394,15 +407,29 @@ async def run_license_preflight(request: Request, context: UserContext, license_
                     ],
                 }
 
-    # Persist advisory preflight result ONLY (never touches verification_status!)
+    from app.core.policy import reload_current_user_context
+
+    fresh_context = await run_in_threadpool(reload_current_user_context, request)
     with database.get_session() as session:
         lic = session.scalar(
             select(CommercialBusinessLicense)
-            .where(CommercialBusinessLicense.id == license_id)
+            .where(
+                CommercialBusinessLicense.id == license_id,
+                *fresh_context.scope_conditions(CommercialBusinessLicense),
+            )
             .with_for_update()
         )
         if lic is None:
             raise scope_not_found()
+        load_business_for_actor(session, fresh_context, lic.business_id, staff_roles=COMMERCIAL_ADMIN_ROLES)
+        if lic.version != initial_lic_version or lic.commercial_document_id != doc_id:
+            raise AppError("ERR-CONFLICT", "Hồ sơ giấy phép đã thay đổi trong lúc đối chiếu; vui lòng chạy lại.", 409)
+        if doc_id is not None:
+            current_doc = session.get(CommercialDocument, doc_id)
+            if current_doc is None or current_doc.quarantined or current_doc.revoked_at is not None:
+                raise AppError("ERR-FILE-QUARANTINED", "Chứng từ đính kèm đang bị cách ly hoặc đã thu hồi.", 423)
+            if doc_source is not None and current_doc.content_version != doc_source.version:
+                raise AppError("ERR-CONFLICT", "Nội dung chứng từ đã thay đổi trong lúc đối chiếu; vui lòng chạy lại.", 409)
         lic.ai_preflight_status = summary["status"]
         lic.ai_preflight_summary = summary
         session.commit()

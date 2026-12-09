@@ -49,6 +49,8 @@ deploy/secrets/*
 
 # Keep ad-hoc Markdown files out; the published bundle is explicitly included below.
 *.md
+!AGENTS.md
+!README.md
 !documents/greencity-project/
 !documents/greencity-project/**
 

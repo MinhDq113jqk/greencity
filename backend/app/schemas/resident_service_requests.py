@@ -5,6 +5,7 @@ from uuid import UUID
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 from app.schemas.r2 import InputModel, ResidentRecheckView
+from app.schemas.repair_appointments import AppointmentView
 
 
 class RecheckPhotoInput(InputModel):
@@ -69,6 +70,7 @@ class ResidentServiceRequestView(ApiModel):
     resident_result: ResidentRequestResult | None = None
     previous_results: list[PreviousRequestResult] = Field(default_factory=list)
     resident_recheck: ResidentRecheckView | None = None
+    repair_appointment: AppointmentView | None = None
     sla_deadline: datetime
     sla_breached_at: datetime | None
     resolved_at: datetime | None

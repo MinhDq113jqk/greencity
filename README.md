@@ -111,6 +111,12 @@ Luồng khôi phục mật khẩu cần máy chủ thư hoạt động và đị
 
 Giới hạn GreenAssistant áp dụng tối đa 10 yêu cầu trong 60 giây trên mỗi tài khoản và dùng chung bộ đếm PostgreSQL giữa các tiến trình. Khi triển khai bằng Docker Compose, Caddy chuyển địa chỉ máy khách qua mạng nội bộ dành cho máy chủ ứng dụng. Nếu dải mạng mặc định bị trùng, đặt GREENCITY_PROXY_SUBNET và GREENCITY_PROXY_IP sao cho địa chỉ của Caddy nằm trong dải đã chọn.
 
+Gọi thoại trong Hỗ trợ trực tiếp
+
+Áp dụng bản nâng cấp cơ sở dữ liệu `0047`, đặt `SUPPORT_CALLS_ENABLED=true` cho máy chủ ứng dụng và khởi động lại. Nút **Gọi thoại** xuất hiện trong cuộc trò chuyện đang có nhân viên phụ trách. Người được mời bấm **Nhận cuộc gọi** để trình duyệt xin quyền micro. Hai bên có thể tắt micro hoặc kết thúc cuộc gọi ngay trong khung nhắn tin. Khi nhân viên kết thúc ca hoặc cuộc trò chuyện được đóng, cuộc gọi chấm dứt và lịch sử tin nhắn vẫn xem được. Máy chủ lưu trạng thái và thời điểm của cuộc gọi. Âm thanh được truyền giữa hai trình duyệt qua WebRTC và hệ thống không ghi âm.
+
+Mở cổng bằng HTTPS hoặc địa chỉ máy cục bộ khi thử. Nếu cần kết nối qua các mạng khác nhau, cấu hình danh sách địa chỉ STUN trong `SUPPORT_CALL_STUN_URLS` và danh sách địa chỉ TURN trong `SUPPORT_CALL_TURN_URLS`. Cả hai biến nhận mảng JSON. Đặt `SUPPORT_CALL_TURN_SECRET` trong cấu hình bí mật của máy chủ ứng dụng và cấu hình cùng giá trị cho chế độ `use-auth-secret` của máy chủ TURN. Ứng dụng cấp thông tin xác thực TURN có thời hạn cho người tham gia cuộc trò chuyện.
+
 Kiểm thử từ môi trường sạch
 Các lệnh dưới đây dùng bộ dữ liệu nhập tổng hợp được lưu tại backend/tests/fixtures/submission_data/synthetic/.
 

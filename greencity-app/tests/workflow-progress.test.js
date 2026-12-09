@@ -106,7 +106,7 @@ test('WAITING_INFO flags Step 2 as stuck while respecting paused SLA', () => {
   assert.equal(model.currentStep, 1);
   assert.equal(model.isStuck, true);
   assert.equal(model.isSlaOverdue, false);
-  assert.equal(model.stuckDuration, 'SLA tạm dừng');
+  assert.equal(model.stuckDuration, 'Tạm dừng tính hạn');
 });
 
 test('DRAFT work order maps to Step 3 (Technical Lead) and flags redispatch bottleneck', () => {

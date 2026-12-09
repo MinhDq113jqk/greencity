@@ -219,6 +219,7 @@ const evidencePng = Buffer.from(
     assert.ok(commands.every(item => !/tenant_id|site_id|role/.test(JSON.stringify(item.body))));
     const bodyText = await page.locator('body').innerText();
     assert.equal(bodyText.includes('1234'), false, 'plaintext PIN must not be rendered after handover');
+    assert.doesNotMatch(bodyText, /magic bytes|PIN attempts|Bản ghi terminal|hash ở backend|số liệu đã lưu người nhận|Liên hệ số liệu đã lưu|Timeline audit/i);
     assert.equal(errors.length, 0);
     fs.writeFileSync(path.join(output, 'test-results.json'), JSON.stringify({ passed: 35, errors }, null, 2));
     console.log('PARCEL UX: 35 checks passed.');

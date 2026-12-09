@@ -11,6 +11,7 @@ export const navItems = [
   { id: 'residents', label: 'Khách hàng & Cư dân', icon: 'Users' },
   { id: 'commercial', label: 'Kinh doanh & Mặt bằng', icon: 'Store' },
   { id: 'portal', label: 'Dịch vụ cư dân', icon: 'Users' },
+  { id: 'support-chat', label: 'Hỗ trợ trực tiếp', icon: 'Headset' },
   { id: 'assistant', label: 'GreenAssistant', icon: 'Sparkles' },
   { id: 'finance', label: 'Tài chính & Công nợ', icon: 'BadgePercent' },
   { id: 'imports', label: 'Nhập dữ liệu căn hộ', icon: 'Upload' },

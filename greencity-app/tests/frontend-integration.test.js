@@ -1199,11 +1199,11 @@ test('resident API client keeps scope identifiers server-owned and reuses one as
 
 test('role menus expose only implemented staff pages and unsupported legacy tabs stay hidden', () => {
   const expectedMenus = new Map([
-    ['admin', ['overview', 'residents', 'imports', 'portal', 'assistant', 'workforce', 'notifications']],
-    ['director', ['overview', 'tasks', 'maintenance', 'cleaning', 'security', 'parcels', 'commercial', 'finance', 'residents', 'imports', 'portal', 'assistant', 'workforce', 'notifications']],
+    ['admin', ['overview', 'residents', 'imports', 'portal', 'support-chat', 'assistant', 'workforce', 'notifications']],
+    ['director', ['overview', 'tasks', 'maintenance', 'cleaning', 'security', 'parcels', 'commercial', 'finance', 'residents', 'imports', 'portal', 'support-chat', 'assistant', 'workforce', 'notifications']],
     ['commercial_manager', ['overview', 'commercial', 'assistant', 'workforce', 'notifications']],
     ['accountant', ['overview', 'commercial', 'finance', 'residents', 'assistant', 'workforce', 'notifications']],
-    ['cskh', ['overview', 'tasks', 'parcels', 'commercial', 'residents', 'imports', 'portal', 'assistant', 'workforce', 'notifications']],
+    ['cskh', ['overview', 'tasks', 'parcels', 'commercial', 'residents', 'imports', 'portal', 'support-chat', 'assistant', 'workforce', 'notifications']],
     ['technical_lead', ['overview', 'tasks', 'maintenance', 'commercial', 'residents', 'assistant', 'workforce', 'notifications']],
     ['technician', ['overview', 'tasks', 'maintenance', 'assistant', 'workforce', 'notifications']],
     ['cleaning', ['overview', 'cleaning', 'commercial', 'assistant', 'workforce', 'notifications']],

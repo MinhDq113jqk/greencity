@@ -301,21 +301,21 @@ function buildCskhDirectModel(context) {
       stuckDuration = 'Có khiếu nại';
     } else if (isSlaOverdue) {
       isStuck = true;
-      stuckReason = 'CSKH đã hoàn tất xử lý nhưng chưa công bố & đóng yêu cầu, đã quá hạn SLA.';
+      stuckReason = 'CSKH đã hoàn tất xử lý nhưng chưa công bố kết quả và đóng yêu cầu, đã quá hạn xử lý.';
       stuckDuration = overdueDurationLabel;
     }
   } else if (status === 'WAITING_INFO') {
     currentStep = 1;
     isStuck = true;
     stuckReason = isSlaOverdue
-      ? 'Đang chờ cư dân bổ sung thông tin và đã vượt ngưỡng SLA.'
+      ? 'Đang chờ cư dân bổ sung thông tin và đã quá hạn xử lý.'
       : 'Đang tạm dừng chờ cư dân cung cấp thêm thông tin để CSKH xử lý trực tiếp.';
-    stuckDuration = isSlaOverdue ? overdueDurationLabel : (slaPaused ? 'SLA tạm dừng' : 'Chờ bổ sung');
+    stuckDuration = isSlaOverdue ? overdueDurationLabel : (slaPaused ? 'Tạm dừng tính hạn' : 'Chờ bổ sung');
   } else {
     currentStep = 1;
     if (isSlaOverdue) {
       isStuck = true;
-      stuckReason = 'Yêu cầu xử lý trực tiếp bởi CSKH đã vượt ngưỡng SLA.';
+      stuckReason = 'Yêu cầu xử lý trực tiếp bởi CSKH đã quá hạn xử lý.';
       stuckDuration = overdueDurationLabel;
     } else if (hasComplaint) {
       isStuck = true;
@@ -467,16 +467,16 @@ function buildDepartmentRoutedModel(dept, context) {
       stuckDuration = 'Có khiếu nại';
     } else if (isSlaOverdue) {
       isStuck = true;
-      stuckReason = `${deptLabel} đã gửi kết quả nhưng CSKH chưa đóng yêu cầu, đã quá hạn SLA.`;
+      stuckReason = `${deptLabel} đã gửi kết quả nhưng CSKH chưa đóng yêu cầu, đã quá hạn xử lý.`;
       stuckDuration = overdueDurationLabel;
     }
   } else if (status === 'WAITING_INFO') {
     currentStep = 1;
     isStuck = true;
     stuckReason = isSlaOverdue
-      ? 'Đang chờ cư dân bổ sung thông tin và đã vượt ngưỡng SLA.'
+      ? 'Đang chờ cư dân bổ sung thông tin và đã quá hạn xử lý.'
       : 'Đang tạm dừng chờ cư dân bổ sung thông tin.';
-    stuckDuration = isSlaOverdue ? overdueDurationLabel : (slaPaused ? 'SLA tạm dừng' : 'Chờ bổ sung');
+    stuckDuration = isSlaOverdue ? overdueDurationLabel : (slaPaused ? 'Tạm dừng tính hạn' : 'Chờ bổ sung');
   } else {
     currentStep = 2;
     if (routingStatus === 'REWORK' || reworkReason) {
@@ -487,7 +487,7 @@ function buildDepartmentRoutedModel(dept, context) {
       stuckDuration = isSlaOverdue ? overdueDurationLabel : 'Cần xử lý lại';
     } else if (isSlaOverdue) {
       isStuck = true;
-      stuckReason = `${deptLabel} đang xử lý yêu cầu nhưng đã vượt ngưỡng SLA.`;
+      stuckReason = `${deptLabel} đang xử lý yêu cầu nhưng đã quá hạn xử lý.`;
       stuckDuration = overdueDurationLabel;
     } else if (hasComplaint) {
       isStuck = true;
@@ -626,7 +626,7 @@ export function buildWorkflowModel({ request, workOrders = [], task = null, now 
   const complaintText = complaintSignal?.reason
     ? `Khiếu nại đang mở: ${complaintSignal.reason}`
     : 'Có khiếu nại từ cư dân đang chờ xử lý.';
-  const overdueDurationLabel = overdueMs > 0 ? `Trễ ${formatDurationLabel(overdueMs)}` : 'Đã quá hạn SLA';
+  const overdueDurationLabel = overdueMs > 0 ? `Trễ ${formatDurationLabel(overdueMs)}` : 'Đã quá hạn xử lý';
 
   const locationText = request.building_name
     ? [request.building_name, request.unit_number ? `Căn ${request.unit_number}` : 'Khu vực chung'].join(' · ')
@@ -637,12 +637,12 @@ export function buildWorkflowModel({ request, workOrders = [], task = null, now 
     : status === 'CANCELLED'
       ? 'Yêu cầu đã hủy'
       : slaPaused
-        ? 'SLA đang tạm dừng'
+        ? 'Đang tạm dừng tính hạn'
         : isSlaOverdue
-          ? `Quá hạn SLA ${overdueMs > 0 ? formatDurationLabel(overdueMs) : ''}`.trim()
+          ? `Quá hạn xử lý ${overdueMs > 0 ? formatDurationLabel(overdueMs) : ''}`.trim()
           : remainingMs > 0
-            ? `Còn ${formatDurationLabel(remainingMs)} đến hạn SLA`
-            : 'Trong hạn SLA';
+            ? `Còn ${formatDurationLabel(remainingMs)} đến hạn xử lý`
+            : 'Còn trong hạn xử lý';
 
   const routingDept = request.routing_department || task?.routingDepartment || null;
   const sharedContext = {
@@ -702,7 +702,7 @@ export function buildWorkflowModel({ request, workOrders = [], task = null, now 
     currentStep = 1;
     if (isSlaOverdue) {
       isStuck = true;
-      stuckReason = 'Yêu cầu mới chưa được tiếp nhận phân loại và đã quá hạn SLA.';
+      stuckReason = 'Yêu cầu mới chưa được tiếp nhận phân loại và đã quá hạn xử lý.';
       stuckDuration = overdueDurationLabel;
     } else if (hasComplaint) {
       isStuck = true;
@@ -713,9 +713,9 @@ export function buildWorkflowModel({ request, workOrders = [], task = null, now 
     currentStep = 1;
     isStuck = true;
     stuckReason = isSlaOverdue
-      ? 'Đang chờ cư dân bổ sung thông tin và đã vượt ngưỡng SLA.'
+      ? 'Đang chờ cư dân bổ sung thông tin và đã quá hạn xử lý.'
       : 'Đang tạm dừng chờ cư dân cung cấp thêm thông tin hoặc ảnh hiện trạng.';
-    stuckDuration = isSlaOverdue ? overdueDurationLabel : (slaPaused ? 'SLA tạm dừng' : 'Chờ bổ sung');
+    stuckDuration = isSlaOverdue ? overdueDurationLabel : (slaPaused ? 'Tạm dừng tính hạn' : 'Chờ bổ sung');
   } else if (status === 'RESOLVED') {
     currentStep = 4;
     if (hasPendingRecheck) {
@@ -730,11 +730,10 @@ export function buildWorkflowModel({ request, workOrders = [], task = null, now 
       stuckDuration = 'Có khiếu nại';
     } else if (isSlaOverdue) {
       isStuck = true;
-      stuckReason = 'Công việc đã nghiệm thu nhưng chưa đóng yêu cầu, đã quá hạn SLA.';
+      stuckReason = 'Công việc đã nghiệm thu nhưng chưa đóng yêu cầu, đã quá hạn xử lý.';
       stuckDuration = overdueDurationLabel;
     }
   } else {
-    // TRIAGED or IN_PROGRESS
     if (hasRedispatchRecheck) {
       currentStep = 1;
       isStuck = true;
@@ -744,7 +743,7 @@ export function buildWorkflowModel({ request, workOrders = [], task = null, now 
       currentStep = 1;
       if (isSlaOverdue) {
         isStuck = true;
-        stuckReason = 'Phản ánh trùng đang chờ phản ánh gốc xử lý nhưng đã quá hạn SLA.';
+        stuckReason = 'Phản ánh trùng đang chờ phản ánh gốc xử lý nhưng đã quá hạn xử lý.';
         stuckDuration = overdueDurationLabel;
       } else if (hasComplaint) {
         isStuck = true;
@@ -761,7 +760,7 @@ export function buildWorkflowModel({ request, workOrders = [], task = null, now 
         stuckDuration = isSlaOverdue ? overdueDurationLabel : 'Cần lập phiếu mới';
       } else if (isSlaOverdue) {
         isStuck = true;
-        stuckReason = 'Đã phân loại nhưng chưa lập phiếu giao việc, đã quá hạn SLA.';
+        stuckReason = 'Đã phân loại nhưng chưa lập phiếu giao việc, đã quá hạn xử lý.';
         stuckDuration = overdueDurationLabel;
       } else if (hasComplaint) {
         isStuck = true;
@@ -789,8 +788,8 @@ export function buildWorkflowModel({ request, workOrders = [], task = null, now 
       } else if (isSlaOverdue) {
         isStuck = true;
         stuckReason = primaryOrder.assignment_pending
-          ? 'Đã gửi phân công nhưng kỹ thuật viên chưa xác nhận nhận việc, đã quá hạn SLA.'
-          : 'Phiếu công việc chưa được Trưởng BP Kỹ thuật phân công và đã quá hạn SLA.';
+          ? 'Đã gửi phân công nhưng kỹ thuật viên chưa xác nhận nhận việc, đã quá hạn xử lý.'
+          : 'Phiếu công việc chưa được Trưởng BP Kỹ thuật phân công và đã quá hạn xử lý.';
         stuckDuration = overdueDurationLabel;
       } else if (hasComplaint) {
         isStuck = true;
@@ -805,11 +804,11 @@ export function buildWorkflowModel({ request, workOrders = [], task = null, now 
         stuckDuration = isSlaOverdue ? overdueDurationLabel : 'Cần làm lại';
       } else if (primaryOrder.status === 'ON_HOLD') {
         isStuck = true;
-        stuckReason = 'Phiếu kỹ thuật đang tạm dừng tại hiện trường (ON_HOLD).';
+        stuckReason = 'Phiếu kỹ thuật đang tạm dừng tại hiện trường.';
         stuckDuration = isSlaOverdue ? overdueDurationLabel : 'Đang tạm dừng';
       } else if (isSlaOverdue) {
         isStuck = true;
-        stuckReason = 'Kỹ thuật viên đang xử lý phiếu kỹ thuật nhưng đã vượt ngưỡng SLA.';
+        stuckReason = 'Kỹ thuật viên đang xử lý phiếu kỹ thuật nhưng đã quá hạn xử lý.';
         stuckDuration = overdueDurationLabel;
       } else if (hasComplaint) {
         isStuck = true;
@@ -831,8 +830,8 @@ export function buildWorkflowModel({ request, workOrders = [], task = null, now 
       } else if (isSlaOverdue) {
         isStuck = true;
         stuckReason = primaryOrder.status === 'WAITING_ACCEPTANCE'
-          ? 'Phiếu kỹ thuật đang chờ nghiệm thu và đã vượt ngưỡng SLA.'
-          : 'Phiếu đã nghiệm thu nhưng yêu cầu chưa được đóng, đã quá hạn SLA.';
+          ? 'Phiếu kỹ thuật đang chờ nghiệm thu và đã quá hạn xử lý.'
+          : 'Phiếu đã nghiệm thu nhưng yêu cầu chưa được đóng, đã quá hạn xử lý.';
         stuckDuration = overdueDurationLabel;
       }
     }

@@ -239,7 +239,7 @@ export function ImportRunsView({ account, client }) {
 
   return <div className="desktop-page import-runs-page">
     <div className="page-heading">
-      <div><p className="eyebrow">{phrase("Dữ liệu căn hộ · {0}", account.site)}</p><h1>{copyText("Nhập dữ liệu căn hộ")}</h1><p>{copyText("Tải CSV lên, xem kết quả kiểm tra rồi mới áp dụng vào database.")}</p></div>
+      <div><p className="eyebrow">{phrase("Dữ liệu căn hộ · {0}", account.site)}</p><h1>{copyText("Nhập dữ liệu căn hộ")}</h1><p>{copyText("Tải tệp CSV lên, xem trước kết quả kiểm tra rồi mới lưu vào hệ thống.")}</p></div>
       <button className="button-secondary" type="button" onClick={downloadTemplate} disabled={Boolean(busy)}><Download size={16} aria-hidden="true" />{copyText("Tải mẫu CSV")}</button>
     </div>
 
@@ -259,7 +259,7 @@ export function ImportRunsView({ account, client }) {
         </fieldset>
         <label className="field-label" htmlFor="import-building-code">{copyText("Mã tòa nhà")}</label>
         <input id="import-building-code" disabled={Boolean(busy)} className="import-input" value={buildingCode} onChange={event => setBuildingCode(event.target.value)} maxLength={50} autoComplete="off" />
-        <p className="helper-text">{copyText("Nhập mã tòa trong site đang hoạt động. Không nhập tenant, site ID hoặc role.")}</p>
+        <p className="helper-text">{copyText("Nhập mã tòa nhà trong khu đô thị bạn đang làm việc.")}</p>
         <label className="field-label" htmlFor="unit-import-file">{copyText("Tệp CSV")}</label>
         <input id="unit-import-file" disabled={Boolean(busy)} className="import-input" type="file" accept=".csv,text/csv" onChange={event => onFileChange(event.target.files?.[0] || null)} />
         {file && <div className="import-file-summary"><strong>{file.name}</strong><span>{Math.ceil(file.size / 1024)} KB · {phrase("{0} cột", headers.length)}</span></div>}
@@ -280,7 +280,7 @@ export function ImportRunsView({ account, client }) {
         <div className="import-actions">
           <button className="button-primary" type="button" onClick={upload} disabled={Boolean(busy) || !file || !buildingCode.trim()}><Upload size={16} aria-hidden="true" />{copyText("Tải CSV lên")}</button>
           {run?.status === 'UPLOADED' && <button className="button-secondary" type="button" onClick={preview} disabled={Boolean(busy) || !mappingReady || run.source_is_quarantined}><RefreshCw size={16} aria-hidden="true" />{copyText("Kiểm tra dữ liệu")}</button>}
-          {run?.status === 'PREVIEWED' && <button className="button-primary" type="button" onClick={apply} disabled={Boolean(busy) || run.source_is_quarantined}>{copyText("Áp dụng vào database")}</button>}
+          {run?.status === 'PREVIEWED' && <button className="button-primary" type="button" onClick={apply} disabled={Boolean(busy) || run.source_is_quarantined}>{copyText("Lưu vào hệ thống")}</button>}
         </div>
       </section>
 

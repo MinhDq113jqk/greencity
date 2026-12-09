@@ -217,6 +217,7 @@ def source(source: str, identifier: UUID, request: Request, unit_id: UUID | None
 
 @router.post('/support')
 def support(body: AssistantRequest, request: Request, context: UserContext = Depends(get_current_user_context), key: str = Header(..., alias='Idempotency-Key')):
+    context.assert_role(*ASSISTANT_ACTORS)
     def execute(session):
         row = conversation_for(session, context, body.conversation_id, lock=True) if body.conversation_id else AssistantConversation(**scope_values(context), title=body.query[:200], messages=[])
         if body.conversation_id:
@@ -230,7 +231,7 @@ def support(body: AssistantRequest, request: Request, context: UserContext = Dep
         else: result = service.answer(session, context, body)
         row.messages = [*row.messages, {'query': body.query, 'at': utc_now().isoformat(), **result}]; row.version += 1
         return row, 'profile'
-    return command(request, context, key, 'assistant.support', body.model_dump(mode='json'), execute, roles=ROLES)
+    return command(request, context, key, 'assistant.support', body.model_dump(mode='json'), execute, roles=('merchant', *ROLES))
 
 
 @router.post('/workflow', response_model=WorkflowConverseResponse)

@@ -10,10 +10,12 @@ from app.models.account import Account
 from app.models.platform import Attachment, AuditEvent
 from app.models.resident_portal import PortalRequestMessage
 from app.models.service import CaseRecord, ServiceRequest, WorkOrder
+from app.models.support_chat import SupportChat
 from app.schemas.r2 import ResidentRecheckView
 from app.schemas.resident_service_requests import PreviousRequestResult
 from app.services.cleaning_request_evidence import cleaning_result_photo
 from app.services.outbox import enqueue_notification
+from app.services.repair_appointments import RESIDENT_APPOINTMENT_NOTICES
 
 
 REQUEST_INFO_NOTICE = 'RESIDENT_REQUEST_NEEDS_INFO'
@@ -21,14 +23,46 @@ RESULT_NOTICE = 'RESIDENT_REQUEST_RESULT'
 RECHECK_NOTICE = 'RESIDENT_REQUEST_RECHECK_REVIEWED'
 REDISPATCH_NOTICE = 'RESIDENT_REQUEST_RECHECK_REDISPATCH'
 COMPLAINT_NOTICE = 'RESIDENT_REQUEST_COMPLAINT_RESOLVED'
-FOLLOWUP_CODES = (REQUEST_INFO_NOTICE, RESULT_NOTICE, RECHECK_NOTICE, REDISPATCH_NOTICE, COMPLAINT_NOTICE)
+FOLLOWUP_CODES = (
+    REQUEST_INFO_NOTICE,
+    RESULT_NOTICE,
+    RECHECK_NOTICE,
+    REDISPATCH_NOTICE,
+    COMPLAINT_NOTICE,
+    *RESIDENT_APPOINTMENT_NOTICES,
+)
 
 
 def resident_request_ownership(context):
-    return or_(ServiceRequest.owner_account_id == context.account_id,
-        ServiceRequest.created_by_id == context.account_id, *(
+    linked_chat_owner = (
+        select(SupportChat.id)
+        .where(
+            SupportChat.linked_service_request_id == ServiceRequest.id,
+            SupportChat.tenant_id == ServiceRequest.tenant_id,
+            SupportChat.site_id == ServiceRequest.site_id,
+            SupportChat.building_id == ServiceRequest.building_id,
+            SupportChat.unit_id == ServiceRequest.unit_id,
+            or_(
+                SupportChat.account_id == context.account_id,
+                *(
+                    and_(SupportChat.unit_id == unit_id, SupportChat.account_id == grantor)
+                    for unit_id, grantor, permissions in context.resident_delegation_grantors
+                    if "requests" in permissions
+                ),
+            ),
+        )
+        .correlate(ServiceRequest)
+        .exists()
+    )
+    return or_(
+        ServiceRequest.owner_account_id == context.account_id,
+        ServiceRequest.created_by_id == context.account_id,
+        linked_chat_owner,
+        *(
             and_(ServiceRequest.unit_id == unit_id, ServiceRequest.owner_account_id == grantor)
-            for unit_id, grantor, permissions in context.resident_delegation_grantors if 'requests' in permissions))
+            for unit_id, grantor, permissions in context.resident_delegation_grantors if 'requests' in permissions
+        ),
+    )
 
 
 def notify_request_followup(session, context, request, row, template, *, requested_by=None):
@@ -40,8 +74,20 @@ def notify_request_followup(session, context, request, row, template, *, request
         REDISPATCH_NOTICE: 'Đang điều phối lại phiếu kiểm tra',
         COMPLAINT_NOTICE: 'Đã có phản hồi về khiếu nại',
     }[template]
+    linked_chat_accounts = session.scalars(select(SupportChat.account_id).where(
+        SupportChat.linked_service_request_id == row.id,
+        SupportChat.tenant_id == row.tenant_id,
+        SupportChat.site_id == row.site_id,
+        SupportChat.building_id == row.building_id,
+        SupportChat.unit_id == row.unit_id,
+    )).all()
+    candidate_ids = {
+        account_id
+        for account_id in (row.owner_account_id, row.created_by_id, requested_by, *linked_chat_accounts)
+        if account_id is not None
+    }
     accounts = session.scalars(select(Account).where(Account.tenant_id == row.tenant_id,
-        Account.is_active.is_(True), Account.id.in_({row.owner_account_id, row.created_by_id, requested_by}))).all()
+        Account.is_active.is_(True), Account.id.in_(candidate_ids))).all()
     for account in accounts:
         try:
             recipient = context_for_account(session, account, row.site_id)

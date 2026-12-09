@@ -70,8 +70,10 @@ const orderStatus = (key, status) => ['assignments_pending', 'my_pending_offers'
     : key === 'payment_match' && status === 'OPEN' ? copyText('Chưa đối soát')
       : copyText(recordStatus[status]) || codeLabel(status);
 
-export function OverviewQueue({ client, role, queues, counts, activeKey, onSelect, asOf, revision, buildingId = '', onOpenRecord, onOpenModule }) {
-  const [paging, setPaging] = useState(null);
+export function OverviewQueue({ client, role, queues, counts, activeKey, onSelect, asOf, revision, buildingId = '', paging: controlledPaging, onPagingChange, onOpenRecord, onOpenModule }) {
+  const [localPaging, setLocalPaging] = useState(null);
+  const paging = onPagingChange ? controlledPaging : localPaging;
+  const setPaging = onPagingChange || setLocalPaging;
   const page = paging?.key === activeKey && (paging?.buildingId || '') === buildingId ? paging.page : 1;
   const [result, setResult] = useState(null);
   const [retry, setRetry] = useState(0);
@@ -169,10 +171,14 @@ export function OverviewQueue({ client, role, queues, counts, activeKey, onSelec
     })()}
     {data?.items.length > 0 && <ul className="overview-records">
       {data.items.map(item => {
-        const overdue = item.due_at && Date.parse(item.due_at) < Date.parse(asOf) && statusesWithDeadline.includes(activeKey);
+        const overdue = Boolean(
+          (item.due_at && Date.parse(item.due_at) <= Date.parse(asOf) && (statusesWithDeadline.includes(activeKey) || activeKey.startsWith('request_') || activeKey === 'new_requests'))
+          || item.attention_signals?.some(signal => signal.code === 'SLA_OVERDUE'),
+        );
         const priority = item.priority === 'CRITICAL' ? 'Nghiêm trọng'
           : item.priority === 'URGENT' ? 'Khẩn cấp'
             : item.priority === 'HIGH' ? 'Ưu tiên cao' : '';
+        const priorityTone = ['CRITICAL', 'URGENT'].includes(item.priority) ? 'is-urgent' : 'is-high';
         const timing = activeKey === 'request_attention' ? null
           : item.starts_at ? phrase('{0} – {1}', dateTime.format(new Date(item.starts_at)), dateTime.format(new Date(item.due_at)))
           : activeKey === 'request_recheck' ? phrase('Chờ từ {0}', dateTime.format(new Date(item.since)))
@@ -187,8 +193,8 @@ export function OverviewQueue({ client, role, queues, counts, activeKey, onSelec
             <span className="overview-record-info">
               {item.amount_vnd != null && <strong>{amount.format(item.amount_vnd)}</strong>}
               <span className="overview-record-status">{orderStatus(activeKey, item.status)}</span>
-              {priority && <span className="overview-record-alert">{copyText(priority)}</span>}
-              {overdue && <span className="overview-record-alert">{copyText('Quá hạn')}</span>}
+              {priority && <span className={`overview-record-alert ${priorityTone}`}>{copyText(priority)}</span>}
+              {overdue && <span className="overview-record-alert is-overdue">{copyText('Quá hạn')}</span>}
             </span>
             <ArrowRight size={17} aria-hidden="true" />
           </button>

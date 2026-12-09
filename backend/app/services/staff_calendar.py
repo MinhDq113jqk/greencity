@@ -6,7 +6,8 @@ from sqlalchemy import or_, select
 from app.models.maintenance import MaintenanceOccurrence
 from app.models.operational_control import OperationsRecord, StaffCalendarEntry
 from app.models.operations import CleaningRoute, CleaningShift, CleaningTask, SecurityShift
-from app.models.service import ServiceRequest, WorkOrder
+from app.models.service import ServiceRequest, ServiceRequestAppointment, WorkOrder
+from app.models.unit import Unit
 from app.services.resident_portal import staff_conditions
 from app.services.sad_completion import sla_deadline
 
@@ -36,12 +37,15 @@ def staff_calendar(session, context, day: date):
     items = []
     backlog = []
 
-    def schedule(row, kind, title, starts_at, ends_at=None):
+    def schedule(row, kind, title, starts_at, ends_at=None, extra=None):
         if starts_at < end and (ends_at > start if ends_at is not None else starts_at >= start):
-            items.append({
+            entry = {
                 "id": row.id, "kind": kind, "title": title, "status": row.status,
                 "starts_at": starts_at, "ends_at": ends_at, "version": row.version if kind == "PERSONAL" else None,
-            })
+            }
+            if extra:
+                entry.update(extra)
+            items.append(entry)
 
     def pending_work(row, kind, title, due_at=None, waiting=False):
         backlog.append({
@@ -116,6 +120,35 @@ def staff_calendar(session, context, day: date):
     )).unique()
     for shift, route in cleaning_shifts:
         schedule(shift, "CLEANING", route, shift.scheduled_start_at, shift.scheduled_end_at)
+
+    appointments = session.execute(select(ServiceRequestAppointment, ServiceRequest, Unit).join(
+        ServiceRequest,
+        (ServiceRequest.id == ServiceRequestAppointment.service_request_id)
+        & (ServiceRequest.tenant_id == ServiceRequestAppointment.tenant_id)
+        & (ServiceRequest.site_id == ServiceRequestAppointment.site_id),
+    ).join(
+        Unit,
+        (Unit.id == ServiceRequestAppointment.unit_id)
+        & (Unit.building_id == ServiceRequestAppointment.building_id),
+    ).where(
+        *context.scope_conditions(ServiceRequestAppointment),
+        ServiceRequestAppointment.assigned_staff_id == context.account_id,
+        ServiceRequestAppointment.status.in_(("CONFIRMED", "PROPOSED")),
+        *overlaps(ServiceRequestAppointment.starts_at, ServiceRequestAppointment.ends_at),
+    )).all()
+    for appointment, service_request, unit in appointments:
+        schedule(
+            appointment,
+            "REPAIR_APPOINTMENT",
+            f"Hẹn sửa chữa · Căn {unit.unit_number} · {service_request.code}",
+            appointment.starts_at,
+            appointment.ends_at,
+            extra={
+                "service_request_id": service_request.id,
+                "code": service_request.code,
+                "unit_number": unit.unit_number,
+            },
+        )
 
     requests = session.scalars(select(ServiceRequest).where(
         *scoped(ServiceRequest), ServiceRequest.owner_account_id == context.account_id,

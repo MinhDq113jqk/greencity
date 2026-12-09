@@ -20,9 +20,11 @@ export function GreenAssistantLauncher(props) {
     historyKey = ASSISTANT_STORAGE_KEY,
     initialState = null,
     defaultOpen = false,
+    isOpen,
+    onOpenChange,
   } = props;
 
-  const [activated, setActivated] = useState(Boolean(defaultOpen));
+  const [activated, setActivated] = useState(Boolean(defaultOpen || isOpen));
   const [hoverSignal, setHoverSignal] = useState(0);
 
   useEffect(() => {
@@ -51,7 +53,10 @@ export function GreenAssistantLauncher(props) {
       <button
         type="button"
         className="assistant-launcher"
-        onClick={() => setActivated(true)}
+        onClick={() => {
+          setActivated(true);
+          onOpenChange?.(true);
+        }}
         onPointerEnter={() => setHoverSignal(value => value + 1)}
         aria-label={phrase(`${launcherLabel}{0}`, '')}
         aria-expanded={false}
@@ -86,7 +91,7 @@ export function GreenAssistantLauncher(props) {
   );
 
   return (
-    <LazySection resetKey={historyKey} fallback={loadingDialog} silentOnError>
+    <LazySection resetKey={historyKey} fallback={isOpen === false ? shellButton : loadingDialog} silentOnError>
       <LazyGreenAssistant {...props} defaultOpen />
     </LazySection>
   );

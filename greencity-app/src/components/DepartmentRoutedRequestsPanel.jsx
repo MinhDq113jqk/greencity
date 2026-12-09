@@ -241,7 +241,7 @@ export function DepartmentRoutedRequestsPanel({ department, account, client, onT
                   <Clock size={13} aria-hidden="true" style={{ flexShrink: 0 }} />
                   <span style={item.isOverdue ? { color: 'var(--badge-rose-ink)', fontWeight: 700 } : undefined}>
                     {phrase('Hạn xử lý {0}', item.deadline)}
-                    {item.isOverdue ? ` (${copyText('Quá hạn SLA')})` : ''}
+                    {item.isOverdue ? ` (${copyText('Quá hạn xử lý')})` : ''}
                   </span>
                   {item.routingAssigneeName ? <span>· {phrase('Phụ trách: {0}', item.routingAssigneeName)}</span> : null}
                 </p>

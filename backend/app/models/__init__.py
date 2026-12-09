@@ -1,4 +1,6 @@
 from app.models.base import Base
+from app.models.support_chat import SupportChat, SupportChatDuty, SupportChatMessage
+from app.models.support_call import SupportCall
 from app.models.resident_portal import (
     PortalFinancialAdjustment,
     PortalResourceClosure,
@@ -66,6 +68,7 @@ from app.models.service import (
     PendingCharge,
     ServiceCategory,
     ServiceRequest,
+    ServiceRequestAppointment,
     WorkOrder,
     WorkOrderChecklistItem,
 )
@@ -135,6 +138,7 @@ __all__ = [
     "SubmissionExternalReference",
     "ServiceCategory",
     "ServiceRequest",
+    "ServiceRequestAppointment",
     "WorkOrder",
     "WorkOrderChecklistItem",
     "CostLine",

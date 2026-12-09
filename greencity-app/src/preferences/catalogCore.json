@@ -217,8 +217,8 @@
     "Billing run"
   ],
   "Billing Run gần đây": [
-    "đợt tính phí gần đây",
-    "Billing Run recently"
+    "Đợt tính phí gần đây",
+    "Recent billing runs"
   ],
   "Bỏ trống nếu chỉ có snapshot người nhận.": [
     "Có thể để trống nếu chỉ ghi nhận thông tin người nhận lúc tiếp nhận.",
@@ -248,8 +248,8 @@
     "The shift, patrol, exceptions, and security operations rights are all decided by Server in the current session."
   ],
   "Ca vệ sinh có checklist không đạt yêu cầu (REWORK_REQUIRED).": [
-    "Ca vệ sinh có danh sách kiểm tra không đạt yêu cầu (REWORK_REQUIRED).",
-    "The toilet has Checklist which does not meet the requirements (REWORK_REQUIAD)."
+    "Ca vệ sinh có hạng mục chưa đạt, cần làm lại.",
+    "Cleaning shift has failed checklist items requiring rework."
   ],
   "Ca vệ sinh của tôi": "My cleaning shifts",
   "Ca, checklist và quyền thao tác vệ sinh đều do backend quyết định theo phiên hiện tại.": [
@@ -266,16 +266,16 @@
     "Service case"
   ],
   "Case chỉ mở sau khi bàn giao hoặc khi đã ghi nhận ngoại lệ.": [
-    "hồ sơ xử lý chỉ mở sau khi bàn giao hoặc khi đã ghi nhận ngoại lệ.",
-    "Case is only open after the handover or when the exception is noted."
+    "Hồ sơ xử lý chỉ mở sau khi bàn giao hoặc khi có sự cố phát sinh.",
+    "A shared case can only be opened after handover or once an exception is recorded."
   ],
   "Case dùng chung": [
-    "hồ sơ xử lý dùng chung",
-    "General Case"
+    "Hồ sơ xử lý dùng chung",
+    "Shared case"
   ],
   "Case, incident và bằng chứng": [
-    "hồ sơ xử lý, incident và bằng chứng",
-    "Case, Incident and Evidence"
+    "Hồ sơ xử lý, sự cố và ảnh bằng chứng",
+    "Case, incident, and evidence"
   ],
   "căn": "_Other Organiser",
   "Căn": "Square",
@@ -318,8 +318,8 @@
     "Synchronising folder"
   ],
   "Cần có Billing Account do backend cấp trước khi cấu hình phí hoặc nhận payment.": [
-    "Cần có Billing Account do máy chủ cấp trước khi cấu hình phí hoặc nhận payment.",
-    "Billing Accunt is required by Server level before configuring fee or receiving payment."
+    "Cần có tài khoản phí của căn hộ trước khi thiết lập phí hoặc ghi nhận thanh toán.",
+    "A billing account is required before configuring fees or recording payments."
   ],
   "Cần hỗ trợ đăng nhập?": "Need help signing in?",
   "cần mật khẩu riêng trước khi mở GreenCity.": "need a password before opening GreenCity.",
@@ -335,8 +335,8 @@
     "Set resolution deadlines by building and priority"
   ],
   "Câu hỏi được gửi qua backend đã đăng nhập; API key không nằm trong trình duyệt. Lịch sử chỉ lưu trên máy này, riêng theo site; nút Xóa trong Lịch sử xóa site hiện tại và đăng xuất sẽ thử xóa lịch sử của tài khoản. Không nhập mật khẩu, OTP hay dữ liệu cư dân thật.": [
-    "Câu hỏi được gửi qua máy chủ đã đăng nhập; API key không nằm trong trình duyệt. Lịch sử chỉ lưu trên máy này, riêng theo khu đô thị; nút Xóa trong Lịch sử xóa khu đô thị hiện tại và đăng xuất sẽ thử xóa lịch sử của tài khoản. Không nhập mật khẩu, OTP hay dữ liệu cư dân thật.",
-    "The question sent via Server has been logged in; API Key is not in the browser. The history is only on this computer, separately according to Urban Area; the deletion button in the current Urban Area History and logout will try to erase the account's history. Do not enter the password, OTP or the actual residential data."
+    "Cuộc trò chuyện được xử lý an toàn qua tài khoản bạn đã đăng nhập. Lịch sử chỉ lưu trên thiết bị này theo từng khu đô thị; nhấn Xóa trong mục Lịch sử để xóa riêng khu đô thị hiện tại, hoặc đăng xuất để xóa lịch sử của tài khoản. Vui lòng không nhập mật khẩu, mã OTP hay thông tin nhạy cảm.",
+    "Conversations are processed securely through your signed-in account. History is stored only on this device per urban area; use Clear in History to erase the current urban area, or sign out to clear your account history. Do not enter passwords, OTP codes, or sensitive personal data."
   ],
   "Cây phân khu – tòa – tầng – không gian/căn": [
     "Cấu trúc khu đô thị",
@@ -356,16 +356,16 @@
     "Checklist"
   ],
   "Checklist bắt buộc": [
-    "danh sách kiểm tra bắt buộc",
-    "Force Checklist"
+    "Danh sách kiểm tra bắt buộc",
+    "Required checklist"
   ],
   "Checklist được snapshot theo từng khu vực khi tạo ca.": [
-    "danh sách kiểm tra được số liệu đã lưu theo từng khu vực khi tạo ca.",
-    "Checklist was Snapshot in each of the areas when making the cassies."
+    "Danh mục công việc kiểm tra được cố định theo từng khu vực ngay khi tạo ca.",
+    "Checklists are snapshotted per area when the shift is created."
   ],
   "Checklist, mỗi dòng một mục": [
-    "danh sách kiểm tra, mỗi dòng một mục",
-    "Checklist, Each Line One Entry"
+    "Danh sách kiểm tra, mỗi dòng một mục",
+    "Checklist, one item per line"
   ],
   "Chế độ": "Mode",
   "Chênh lệch": "The difference.",
@@ -395,8 +395,8 @@
   ],
   "Chính sách": "Policy",
   "Chính sách được chụp lúc tạo yêu cầu; WAITING_INFO không tự dừng SLA.": [
-    "Chính sách được chụp lúc tạo yêu cầu; WAITING_INFO không tự dừng thời hạn xử lý.",
-    "The policy was taken at the time of creation; WAICK_INFO did not stop SLA on its own."
+    "Quy định thời hạn được áp dụng ngay khi tạo yêu cầu; khi chờ cư dân bổ sung thông tin, đồng hồ tính hạn không tự dừng.",
+    "The policy is captured when the request is created; waiting for resident information does not pause the deadline automatically."
   ],
   "Chọn": "Select",
   "Chọn ảnh": "Select Image",
@@ -414,8 +414,8 @@
     "Select the apartment to move the request to Customer Support."
   ],
   "Chọn căn hộ từ danh sách máy chủ trả về. Không nhập tenant, site hoặc quyền vào biểu mẫu.": [
-    "Chọn căn hộ từ danh sách máy chủ trả về. Không nhập tenant, khu đô thị hoặc quyền vào biểu mẫu.",
-    "Select the apartment from the returned server list. Do not enter tenant, Urban Area or access to the template."
+    "Chọn căn hộ từ danh sách có sẵn thuộc khu đô thị bạn phụ trách.",
+    "Select an apartment from the authorized list for your urban area."
   ],
   "Chọn Đạt hoặc Không đạt cho từng mục. Kết quả Không đạt sẽ tạo Work Order và Case làm lại khi nộp.": [
     "Chọn Đạt hoặc Không đạt cho từng mục. Khi gửi, hệ thống sẽ lập phiếu giao việc và hồ sơ xử lý cho các mục không đạt.",
@@ -427,12 +427,12 @@
   ],
   "Chọn hồ sơ": "Select Profile",
   "Chọn một bưu phẩm để xem version, snapshot và hành động kế tiếp.": [
-    "Chọn một bưu phẩm để xem version, số liệu đã lưu và hành động kế tiếp.",
-    "Select a package to view version, Snapshot and next action."
+    "Chọn một bưu phẩm để xem thông tin người nhận và thao tác tiếp theo.",
+    "Select a parcel to view recipient details and next steps."
   ],
   "Chọn từ kết quả backend; số tiền và dòng snapshot chỉ đọc.": [
-    "Chọn từ kết quả máy chủ; số tiền và dòng số liệu đã lưu chỉ đọc.",
-    "Select from Server Results; the money and line Snapshot read-only."
+    "Chọn từ danh sách hệ thống trả về; số tiền và chi tiết hóa đơn đã chốt không thể chỉnh sửa.",
+    "Select from server results; amounts and finalized invoice lines are read-only."
   ],
   "Chờ bổ sung thông tin": "Wait for information plugin",
   "Chờ duyệt": "Awaiting approval",
@@ -542,8 +542,8 @@
     "Customer Support"
   ],
   "CSKH có thể tạo yêu cầu bằng lựa chọn máy chủ cấp; danh tính, danh sách và Unit 360° tiếp tục dùng cùng phiên thật.": [
-    "chăm sóc khách hàng có thể tạo yêu cầu bằng lựa chọn máy chủ cấp; danh tính, danh sách và Unit 360° tiếp tục dùng cùng phiên thật.",
-    "Customer Support can create requests by level server selection; identity, list and unit 360°N continue to use the same real session."
+    "Nhân viên chăm sóc khách hàng có thể tạo yêu cầu theo tòa nhà được phân công; thông tin cư dân và tra cứu căn hộ luôn đồng bộ trong phiên làm việc.",
+    "Customer support can create requests for assigned buildings while keeping resident and apartment lookup synced in the active session."
   ],
   "Ctrl K · Tìm trong trang dữ liệu hiện tại": "Ctrl K · Find on this page",
   "Cuộc trao đổi": "Exchange",
@@ -583,8 +583,8 @@
   "Diện tích": "Area",
   "dòng": "lines",
   "Dòng snapshot": [
-    "Dòng số liệu đã lưu",
-    "Line Snapshot"
+    "Chi tiết dòng phí đã chốt",
+    "Finalized line"
   ],
   "DÒNG THỜI GIAN & ĐỐI SOÁT GIAO DỊCH": [
     "DÒNG THỜI GIAN và ĐỐI SOÁT GIAO DỊCH",
@@ -609,8 +609,8 @@
   ],
   "Dự toán": "Computing",
   "Đã chạy scheduler; occurrence và Work Order đã được đọc lại từ máy chủ.": [
-    "Đã chạy scheduler; occurrence và phiếu giao việc đã được đọc lại từ máy chủ.",
-    "Have run scheduler; Octurer and Work Order have been rereaded from Server."
+    "Đã tạo lịch bảo trì tự động và cập nhật lại danh sách phiếu giao việc.",
+    "Scheduled maintenance occurrences and work orders have been refreshed from the server."
   ],
   "Đã đăng xuất.": "You have been signed out.",
   "Đã đóng": "Closed",
@@ -663,8 +663,8 @@
   "Đã phân công": "Assigned",
   "Đã phân loại": "Triaged",
   "Đã tải cùng snapshot đang xem.": [
-    "Đã tải cùng số liệu đã lưu đang xem.",
-    "Loaded with Snapshot watching."
+    "Đã tải đúng dữ liệu tại mốc đang xem.",
+    "Downloaded the exact report currently shown."
   ],
   "Đã tạo Asset.": [
     "Đã tạo tài sản.",
@@ -706,8 +706,8 @@
   "Đang mở GreenAssistant…": "Opening GreenAssistant…",
   "Đang tải": "Downloading",
   "Đang tải Asset, kế hoạch và occurrence…": [
-    "Đang tải tài sản, kế hoạch và occurrence…",
-    "Downloading Asset, planning and ccurerence..."
+    "Đang tải thiết bị, kế hoạch và lịch bảo trì…",
+    "Loading assets, plans, and scheduled maintenance…"
   ],
   "Đang tải hồ sơ công việc…": "Downloading job profile...",
   "Đang tải hồ sơ và Work Order từ máy chủ…": [
@@ -894,12 +894,12 @@
     "Resolution deadline"
   ],
   "Hạn SLA:": [
-    "Hạn thời hạn xử lý:",
-    "SLA deadline:"
+    "Hạn xử lý:",
+    "Deadline:"
   ],
   "Hàng đợi Outbox & Kênh gửi": [
-    "Hàng đợi Outbox và Kênh gửi",
-    "Sendbox and Channel queues"
+    "Hàng đợi gửi thông báo và kênh gửi",
+    "Notification delivery queue & channels"
   ],
   "hạng mục": "item class",
   "Hạng mục & mốc nghiệm thu": [
@@ -935,7 +935,7 @@
     "Chưa có thông tin cư trú đang có hiệu lực.",
     "No current occupancy records."
   ],
-  "Hồ sơ cọc": "Postal profile",
+  "Hồ sơ cọc": "Deposits",
   "Hồ sơ của tôi": [
     "Thông tin cá nhân",
     "Personal information"
@@ -1019,8 +1019,8 @@
   "Kết nối cư dân, Ban quản lý và các đội vận hành trên cùng một ứng dụng.": "One place for residents, the management office and maintenance teams.",
   "Kết quả": "Results",
   "Kết quả checklist là lịch sử của ca này và chỉ đọc sau khi task đã được nộp hoặc đóng.": [
-    "Kết quả danh sách kiểm tra là lịch sử của ca này và chỉ đọc sau khi task đã được nộp hoặc đóng.",
-    "Checklist results are the history of the case and only read after the task has been submitted or closed."
+    "Kết quả kiểm tra được lưu làm lịch sử ca trực và không thể sửa sau khi đã nộp hoặc đóng ca.",
+    "Checklist results are saved as shift history and become read-only once submitted or closed."
   ],
   "Kết thúc": "Finish",
   "Kết thúc dịch vụ": "Service ended",
@@ -1080,12 +1080,12 @@
   ],
   "Không thể hoàn tất đăng nhập.": "Could not close temporary folder: %s",
   "Không thể kết nối backend. Kiểm tra cấu hình API và kết nối mạng rồi thử lại.": [
-    "Không thể kết nối máy chủ. Kiểm tra cấu hình API và kết nối mạng rồi thử lại.",
-    "Could not connect Server. Check your API configuration and network connection and try again."
+    "Không thể kết nối máy chủ. Vui lòng kiểm tra kết nối mạng rồi thử lại.",
+    "Unable to connect to the server. Check your network connection and try again."
   ],
   "Không thể xác nhận KPI mới từ máy chủ. Dữ liệu cũ không được hiển thị như một snapshot hiện tại.": [
-    "Không thể xác nhận KPI mới từ máy chủ. Dữ liệu cũ không được hiển thị như một số liệu đã lưu hiện tại.",
-    "Unable to verify new KPI from Server. The old data is not shown as a current Snapshot."
+    "Chưa cập nhật được chỉ số mới từ máy chủ. Số liệu cũ được tạm ẩn để tránh nhầm lẫn.",
+    "Could not refresh live metrics from the server. Outdated figures are hidden to prevent confusion."
   ],
   "Không xác định": "Unknown",
   "Không xóa được lịch sử GreenAssistant. Hãy xóa dữ liệu trang web trong cài đặt trình duyệt.": "GreenAssistant history could not be cleared. Clear this site’s data in your browser settings.",
@@ -1112,8 +1112,8 @@
     "Terms and Clocklines"
   ],
   "Kỳ đang chốt giữ nguyên snapshot; hãy chọn ngày hiệu lực từ kỳ kế tiếp.": [
-    "Kỳ đang chốt giữ nguyên số liệu đã lưu; hãy chọn ngày hiệu lực từ kỳ kế tiếp.",
-    "The time is holding still Snapshot; select the date of effect from the next term."
+    "Kỳ đang chốt giữ nguyên dữ liệu đã tính; hãy chọn ngày hiệu lực từ kỳ kế tiếp.",
+    "A closing period keeps its finalized figures; choose an effective date starting next period."
   ],
   "Kỳ kế toán": "Accounting period",
   "Kỹ thuật & Bảo trì": [
@@ -1122,8 +1122,8 @@
   ],
   "Kỹ thuật viên": "Technician",
   "Kỳ và version phí này đã có Billing Run. Tải lại danh sách trước khi thao tác tiếp.": [
-    "Kỳ và version phí này đã có đợt tính phí. Tải lại danh sách trước khi thao tác tiếp.",
-    "The term and version of this fee already has Billing Run. Reloading the list before the next operation."
+    "Kỳ thu và biểu phí này đã có đợt tính phí trước đó. Hãy tải lại danh sách trước khi thao tác tiếp.",
+    "A billing run already exists for this period and fee schedule. Refresh the list before continuing."
   ],
   "Làm mới": "Refresh",
   "Lập bản tính định kỳ ở phần Tính phí; phí dịch vụ được lập từ mục Phí & VNPay. Bản nháp chưa ghi nợ.": [
@@ -1156,8 +1156,8 @@
   ],
   "Liên hệ quản trị viên của Ban quản lý nếu không đăng nhập được. Không gửi mật khẩu qua kênh hỗ trợ.": "Contact your management office administrator if you cannot sign in. Do not share your password with support.",
   "Liên hệ snapshot": [
-    "Liên hệ số liệu đã lưu",
-    "Contact Snapshot"
+    "Liên hệ người nhận",
+    "Recipient contact"
   ],
   "Liên kết incident": "Incident Links",
   "Liên kết tài sản & công việc": [
@@ -1311,8 +1311,8 @@
   "Ngôn ngữ": "Language",
   "Nguồn": "Source",
   "Nguồn hiện tại đã khác snapshot": [
-    "Nguồn hiện tại đã khác số liệu đã lưu",
-    "Current source is different"
+    "Dữ liệu hiện tại đã thay đổi so với bản chốt",
+    "Current record differs from the report snapshot"
   ],
   "Nguồn không có": "Source not available",
   "Ngừng hiệu lực": [
@@ -1354,8 +1354,8 @@
     "Enter the reason Case at least 3 characters to retain the processing context."
   ],
   "Nhập mã tòa trong site đang hoạt động. Không nhập tenant, site ID hoặc role.": [
-    "Nhập mã tòa trong khu đô thị đang hoạt động. Không nhập tenant, khu đô thị ID hoặc role.",
-    "Enter court code in Urban Area active. Do not enter tenant, Urban Area ID or role."
+    "Nhập mã tòa nhà trong khu đô thị bạn đang làm việc.",
+    "Enter a building code within your current urban area."
   ],
   "Nhập tên đăng nhập và mật khẩu đã được cấp.": "Enter the username and password you were assigned.",
   "Nhiệm vụ & tồn đọng": [
@@ -1394,8 +1394,8 @@
     "Payment"
   ],
   "Payment hiển thị sau khi backend xác nhận.": [
-    "Payment hiển thị sau khi máy chủ xác nhận.",
-    "Payment displays after Server confirmation."
+    "Khoản thanh toán sẽ hiển thị sau khi hệ thống xác nhận.",
+    "Payments appear once confirmed by the server."
   ],
   "Payment thiếu mã": "Payment Missing Code",
   "PCCC": [
@@ -1490,8 +1490,8 @@
     "Version and Decision"
   ],
   "Phiên CSKH hiện tại chưa có grant tòa nhà phù hợp. Liên hệ quản trị viên để được cấp quyền.": [
-    "Phiên chăm sóc khách hàng hiện tại chưa có grant tòa nhà phù hợp. Liên hệ quản trị viên để được cấp quyền.",
-    "The current version of Customer Support does not have a match building. The administrator's connection to be licensed."
+    "Tài khoản của bạn chưa được phân công phụ trách tòa nhà nào. Liên hệ quản trị viên để được cấp quyền.",
+    "Your account has no buildings assigned yet. Contact an administrator for access."
   ],
   "Phiên đã được thu hồi trên máy chủ.": "Your session has ended.",
   "Phiên đã được thu hồi. Hãy đăng nhập lại.": "Your session has ended. Sign in again.",
@@ -1513,16 +1513,16 @@
   "Phiên xác thực": "Signed in",
   "Phiếu giao việc": "Work order",
   "PIN không hiển thị lại sau khi lưu và chỉ được hash ở backend.": [
-    "PIN không hiển thị lại sau khi lưu và chỉ được hash ở máy chủ.",
-    "PIN does not re-show after saving and is only hash at Server."
+    "Mã PIN chỉ dùng để đối chiếu khi bàn giao, được mã hóa bảo mật và không hiển thị lại sau khi lưu.",
+    "The PIN is encrypted securely on the server and will not be shown again after saving."
   ],
   "Quá hạn SLA": [
-    "Quá hạn thời hạn xử lý",
-    "SLA expired"
+    "Quá hạn xử lý",
+    "Overdue"
   ],
   "Quá SLA trong trang": [
-    "Quá thời hạn xử lý trong trang",
-    "OverSLA in page"
+    "Quá hạn xử lý trong trang",
+    "Overdue on this page"
   ],
   "Quan hệ": "Relationships",
   "Quan hệ cư trú": "Housing Relations",
@@ -1537,12 +1537,12 @@
   "Quản trị viên": "Administrator",
   "Quay lại": "Back",
   "Quota lượt đặt / căn": [
-    "hạn mức lượt đặt / căn",
-    "Quota turn set/base"
+    "Hạn mức lượt đặt / căn",
+    "Booking quota / apartment"
   ],
   "Quota xe / căn hộ": [
-    "hạn mức xe / căn hộ",
-    "Quota car / apartment"
+    "Hạn mức xe / căn hộ",
+    "Vehicle quota / apartment"
   ],
   "Quỹ": "Funding",
   "Quỹ chi": "Substance",
@@ -1607,24 +1607,24 @@
     "Resolution deadlines and service quality"
   ],
   "SLA, bàn giao & chất lượng dịch vụ": [
-    "thời hạn xử lý, bàn giao và chất lượng dịch vụ",
-    "SLA, console and service quality"
+    "Thời hạn xử lý, bàn giao và chất lượng dịch vụ",
+    "Handling deadlines, handoff, and service quality"
   ],
   "Snapshot": [
-    "số liệu đã lưu",
-    "Snapshot"
+    "Bản chốt số liệu",
+    "Report snapshot"
   ],
   "Snapshot lịch sử không đổi sau khi bàn giao. PIN attempts hiện tại:": [
-    "số liệu đã lưu lịch sử không đổi sau khi bàn giao. PIN attempts hiện tại:",
-    "Snapshot history unchanged after handover. PIN Attempts current:"
+    "Thông tin người nhận được giữ nguyên sau khi bàn giao. Số lần nhập sai PIN:",
+    "Recipient details remain unchanged after handover. Failed PIN attempts:"
   ],
   "Snapshot người nhận được lưu tại thời điểm nhận; không nhập tenant hoặc site vào request.": [
     "Thông tin người nhận được lưu theo thời điểm tiếp nhận bưu phẩm.",
     "Recipient information is saved as it was when the parcel arrived."
   ],
   "Snapshot người nhận và PIN": [
-    "số liệu đã lưu người nhận và PIN",
-    "Snapshot receiver and PIN"
+    "Thông tin người nhận và mã PIN",
+    "Recipient details and PIN"
   ],
   "So sánh ngân sách & chứng từ": [
     "So sánh ngân sách và chứng từ",
@@ -1639,8 +1639,8 @@
   "Số hóa đơn": "Number of bills",
   "Số hợp đồng": "Number of contracts",
   "Số liệu chỉ đọc từ AR ledger và snapshot hóa đơn tại một mốc xem cố định.": [
-    "Số liệu chỉ đọc từ AR ledger và số liệu đã lưu hóa đơn tại một mốc xem cố định.",
-    "The data reads only from the ARIedger and Snapshot bill at a fixed view."
+    "Số liệu chỉ đọc từ sổ công nợ và hóa đơn đã phát hành tại mốc thời gian đang chọn.",
+    "Read-only balances from the receivable ledger and issued invoices at the selected cutoff."
   ],
   "Số lượng": "Count",
   "Số ô": "Number of cells",
@@ -1672,8 +1672,8 @@
     "Accounts & Sessions"
   ],
   "Tài khoản không có quyền thao tác trên hàng đợi outbox của site.": [
-    "Tài khoản không có quyền thao tác trên hàng đợi outbox của khu đô thị.",
-    "The account does not have the right to manipulate on the outbox queue of Urban Area."
+    "Tài khoản của bạn chưa có quyền thao tác trên hàng đợi gửi thông báo của khu đô thị này.",
+    "Your account does not have permission to manage the notification queue for this urban area."
   ],
   "Tài khoản thu phí": "The fee account",
   "Tải lại": "Reload",
@@ -1682,8 +1682,8 @@
   "Tài sản": "Asset",
   "Tài sản thay thế": "Asset replaces",
   "Tải snapshot và chỉ tiêu": [
-    "Tải số liệu đã lưu và chỉ tiêu",
-    "Download Snapshot and quota"
+    "Tải báo cáo và chỉ tiêu",
+    "Download report and metrics"
   ],
   "Tạm dừng": "Standby",
   "Tạm ứng": "Advance",
@@ -1705,8 +1705,8 @@
     "Create SLA Policy Version"
   ],
   "Tạo snapshot theo tòa": [
-    "Tạo số liệu đã lưu theo tòa",
-    "Create Snapshot in Court"
+    "Chốt báo cáo theo tòa nhà",
+    "Generate building report"
   ],
   "Tạo Work Order": [
     "Lập phiếu giao việc",
@@ -1779,8 +1779,8 @@
     "You can see the information your account has access to."
   ],
   "Thông tin snapshot và các bước xử lý sẽ hiển thị ở đây.": [
-    "Thông tin số liệu đã lưu và các bước xử lý sẽ hiển thị ở đây.",
-    "Snapshot information and processing steps will be shown here."
+    "Thông tin bưu phẩm và các bước bàn giao sẽ hiển thị ở đây.",
+    "Parcel details and handover steps will appear here."
   ],
   "Thời điểm": "Organisation",
   "Thời điểm nhận": "Organisation",
@@ -1813,8 +1813,8 @@
   ],
   "Tiếp nhận dữ liệu": "Retrieve Data",
   "Tiếp tục tính SLA": [
-    "Tiếp tục tính thời hạn xử lý",
-    "Continue to calculate SLA"
+    "Tiếp tục tính hạn xử lý",
+    "Resume deadline timer"
   ],
   "Tiêu đề": "Title",
   "Timeline audit": [
@@ -1827,8 +1827,8 @@
   "Tòa": "Court",
   "Tòa nhà": "Building",
   "Toàn bộ dòng phí giữ nguyên snapshot lịch sử.": [
-    "Toàn bộ dòng phí giữ nguyên số liệu đã lưu lịch sử.",
-    "The entire line of fees kept Snapshot history."
+    "Toàn bộ khoản phí đã chốt được giữ nguyên theo lịch sử.",
+    "All finalized fee lines are preserved as recorded."
   ],
   "Tóm tắt diễn biến": "A Summary of Events",
   "Tôi": "I am.",
@@ -1966,8 +1966,8 @@
   ],
   "Yêu cầu bổ sung": "Plugin Requests",
   "Yêu cầu CSKH quá hạn SLA": [
-    "Yêu cầu chăm sóc khách hàng quá hạn thời hạn xử lý",
-    "Customer Support request expired SLA"
+    "Phản ánh quá hạn xử lý",
+    "Overdue resident requests"
   ],
   "Yêu cầu dịch vụ": "Service requests",
   "Yêu cầu dịch vụ đúng phạm vi dữ liệu": [
@@ -1980,8 +1980,8 @@
   ],
   "Yêu cầu khôi phục": "Recovery Requests",
   "Yêu cầu vi phạm SLA": [
-    "Yêu cầu vi phạm thời hạn xử lý",
-    "SLA breach request"
+    "Yêu cầu quá hạn xử lý",
+    "Overdue requests"
   ],
   "Loại thiết bị": "Asset type",
   "Mức ưu tiên cao": "High priority",

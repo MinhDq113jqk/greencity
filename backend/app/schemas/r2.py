@@ -4,6 +4,8 @@ from uuid import UUID
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
+from app.schemas.repair_appointments import AppointmentView
+
 
 ServiceRequestStatus = Literal[
     "NEW", "TRIAGED", "IN_PROGRESS", "WAITING_INFO", "RESOLVED", "CLOSED", "CANCELLED",
@@ -122,6 +124,7 @@ class ServiceRequestView(ApiModel):
     routing_started_at: datetime | None = None
     routing_resolved_at: datetime | None = None
     routing_resolved_by_name: str | None = None
+    repair_appointment: AppointmentView | None = None
 
 
 class ServiceRequestListItem(ApiModel):
@@ -153,6 +156,9 @@ class ServiceRequestListItem(ApiModel):
     routing_note: str | None = None
     routing_result_summary: str | None = None
     routing_rework_reason: str | None = None
+    repair_appointment_status: str | None = None
+    repair_appointment_starts_at: datetime | None = None
+    repair_appointment_ends_at: datetime | None = None
     version: int | None = None
 
 
@@ -468,6 +474,16 @@ class AttachmentView(ApiModel):
     mime_type: str
     size_bytes: int
     sha256: str
+
+
+class ServiceRequestAttachmentView(ApiModel):
+    id: UUID
+    service_request_id: UUID
+    original_name: str
+    mime_type: str
+    size_bytes: int
+    sha256: str
+    created_at: datetime
 
 
 class SignedAttachmentLink(BaseModel):

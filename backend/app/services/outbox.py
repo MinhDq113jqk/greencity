@@ -18,6 +18,7 @@ from app.core.exceptions import AppError
 from app.core.policy import UserContext, scope_not_found
 from app.models.account import Account
 from app.models.platform import DomainEvent, NotificationReadModel
+from app.services.realtime_events import RealtimeEvent, queue_realtime_event
 
 
 PENDING_DELIVERY_STATES = frozenset({"PENDING", "RETRY_SCHEDULED"})
@@ -60,9 +61,9 @@ def _utc_now() -> datetime:
     return datetime.now(UTC)
 
 
-def _correlation_id(request: Request) -> UUID:
+def _correlation_id(request: Request | None) -> UUID:
     try:
-        return UUID(str(getattr(request.state, "correlation_id", None)))
+        return UUID(str(getattr(getattr(request, "state", None), "correlation_id", None)))
     except (TypeError, ValueError):
         return uuid4()
 
@@ -126,6 +127,17 @@ def enqueue_notification(
         template_snapshot=template_snapshot,
         created_at=created_at,
     ))
+    queue_realtime_event(
+        session,
+        request,
+        RealtimeEvent(
+            kind="notification",
+            tenant_id=context.tenant_id,
+            site_id=site_id,
+            recipient_account_id=recipient_account_id,
+            action=template_code,
+        ),
+    )
     return event
 
 

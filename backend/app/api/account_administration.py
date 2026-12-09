@@ -292,6 +292,8 @@ def account_action(identifier: UUID, body: PortalAction, request: Request, conte
             raise AppError('ERR-STATE-TRANSITION', 'Thao tác tài khoản không hợp lệ.', 409)
         target.session_version += 1
         session.execute(update(AuthSession).where(AuthSession.account_id == target.id, AuthSession.revoked_at.is_(None)).values(revoked_at=utc_now()))
+        from app.services.realtime_events import queue_realtime_disconnect
+        queue_realtime_disconnect(session, request, account_id=target.id)
         from app.models.operational_control import OperationsRecord
         session.flush()
         row = OperationsRecord(**scope_values(context), kind='ACCOUNT_CHANGE', title=body.reason[:200], related_id=target.id, data={'action': body.action, 'session_version': target.session_version, 'before': before, 'after': {'is_active': target.is_active, 'roles': role_snapshot()}}, status='COMPLETED')

@@ -1,5 +1,6 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { message as copyText, phrase } from '../preferences/messages.js';
+import { CameraCaptureButton } from './CameraCaptureButton';
 
 const MAX_BYTES = 5 * 1024 * 1024;
 const IMAGE_TYPES = ['image/jpeg', 'image/png'];
@@ -102,13 +103,23 @@ export function ParcelLabelPanel({ client, buildingId, disabled, onBuildingChang
         </select>
       </label>
       <label>{copyText('Ảnh tem bưu phẩm')}
-        <input type="file" accept="image/jpeg,image/png" disabled={disabled}
-          onChange={event => {
-            const nextFile = event.target.files?.[0] ?? null;
-            if (nextFile === file) return;
-            onFileChange();
-            setFile(nextFile);
-          }} />
+        <div className="field-upload-controls">
+          <input type="file" accept="image/jpeg,image/png" disabled={disabled}
+            onChange={event => {
+              const nextFile = event.target.files?.[0] ?? null;
+              if (nextFile === file) return;
+              onFileChange();
+              setFile(nextFile);
+            }} />
+          <CameraCaptureButton
+            disabled={disabled}
+            onCapture={nextFile => {
+              if (!nextFile || nextFile === file) return;
+              onFileChange();
+              setFile(nextFile);
+            }}
+          />
+        </div>
       </label>
     </div>
     {preview && <img className="parcel-label-preview" src={preview} alt={copyText('Ảnh tem bưu phẩm đã chọn')} />}
