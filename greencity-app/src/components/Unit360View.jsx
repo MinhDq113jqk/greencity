@@ -42,7 +42,7 @@ const unitErrorCopy = error => {
   };
   if (error?.code === 'ERR-SCOPE-NOTFOUND') return {
     title: 'Không tìm thấy căn hộ trong phạm vi',
-    message: 'Unit ID không tồn tại hoặc phiên hiện tại không được phép xem căn hộ này.',
+    message: 'Không tìm thấy mã căn hộ hoặc tài khoản của bạn không có quyền xem căn hộ này.',
   };
   if (error?.code === 'ERR-NETWORK') return {
     title: 'Mất kết nối tới máy chủ',
@@ -58,9 +58,9 @@ const displayValue = (value, fallback = 'Ẩn theo quyền phiên') => (
   value === null || value === undefined || value === '' ? fallback : value
 );
 
-export function Unit360View({ client, account = null }) {
+export function Unit360View({ client, account = null, initialUnitId = '' }) {
   const [section, setSection] = useState('lookup');
-  const [unitId, setUnitId] = useState('');
+  const [unitId, setUnitId] = useState(initialUnitId || '');
   const [fieldError, setFieldError] = useState('');
   const [state, setState] = useState({ status: 'idle', data: null, error: null });
   const controllerRef = useRef(null);
@@ -92,6 +92,13 @@ export function Unit360View({ client, account = null }) {
     setFieldError('');
     load(signal => client.getUnit360(id, { signal }), 'success');
   };
+
+  useEffect(() => {
+    const normalized = String(initialUnitId || '').trim();
+    if (UUID_PATTERN.test(normalized)) {
+      loadUnit(normalized);
+    }
+  }, [initialUnitId]);
 
   const changeLookup = event => {
     setUnitId(event.target.value);
@@ -167,15 +174,15 @@ export function Unit360View({ client, account = null }) {
               <div><dt>{copyText("Diện tích")}</dt><dd>{unit.area_m2 === null ? copyText("Ẩn theo quyền phiên") : `${unit.area_m2} m²`}</dd></div>
               <div><dt>{copyText("Trạng thái")}</dt><dd>{displayValue(unitStatusLabel(unit.status))}</dd></div>
               <div><dt>{copyText("Phiên bản hồ sơ")}</dt><dd>{unit.version}</dd></div>
-              <div><dt>{copyText("Unit ID")}</dt><dd className="technical-value">{unit.id}</dd></div>
-              <div><dt>{copyText("Building ID")}</dt><dd className="technical-value">{unit.building_id}</dd></div>
+              <div><dt>{copyText("Mã căn hộ")}</dt><dd className="technical-value">{unit.id}</dd></div>
+              <div><dt>{copyText("Mã tòa nhà")}</dt><dd className="technical-value">{unit.building_id}</dd></div>
             </dl>
           </section>
 
           <section className="surface unit-residents" aria-labelledby="unit-residents-title">
             <div className="section-heading"><div><h2 id="unit-residents-title">{copyText("Cư dân liên quan")}</h2><p>{unit.residents_visible ? phrase("{0} hồ sơ được phép hiển thị", unit.residents.length) : copyText("Danh sách được ẩn theo quyền phiên")}</p></div><UserRound size={22} aria-hidden="true" /></div>
             {!unit.residents_visible && <div className="unit-projection-note"><ShieldCheck size={26} aria-hidden="true" /><div><strong>{copyText("Thông tin cư dân đã được ẩn")}</strong><p>{copyText("Bạn chưa được cấp quyền xem thông tin cư dân của căn hộ này.")}</p></div></div>}
-            {unit.residents_visible && unit.residents.length === 0 && <div className="empty-state unit-resident-empty"><UserRound size={28} aria-hidden="true" /><h3>{copyText("Chưa có cư dân đang hiển thị")}</h3><p>{copyText("Hồ sơ căn hộ hợp lệ nhưng API không trả quan hệ cư dân đang hoạt động trong projection hiện tại.")}</p></div>}
+            {unit.residents_visible && unit.residents.length === 0 && <div className="empty-state unit-resident-empty"><UserRound size={28} aria-hidden="true" /><h3>{copyText("Chưa có cư dân đang hiển thị")}</h3><p>{copyText("Chưa có thông tin cư trú đang có hiệu lực.")}</p></div>}
             {unit.residents_visible && unit.residents.length > 0 && <ul className="unit-resident-list">{unit.residents.map(resident => {
               const extras = [
                 resident.ownership_ratio != null ? `${Number(resident.ownership_ratio) * 100}%` : null,

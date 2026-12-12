@@ -20,9 +20,7 @@ def digest(value):
     return hashlib.sha256(json.dumps(jsonable_encoder(value),sort_keys=True,separators=(',',':')).encode()).hexdigest()
 
 
-def responsibility(session,unit_id,start,end):
-    episodes=session.scalars(select(LiabilityEpisode).where(LiabilityEpisode.unit_id==unit_id,
-        LiabilityEpisode.valid_from<=end,(LiabilityEpisode.valid_to.is_(None)|(LiabilityEpisode.valid_to>start))).order_by(LiabilityEpisode.valid_from)).all()
+def _compute_responsibility_from_rows(episodes, owners, start, end):
     if episodes:
         cursor=start;rows=[]
         for e in episodes:
@@ -32,13 +30,21 @@ def responsibility(session,unit_id,start,end):
             cursor=b
         if cursor!=end+timedelta(days=1):raise AppError('ERR-LIABILITY-COVERAGE','Người chịu phí chưa phủ hết kỳ.',409)
         return {'basis':'LIABILITY_EPISODES','episodes':rows}
-    owners=session.scalars(select(UnitPersonRelationship).where(UnitPersonRelationship.unit_id==unit_id,
-        UnitPersonRelationship.relationship_type=='owner',UnitPersonRelationship.valid_from<=start,
-        (UnitPersonRelationship.valid_to.is_(None)|(UnitPersonRelationship.valid_to>end)))).all()
     if len(owners)!=1 or owners[0].ownership_ratio!=1:
         raise AppError('ERR-LIABILITY-MISSING','Chưa xác định được đại diện chịu phí; cần hồ sơ LiabilityEpisode.',409)
     return {'basis':'SOLE_OWNER_DEFAULT','episodes':[{'person_id':str(owners[0].person_id),'relationship_id':str(owners[0].id),
         'valid_from':str(start),'valid_to':str(end+timedelta(days=1))}]}
+
+
+def responsibility(session,unit_id,start,end):
+    episodes=session.scalars(select(LiabilityEpisode).where(LiabilityEpisode.unit_id==unit_id,
+        LiabilityEpisode.valid_from<=end,(LiabilityEpisode.valid_to.is_(None)|(LiabilityEpisode.valid_to>start))).order_by(LiabilityEpisode.valid_from)).all()
+    if episodes:
+        return _compute_responsibility_from_rows(episodes, (), start, end)
+    owners=session.scalars(select(UnitPersonRelationship).where(UnitPersonRelationship.unit_id==unit_id,
+        UnitPersonRelationship.relationship_type=='owner',UnitPersonRelationship.valid_from<=start,
+        (UnitPersonRelationship.valid_to.is_(None)|(UnitPersonRelationship.valid_to>end)))).all()
+    return _compute_responsibility_from_rows((), owners, start, end)
 
 
 def run_snapshot(session,run,period,version,actor):
@@ -56,20 +62,99 @@ def run_snapshot(session,run,period,version,actor):
         _calculate_run(session,run,period,version,actor)
         session.flush()
         invoices=session.scalars(select(BillingInvoice).where(BillingInvoice.billing_run_id==run.id).order_by(BillingInvoice.billing_account_id)).all()
+        account_ids=[inv.billing_account_id for inv in invoices]
+        accounts_by_id=(
+            {a.id:a for a in session.scalars(select(BillingAccount).where(BillingAccount.id.in_(account_ids))).all()}
+            if account_ids else {}
+        )
+        unit_ids_list=[accounts_by_id[aid].unit_id for aid in account_ids if aid in accounts_by_id]
+        unit_ids_set=set(unit_ids_list)
+        units_by_id=(
+            {u.id:u for u in session.scalars(select(Unit).where(Unit.id.in_(unit_ids_set))).all()}
+            if unit_ids_set else {}
+        )
+        invoice_ids=[inv.id for inv in invoices]
+        items_by_invoice={inv_id:[] for inv_id in invoice_ids}
+        if invoice_ids:
+            for item in session.scalars(
+                select(BillingInvoiceItem)
+                .where(BillingInvoiceItem.billing_invoice_id.in_(invoice_ids))
+                .order_by(BillingInvoiceItem.billing_invoice_id,BillingInvoiceItem.line_number)
+            ).all():
+                items_by_invoice[item.billing_invoice_id].append(item)
+
+        windows={}
+        for inv in invoices:
+            acc=accounts_by_id[inv.billing_account_id]
+            eff_start=max(period.period_start,acc.opened_on)
+            eff_end=min(period.period_end,(acc.closed_on-timedelta(days=1)) if acc.closed_on else period.period_end)
+            windows[inv.id]=(eff_start,eff_end)
+
+        episodes_by_unit={}
+        owners_by_unit={}
+        if windows and unit_ids_set:
+            min_start=min(s for s,_ in windows.values())
+            max_start=max(s for s,_ in windows.values())
+            min_end=min(e for _,e in windows.values())
+            max_end=max(e for _,e in windows.values())
+            for ep in session.scalars(
+                select(LiabilityEpisode)
+                .where(
+                    LiabilityEpisode.unit_id.in_(unit_ids_set),
+                    LiabilityEpisode.valid_from<=max_end,
+                    (LiabilityEpisode.valid_to.is_(None)|(LiabilityEpisode.valid_to>min_start)),
+                )
+                .order_by(LiabilityEpisode.unit_id,LiabilityEpisode.valid_from)
+            ).all():
+                episodes_by_unit.setdefault(ep.unit_id,[]).append(ep)
+
+            for rel in session.scalars(
+                select(UnitPersonRelationship)
+                .where(
+                    UnitPersonRelationship.unit_id.in_(unit_ids_set),
+                    UnitPersonRelationship.relationship_type=='owner',
+                    UnitPersonRelationship.valid_from<=max_start,
+                    (UnitPersonRelationship.valid_to.is_(None)|(UnitPersonRelationship.valid_to>min_end)),
+                )
+            ).all():
+                owners_by_unit.setdefault(rel.unit_id,[]).append(rel)
+
         rows=[]
+        item_fields=['fee_policy_version_id','description','basis','basis_quantity',
+            'unit_rate_vnd_snapshot','rounding_unit_vnd_snapshot','amount_vnd','source_pending_charge_id','calculation_snapshot']
         for invoice in invoices:
-            account=session.get(BillingAccount,invoice.billing_account_id);unit=session.get(Unit,account.unit_id)
-            items=session.scalars(select(BillingInvoiceItem).where(BillingInvoiceItem.billing_invoice_id==invoice.id).order_by(BillingInvoiceItem.line_number)).all()
+            account=accounts_by_id[invoice.billing_account_id]
+            unit=units_by_id[account.unit_id]
+            items=items_by_invoice[invoice.id]
+            eff_start,eff_end=windows[invoice.id]
+            unit_episodes=[
+                ep for ep in episodes_by_unit.get(unit.id,())
+                if ep.valid_from<=eff_end and (ep.valid_to is None or ep.valid_to>eff_start)
+            ]
+            unit_owners=(
+                ()
+                if unit_episodes
+                else [
+                    rel for rel in owners_by_unit.get(unit.id,())
+                    if rel.valid_from<=eff_start and (rel.valid_to is None or rel.valid_to>eff_end)
+                ]
+            )
             rows.append({'billing_account_id':str(account.id),'account_version':account.version,'unit_id':str(unit.id),'unit_version':unit.version,
-                'total_vnd':invoice.total_vnd,'responsibility':responsibility(session,unit.id,max(period.period_start,account.opened_on),
-                    min(period.period_end,(account.closed_on-timedelta(days=1)) if account.closed_on else period.period_end)),
-                'items':[{k:jsonable_encoder(getattr(i,k)) for k in ['fee_policy_version_id','description','basis','basis_quantity',
-                    'unit_rate_vnd_snapshot','rounding_unit_vnd_snapshot','amount_vnd','source_pending_charge_id','calculation_snapshot']} for i in items]})
+                'total_vnd':invoice.total_vnd,'responsibility':_compute_responsibility_from_rows(unit_episodes,unit_owners,eff_start,eff_end),
+                'items':[{k:jsonable_encoder(getattr(i,k)) for k in item_fields} for i in items]})
         versions=session.scalars(select(FeePolicyVersion).where(FeePolicyVersion.fee_policy_id==version.fee_policy_id).order_by(FeePolicyVersion.version_number)).all()
-        charges=session.execute(select(PendingCharge,CostLine).join(CostLine,CostLine.id==PendingCharge.cost_line_id)
-            .where(PendingCharge.id.in_([UUID(i['source_pending_charge_id']) for r in rows for i in r['items'] if i['source_pending_charge_id']]))).all()
-        profiles=session.scalars(select(UnitProfileEpisode).where(UnitProfileEpisode.unit_id.in_([UUID(r['unit_id']) for r in rows]),
-            UnitProfileEpisode.valid_from<=period.period_end,(UnitProfileEpisode.valid_to.is_(None)|(UnitProfileEpisode.valid_to>period.period_start))).order_by(UnitProfileEpisode.id)).all()
+        charge_ids=[UUID(i['source_pending_charge_id']) for r in rows for i in r['items'] if i['source_pending_charge_id']]
+        charges=(
+            session.execute(select(PendingCharge,CostLine).join(CostLine,CostLine.id==PendingCharge.cost_line_id)
+                .where(PendingCharge.id.in_(charge_ids))).all()
+            if charge_ids else []
+        )
+        row_unit_ids=[UUID(r['unit_id']) for r in rows]
+        profiles=(
+            session.scalars(select(UnitProfileEpisode).where(UnitProfileEpisode.unit_id.in_(row_unit_ids),
+                UnitProfileEpisode.valid_from<=period.period_end,(UnitProfileEpisode.valid_to.is_(None)|(UnitProfileEpisode.valid_to>period.period_start))).order_by(UnitProfileEpisode.id)).all()
+            if row_unit_ids else []
+        )
         return {'period_id':str(period.id),'period_version':period.version,'cutoff_at':jsonable_encoder(run.cutoff_at),'invoices':rows,
             'unit_profiles':[jsonable_encoder({k:getattr(p,k) for k in ('id','version','valid_from','valid_to','area_m2','net_area_m2','gross_area_m2','reason')}) for p in profiles],
             'policy_versions':[jsonable_encoder({k:getattr(v,k) for k in ('id','version','basis','area_field','unit_rate_vnd','rounding_unit_vnd','effective_from','effective_to')}) for v in versions],

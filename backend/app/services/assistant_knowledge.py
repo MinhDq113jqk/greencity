@@ -37,6 +37,10 @@ class PassageSelection(BaseModel):
 
 
 async def select_answer_passages(provider, query: str, passages: list[dict], correlation_id: str | None):
+    if provider is None:
+        from app.services.local_assistant_client import LocalAssistantError
+
+        raise LocalAssistantError("Local assistant is unavailable")
     prompt = json.dumps({
         "question": query,
         "passages": [

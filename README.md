@@ -111,6 +111,67 @@ Luồng khôi phục mật khẩu cần máy chủ thư hoạt động và đị
 
 Giới hạn GreenAssistant áp dụng tối đa 10 yêu cầu trong 60 giây trên mỗi tài khoản và dùng chung bộ đếm PostgreSQL giữa các tiến trình. Khi triển khai bằng Docker Compose, Caddy chuyển địa chỉ máy khách qua mạng nội bộ dành cho máy chủ ứng dụng. Nếu dải mạng mặc định bị trùng, đặt GREENCITY_PROXY_SUBNET và GREENCITY_PROXY_IP sao cho địa chỉ của Caddy nằm trong dải đã chọn.
 
+Gọi thoại trong Hỗ trợ trực tiếp
+
+Nâng cấp cơ sở dữ liệu tới phiên bản mới nhất, đặt `SUPPORT_CALLS_ENABLED=true` cho máy chủ ứng dụng và khởi động lại. Nút **Gọi thoại** xuất hiện trong cuộc trò chuyện đang có nhân viên phụ trách. Người được mời bấm **Nhận cuộc gọi** để trình duyệt xin quyền micro. Hai bên có thể tắt micro hoặc kết thúc cuộc gọi ngay trong khung nhắn tin. Khi nhân viên kết thúc ca hoặc cuộc trò chuyện được đóng, cuộc gọi chấm dứt và lịch sử tin nhắn vẫn xem được. Máy chủ lưu trạng thái và thời điểm của cuộc gọi. Âm thanh được truyền giữa hai trình duyệt qua WebRTC và hệ thống không ghi âm.
+
+Mở cổng bằng HTTPS hoặc địa chỉ máy cục bộ khi thử. Nếu cần kết nối qua các mạng khác nhau, cấu hình danh sách địa chỉ STUN trong `SUPPORT_CALL_STUN_URLS` và danh sách địa chỉ TURN trong `SUPPORT_CALL_TURN_URLS`. Cả hai biến nhận mảng JSON. Đặt `SUPPORT_CALL_TURN_SECRET` trong cấu hình bí mật của máy chủ ứng dụng và cấu hình cùng giá trị cho chế độ `use-auth-secret` của máy chủ TURN. Ứng dụng cấp thông tin xác thực TURN có thời hạn cho người tham gia cuộc trò chuyện.
+
+Với máy chủ coturn đi kèm dự án, đặt `SUPPORT_CALL_TURN_HOST` bằng tên miền công khai hoặc địa chỉ mạng của máy chủ chuyển tiếp. Chỉ nhập tên máy, không thêm giao thức hay cổng. Đặt cùng một khóa bí mật cho máy chủ ứng dụng và coturn qua `SUPPORT_CALL_TURN_SECRET`. Không ghi khóa vào kho mã nguồn. Khi danh sách địa chỉ để trống, ứng dụng tự tạo địa chỉ kết nối trực tiếp và chuyển tiếp qua cổng 3478. Nếu máy chủ nằm sau thiết bị chuyển đổi địa chỉ mạng, cấu hình thêm `TURN_EXTERNAL_IP` theo địa chỉ công khai thực tế. Máy chủ chuyển tiếp cần nhận lưu lượng qua cổng 3478 theo hai giao thức TCP và UDP, cùng dải cổng UDP từ 49152 đến 49252.
+
+Bật nhóm dịch vụ `voice-turn` trong `deploy/compose.yml` khi triển khai coturn. Chạy `python -m scripts.runtime_check` từ thư mục `backend` trong môi trường của máy chủ ứng dụng. Giá trị `direct_only` nghĩa là chỉ kết nối trực tiếp. Giá trị `stun_only` nghĩa là đã có máy chủ hỗ trợ tìm địa chỉ kết nối nhưng chưa có máy chủ chuyển tiếp. Giá trị `relay_configured` xác nhận ứng dụng đã nhận cấu hình chuyển tiếp. Để xác nhận âm thanh, dùng điện thoại qua mạng di động và trình duyệt nhân viên qua mạng khác, nhận cuộc gọi rồi kiểm tra cả hai chiều.
+
+Để thử riêng đường truyền qua TURN, đóng gói giao diện bằng `npm run build` trong thư mục `greencity-app`. Cung cấp cấu hình TURN của môi trường kiểm thử qua các biến môi trường của tiến trình. Trình kiểm thử sử dụng PostgreSQL tạm và không đọc tệp `.env` của máy chủ phát triển. Không ghi khóa bí mật vào lệnh hoặc nhật ký.
+
+Chạy các lệnh PowerShell sau trong thư mục `backend` với Microsoft Edge đã cài đặt.
+
+```powershell
+$env:SUPPORT_CHAT_BROWSER_CHANNEL = 'msedge'
+$env:SUPPORT_CHAT_REQUIRE_RELAY = '1'
+try {
+    .\.venv\Scripts\python.exe .\scripts\test_isolated.py --pg-bin "C:\Program Files\PostgreSQL\18\bin" --openssl "C:\Program Files\Git\usr\bin\openssl.exe" --pytest-only --pytest-target tests/test_support_chat.py::test_support_chat_in_two_real_browser_sessions
+} finally {
+    Remove-Item Env:SUPPORT_CHAT_REQUIRE_RELAY, Env:SUPPORT_CHAT_BROWSER_CHANNEL -ErrorAction SilentlyContinue
+}
+```
+
+Phép thử buộc hai phiên trình duyệt của cư dân và nhân viên dùng đường truyền chuyển tiếp. Cả hai phiên phải nhận được gói âm thanh và xác nhận đường truyền đang hoạt động có loại `relay`. Khi dùng máy chủ TURN thử nghiệm chỉ lắng nghe tại `127.0.0.1`, đặt thêm `SUPPORT_CHAT_LOOPBACK_RELAY=1` riêng cho phiên kiểm thử. Phép thử này dùng micro giả lập. Vẫn cần xác minh âm thanh thực tế giữa điện thoại và máy tính trên hai mạng khác nhau.
+
+### Kiểm thử cuộc gọi giữa Android và trình duyệt khi mất kết nối ngắn
+
+Chạy lệnh từ thư mục gốc của dự án bằng PowerShell. Cần có Flutter, bộ công cụ Android, Node.js, Microsoft Edge, môi trường Python của máy chủ và bộ công cụ PostgreSQL như phần thiết lập phía trên. Khởi động một máy giả lập Android riêng có dữ liệu trống, để màn hình mở khóa và ứng dụng dùng tiếng Việt. Dùng `adb devices` để lấy mã máy giả lập và thay giá trị `emulator-5554` bên dưới. Cổng 8000 trên máy giả lập phải còn trống. Bài kiểm thử từ chối ghi đè kết nối chuyển tiếp đang có.
+
+```powershell
+$env:SUPPORT_CHAT_ANDROID_EMULATOR = 'emulator-5554'
+$env:SUPPORT_CHAT_BROWSER_CHANNEL = 'msedge'
+$env:SUPPORT_CHAT_ANDROID_SECONDS = '900'
+try {
+    npm.cmd ci --prefix greencity-app
+    if ($LASTEXITCODE) { throw 'Không cài được thư viện web.' }
+    npm.cmd run build --prefix greencity-app
+    if ($LASTEXITCODE) { throw 'Không đóng gói được giao diện web.' }
+    Push-Location greencity-mobile
+    try {
+        flutter pub get --enforce-lockfile
+        if ($LASTEXITCODE) { throw 'Không khôi phục được thư viện Flutter.' }
+        flutter build apk --debug --flavor dev --target lib/main_dev.dart --no-pub
+        if ($LASTEXITCODE) { throw 'Không tạo được bản thử nghiệm Android.' }
+        adb -s $env:SUPPORT_CHAT_ANDROID_EMULATOR install -g build/app/outputs/flutter-apk/app-dev-debug.apk
+        if ($LASTEXITCODE) { throw 'Không cài được ứng dụng trên máy giả lập.' }
+    } finally {
+        Pop-Location
+    }
+    .\backend\.venv\Scripts\python.exe .\backend\scripts\test_isolated.py --pg-bin "C:\Program Files\PostgreSQL\18\bin" --openssl "C:\Program Files\Git\usr\bin\openssl.exe" --pytest-only --pytest-target tests/test_support_chat.py::test_android_call_survives_lost_heartbeat_with_real_staff_browser
+    if ($LASTEXITCODE) { throw 'Kiểm thử cuộc gọi chưa đạt.' }
+} finally {
+    Remove-Item Env:SUPPORT_CHAT_ANDROID_EMULATOR, Env:SUPPORT_CHAT_BROWSER_CHANNEL, Env:SUPPORT_CHAT_ANDROID_SECONDS -ErrorAction SilentlyContinue
+}
+```
+
+Trình kiểm thử tạo tài khoản cư dân và nhân viên trong cơ sở dữ liệu tạm, mở cuộc gọi từ Android, nhận trên trình duyệt và làm lần gửi tín hiệu duy trì đầu tiên gặp lỗi HTTP 503. Bài kiểm thử kiểm tra thời gian gửi lại, thao tác tắt và bật micro, sự gia tăng của gói âm thanh và báo cáo từ bên nhận, thời lượng do máy chủ ghi nhận và trạng thái khi kết thúc. Thời lượng mặc định là 46 giây, có thể đặt từ 46 đến 1200 giây. Giá trị 900 tương ứng với 15 phút. Kết quả dùng máy giả lập và âm thanh mô phỏng chưa xác nhận chất lượng nghe trên điện thoại thật hoặc trên hai mạng khác nhau.
+
+Để kiểm tra trường hợp yêu cầu bị treo, đặt thêm `$env:SUPPORT_CHAT_ANDROID_STALL = '1'` trước khi chạy trên máy giả lập trống. Máy chủ thử nghiệm giữ phản hồi đầu tiên trong 12 giây. Ứng dụng phải hết thời gian chờ sau 6 giây và gửi lại sau 2 giây nữa. Trình kiểm thử đo khoảng cách giữa hai yêu cầu tại máy chủ. Sau lần chạy, dùng `Remove-Item Env:SUPPORT_CHAT_ANDROID_STALL -ErrorAction SilentlyContinue` để trở lại kịch bản trả lỗi ngay.
+
 Kiểm thử từ môi trường sạch
 Các lệnh dưới đây dùng bộ dữ liệu nhập tổng hợp được lưu tại backend/tests/fixtures/submission_data/synthetic/.
 

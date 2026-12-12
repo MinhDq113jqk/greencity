@@ -5,7 +5,7 @@ from sqlalchemy import inspect, text
 from sqlalchemy.engine import make_url
 from app.core.config import Settings
 from app.core.database import Database
-from app.models.account import Account
+from scripts.migration_fixtures import add_legacy, add_legacy_account
 from app.models.tenant import Tenant
 from app.models.site import Site
 from app.models.operational_control import ReportExport
@@ -33,10 +33,12 @@ def main():
         _migrate('upgrade', '0022')
         with database.get_session() as s:
             tenant = Tenant(name='Synthetic guard'); s.add(tenant); s.flush()
-            actor = Account(tenant_id=tenant.id, username=uuid4().hex, full_name='Synthetic', hashed_password='token-only-test-account')
+            actor_id = add_legacy_account(s, tenant_id=tenant.id, username=uuid4().hex, full_name='Synthetic')
             site = Site(tenant_id=tenant.id, code=uuid4().hex, name='Synthetic', address='Synthetic')
-            s.add_all([actor, site]); s.flush()
-            s.add(ReportExport(tenant_id=tenant.id, site_id=site.id, account_id=actor.id, kind='STOCK', as_of=utc_now(), rows=[], digest='0'*64)); s.commit()
+            s.add(site); s.flush()
+            add_legacy(s, ReportExport, tenant_id=tenant.id, site_id=site.id, account_id=actor_id,
+                       kind='STOCK', as_of=utc_now(), rows=[], digest='0' * 64)
+            s.commit()
         refused = False
         try:
             _migrate('downgrade', '0021')

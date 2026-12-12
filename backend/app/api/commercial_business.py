@@ -10,7 +10,7 @@ from uuid import UUID, uuid4
 from fastapi import APIRouter, Depends, Header, Query, Request
 from fastapi.encoders import jsonable_encoder
 from fastapi.responses import FileResponse, JSONResponse
-from sqlalchemy import and_, or_, select
+from sqlalchemy import and_, false, func, or_, select
 
 from app.api.portal_documents import validate_portal_file
 from app.core.exceptions import AppError
@@ -67,6 +67,7 @@ from app.services.commercial_business import (
     cast_amenity_vote,
     change_representative,
     compliant_directory_businesses,
+    compliant_directory_businesses_with_context,
     create_amenity_proposal,
     create_commercial_business,
     create_fitout_request,
@@ -76,6 +77,7 @@ from app.services.commercial_business import (
     issue_counter_invitation,
     load_business_for_actor,
     log_commercial_event,
+    preload_businesses_serialization_context,
     reissue_or_revoke_counter_invitation,
     serialize_amenity_proposals,
     serialize_business_for_resident,
@@ -217,6 +219,13 @@ def get_commercial_options(
 # ---------------------------------------------------------------------------
 # 1. Versioned Category Policies
 # ---------------------------------------------------------------------------
+def _assert_policy_scope(context: UserContext, building_id: UUID | None, roles: tuple[str, ...] | frozenset[str]) -> None:
+    if building_id is not None:
+        context.assert_building_role(building_id, *roles)
+    else:
+        context.assert_site_wide_role(*roles)
+
+
 @router.get("/commercial/policies")
 def list_category_policies(
     request: Request,
@@ -231,7 +240,36 @@ def list_category_policies(
             *context.scope_conditions(CommercialCategoryPolicy),
         )
         if context.is_merchant():
-            stmt = stmt.where(CommercialCategoryPolicy.status == "APPROVED")
+            merchant_bldg_ids = tuple(
+                dict.fromkeys(
+                    session.scalars(
+                        select(CommercialBusiness.building_id).where(
+                            *context.scope_conditions(CommercialBusiness),
+                            CommercialBusiness.owner_account_id == context.account_id,
+                        )
+                    ).all()
+                )
+            )
+            if building_id is not None and building_id not in merchant_bldg_ids:
+                raise scope_not_found()
+            stmt = stmt.where(
+                CommercialCategoryPolicy.status == "APPROVED",
+                or_(
+                    CommercialCategoryPolicy.building_id.is_(None),
+                    CommercialCategoryPolicy.building_id.in_(merchant_bldg_ids) if merchant_bldg_ids else false(),
+                ),
+            )
+        else:
+            allowed_bldg_ids = context.building_ids_for(*COMMERCIAL_STAFF_READ_ROLES)
+            if allowed_bldg_ids is not None:
+                if building_id is not None and building_id not in allowed_bldg_ids:
+                    raise scope_not_found()
+                stmt = stmt.where(
+                    or_(
+                        CommercialCategoryPolicy.building_id.is_(None),
+                        CommercialCategoryPolicy.building_id.in_(allowed_bldg_ids) if allowed_bldg_ids else false(),
+                    )
+                )
         if category:
             stmt = stmt.where(CommercialCategoryPolicy.category == category)
         if building_id:
@@ -254,10 +292,7 @@ def create_category_policy(
     context: UserContext = Depends(get_current_user_context),
     idempotency_key: str | None = Header(default=None, alias="Idempotency-Key"),
 ):
-    if body.building_id is not None:
-        context.assert_building_role(body.building_id, *COMMERCIAL_ADMIN_ROLES)
-    else:
-        context.assert_role(*COMMERCIAL_ADMIN_ROLES)
+    _assert_policy_scope(context, body.building_id, COMMERCIAL_ADMIN_ROLES)
     with request.app.state.database.get_session() as session:
         def _execute(s):
             if body.building_id is not None:
@@ -307,6 +342,7 @@ def create_category_policy(
             payload=body.model_dump(mode="json"),
             status_code=201,
             execute=_execute,
+            authorize_replay=lambda _s, _r: _assert_policy_scope(context, body.building_id, COMMERCIAL_ADMIN_ROLES),
         )
 
 
@@ -320,6 +356,18 @@ def action_category_policy(
 ):
     context.assert_role(*COMMERCIAL_DIRECTOR_ROLES)
     with request.app.state.database.get_session() as session:
+        def _authorize_policy(s):
+            target = s.scalar(
+                select(CommercialCategoryPolicy).where(
+                    CommercialCategoryPolicy.id == policy_id,
+                    *context.scope_conditions(CommercialCategoryPolicy),
+                )
+            )
+            if target is None:
+                raise scope_not_found()
+            _assert_policy_scope(context, target.building_id, COMMERCIAL_DIRECTOR_ROLES)
+            return target
+
         def _execute(s):
             row = s.scalar(
                 select(CommercialCategoryPolicy)
@@ -331,8 +379,7 @@ def action_category_policy(
             )
             if row is None:
                 raise scope_not_found()
-            if row.building_id is not None:
-                context.assert_building_role(row.building_id, *COMMERCIAL_DIRECTOR_ROLES)
+            _assert_policy_scope(context, row.building_id, COMMERCIAL_DIRECTOR_ROLES)
             require_version(row.version, body.expected_version)
 
             if body.action == "APPROVE":
@@ -371,6 +418,7 @@ def action_category_policy(
             payload={"policy_id": str(policy_id), **body.model_dump(mode="json")},
             status_code=200,
             execute=_execute,
+            authorize_replay=lambda s, _r: _authorize_policy(s),
         )
 
 
@@ -401,12 +449,21 @@ def list_commercial_businesses(
         rows = session.scalars(stmt.order_by(CommercialBusiness.created_at.desc()).limit(200)).all()
         today = business_date()
         is_mer = context.is_merchant()
+        admin_roles = frozenset(COMMERCIAL_ADMIN_ROLES)
+        fin_roles = frozenset(COMMERCIAL_FINANCE_ROLES)
+        need_any_invitations = not is_mer and any(
+            bool(context.matching_grants(admin_roles, r.building_id)) for r in rows
+        )
+        preloaded = preload_businesses_serialization_context(
+            session,
+            rows,
+            today=today,
+            include_invitations=need_any_invitations,
+        )
         items = []
         for r in rows:
-            is_comm_admin = not is_mer and bool(
-                context.matching_grants(frozenset(COMMERCIAL_ADMIN_ROLES), r.building_id)
-            )
-            is_fin = not is_mer and bool(context.matching_grants(frozenset(COMMERCIAL_FINANCE_ROLES), r.building_id))
+            is_comm_admin = not is_mer and bool(context.matching_grants(admin_roles, r.building_id))
+            is_fin = not is_mer and bool(context.matching_grants(fin_roles, r.building_id))
             items.append(
                 serialize_business_for_staff_or_merchant(
                     session,
@@ -414,6 +471,7 @@ def list_commercial_businesses(
                     today=today,
                     include_sensitive=is_mer or is_comm_admin or is_fin,
                     include_invitation=is_comm_admin,
+                    preloaded=preloaded,
                 )
             )
         return {"items": items}
@@ -1023,6 +1081,71 @@ def download_commercial_document(
         )
 
 
+def _authorize_document_replay(session, context: UserContext, document_id: UUID) -> None:
+    doc = session.scalar(
+        select(CommercialDocument).where(
+            CommercialDocument.id == document_id,
+            *context.scope_conditions(CommercialDocument),
+        )
+    )
+    if doc is None:
+        raise scope_not_found()
+    load_business_for_actor(session, context, doc.business_id, staff_roles=COMMERCIAL_ADMIN_ROLES)
+
+
+def _authorize_license_replay(session, context: UserContext, license_id: UUID) -> None:
+    lic = session.scalar(
+        select(CommercialBusinessLicense).where(
+            CommercialBusinessLicense.id == license_id,
+            *context.scope_conditions(CommercialBusinessLicense),
+        )
+    )
+    if lic is None:
+        raise scope_not_found()
+    context.assert_building_role(lic.building_id, *COMMERCIAL_ADMIN_ROLES)
+
+
+def _authorize_compliance_task_replay(session, context: UserContext, task_id: UUID) -> None:
+    task = session.scalar(
+        select(CommercialComplianceTask).where(
+            CommercialComplianceTask.id == task_id,
+            *context.scope_conditions(CommercialComplianceTask),
+        )
+    )
+    if task is None:
+        raise scope_not_found()
+    context.assert_building_role(task.building_id, *COMMERCIAL_DIRECTOR_ROLES)
+
+
+def _authorize_fitout_replay(session, context: UserContext, fitout_id: UUID) -> None:
+    fit = session.scalar(
+        select(CommercialFitoutRequest).where(
+            CommercialFitoutRequest.id == fitout_id,
+            *context.scope_conditions(CommercialFitoutRequest),
+        )
+    )
+    if fit is None:
+        raise scope_not_found()
+    load_business_for_actor(
+        session,
+        context,
+        fit.business_id,
+        staff_roles=(*COMMERCIAL_ADMIN_ROLES, *COMMERCIAL_TECH_ROLES, *COMMERCIAL_FINANCE_ROLES),
+    )
+
+
+def _authorize_staff_card_replay(session, context: UserContext, card_id: UUID) -> None:
+    card = session.scalar(
+        select(CommercialStaffCard).where(
+            CommercialStaffCard.id == card_id,
+            *context.scope_conditions(CommercialStaffCard),
+        )
+    )
+    if card is None:
+        raise scope_not_found()
+    load_business_for_actor(session, context, card.business_id, staff_roles=COMMERCIAL_SECURITY_ROLES)
+
+
 @router.post("/commercial/documents/{document_id}/actions")
 def action_commercial_document(
     document_id: UUID,
@@ -1045,6 +1168,7 @@ def action_commercial_document(
             payload={"document_id": str(document_id), **body.model_dump(mode="json")},
             status_code=200,
             execute=_execute,
+            authorize_replay=lambda s, _r: _authorize_document_replay(s, context, document_id),
         )
 
 
@@ -1119,6 +1243,7 @@ def action_business_license_endpoint(
             payload={"license_id": str(license_id), **body.model_dump(mode="json")},
             status_code=200,
             execute=_execute,
+            authorize_replay=lambda s, _r: _authorize_license_replay(s, context, license_id),
         )
 
 
@@ -1151,10 +1276,19 @@ def list_compliance_tasks(
         if building_id:
             stmt = stmt.where(CommercialComplianceTask.building_id == building_id)
         rows = session.scalars(stmt.order_by(CommercialComplianceTask.due_at.asc())).all()
+        biz_ids = {r.business_id for r in rows if r.business_id is not None}
+        biz_by_id = (
+            {
+                b.id: b
+                for b in session.scalars(select(CommercialBusiness).where(CommercialBusiness.id.in_(biz_ids))).all()
+            }
+            if biz_ids
+            else {}
+        )
         items = []
         for r in rows:
             item = view(r)
-            biz = session.get(CommercialBusiness, r.business_id)
+            biz = biz_by_id.get(r.business_id)
             if biz:
                 item["business_code"] = biz.code
                 item["business_brand_name"] = biz.brand_name
@@ -1187,6 +1321,7 @@ def action_compliance_task_endpoint(
                 payload={"task_id": str(task_id), **body.model_dump(mode="json")},
                 status_code=200,
                 execute=_execute,
+                authorize_replay=lambda s, _r: _authorize_compliance_task_replay(s, context, task_id),
             )
         except PermitAlreadyRenewedConflict as renewed_exc:
             # Persist RESOLVED_RENEWED tasks & COMPLIANT status when a future renewal has taken effect, then return 409
@@ -1241,6 +1376,15 @@ def list_fitout_requests(
         if status:
             stmt = stmt.where(CommercialFitoutRequest.status == status)
         rows = session.scalars(stmt.order_by(CommercialFitoutRequest.created_at.desc()).limit(200)).all()
+        biz_ids = {r.business_id for r in rows if r.business_id is not None}
+        biz_by_id = (
+            {
+                b.id: b
+                for b in session.scalars(select(CommercialBusiness).where(CommercialBusiness.id.in_(biz_ids))).all()
+            }
+            if biz_ids
+            else {}
+        )
         finance_roles = frozenset((*COMMERCIAL_ADMIN_ROLES, *COMMERCIAL_FINANCE_ROLES))
         items = []
         for r in rows:
@@ -1248,7 +1392,7 @@ def list_fitout_requests(
                 context.matching_grants(finance_roles, r.building_id)
             )
             d = view(r) if can_see_financials else _redact_fitout_financials(view(r))
-            biz = session.get(CommercialBusiness, r.business_id)
+            biz = biz_by_id.get(r.business_id)
             if biz:
                 d["business_code"] = biz.code
                 d["business_brand_name"] = biz.brand_name
@@ -1302,6 +1446,7 @@ def action_fitout_endpoint(
             payload={"fitout_id": str(fitout_id), **body.model_dump(mode="json")},
             status_code=200,
             execute=_execute,
+            authorize_replay=lambda s, _r: _authorize_fitout_replay(s, context, fitout_id),
         )
 
 
@@ -1329,7 +1474,11 @@ def list_staff_cards(
     context: UserContext = Depends(get_current_user_context),
 ):
     with request.app.state.database.get_session() as session:
-        stmt = select(CommercialStaffCard).where(*context.scope_conditions(CommercialStaffCard))
+        stmt = (
+            select(CommercialStaffCard, CommercialBusiness)
+            .outerjoin(CommercialBusiness, CommercialBusiness.id == CommercialStaffCard.business_id)
+            .where(*context.scope_conditions(CommercialStaffCard))
+        )
         if context.is_merchant():
             my_biz_ids = select(CommercialBusiness.id).where(
                 *context.scope_conditions(CommercialBusiness),
@@ -1343,15 +1492,20 @@ def list_staff_cards(
             stmt = stmt.where(CommercialStaffCard.business_id == business_id)
         if status:
             stmt = stmt.where(CommercialStaffCard.status == status)
-        rows = session.scalars(stmt.order_by(CommercialStaffCard.created_at.desc()).limit(250)).all()
-        q_norm = (q or "").strip().lower()
+        q_norm = (q or "").strip()
+        if q_norm:
+            escaped = q_norm.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
+            search_hay = func.concat_ws(
+                " ",
+                CommercialStaffCard.card_code,
+                CommercialStaffCard.staff_full_name,
+                func.coalesce(CommercialBusiness.brand_name, ""),
+                func.coalesce(CommercialBusiness.code, ""),
+            )
+            stmt = stmt.where(search_hay.ilike(f"%{escaped}%", escape="\\"))
+        pairs = session.execute(stmt.order_by(CommercialStaffCard.created_at.desc()).limit(250)).all()
         items = []
-        for r in rows:
-            biz = session.get(CommercialBusiness, r.business_id)
-            if q_norm:
-                hay = f"{r.card_code} {r.staff_full_name} {biz.brand_name if biz else ''} {biz.code if biz else ''}".lower()
-                if q_norm not in hay:
-                    continue
+        for r, biz in pairs:
             d = view(r)
             if biz:
                 d["business_code"] = biz.code
@@ -1407,12 +1561,37 @@ def action_staff_card_endpoint(
             payload={"card_id": str(card_id), **body.model_dump(mode="json")},
             status_code=200,
             execute=_execute,
+            authorize_replay=lambda s, _r: _authorize_staff_card_replay(s, context, card_id),
         )
 
 
 # ---------------------------------------------------------------------------
 # 7. Staff Amenity Demand Queue & Privacy-Safe Summary
 # ---------------------------------------------------------------------------
+def _amenity_proposal_visibility_clause(context: UserContext, roles: tuple[str, ...]):
+    allowed_bldg_ids = context.building_ids_for(*roles)
+    if allowed_bldg_ids is None:
+        return ()
+    if not allowed_bldg_ids:
+        return (false(),)
+    return (
+        or_(
+            CommercialAmenityProposal.target_building_id.in_(allowed_bldg_ids),
+            and_(
+                CommercialAmenityProposal.target_building_id.is_(None),
+                CommercialAmenityProposal.building_id.in_(allowed_bldg_ids),
+            ),
+        ),
+    )
+
+
+def _assert_amenity_proposal_action_scope(context: UserContext, row: CommercialAmenityProposal) -> None:
+    if row.target_building_id is not None:
+        context.assert_building_role(row.target_building_id, *COMMERCIAL_ADMIN_ROLES)
+    else:
+        context.assert_site_wide_role(*COMMERCIAL_ADMIN_ROLES)
+
+
 @router.get("/commercial/amenity-proposals")
 def list_staff_amenity_proposals(
     request: Request,
@@ -1421,9 +1600,14 @@ def list_staff_amenity_proposals(
     context: UserContext = Depends(get_current_user_context),
 ):
     staff_roles = (*COMMERCIAL_ADMIN_ROLES, "cskh")
-    context.assert_role(*staff_roles)
+    visibility = _amenity_proposal_visibility_clause(context, staff_roles)
+    if target_building_id is not None:
+        context.assert_building_role(target_building_id, *staff_roles)
     with request.app.state.database.get_session() as session:
-        stmt = select(CommercialAmenityProposal).where(*context.scope_conditions(CommercialAmenityProposal))
+        stmt = select(CommercialAmenityProposal).where(
+            *context.scope_conditions(CommercialAmenityProposal),
+            *visibility,
+        )
         if target_building_id:
             stmt = stmt.where(CommercialAmenityProposal.target_building_id == target_building_id)
         if status:
@@ -1444,6 +1628,18 @@ def action_staff_amenity_proposal(
 ):
     context.assert_role(*COMMERCIAL_ADMIN_ROLES)
     with request.app.state.database.get_session() as session:
+        def _authorize_proposal(s):
+            target = s.scalar(
+                select(CommercialAmenityProposal).where(
+                    CommercialAmenityProposal.id == proposal_id,
+                    *context.scope_conditions(CommercialAmenityProposal),
+                )
+            )
+            if target is None:
+                raise scope_not_found()
+            _assert_amenity_proposal_action_scope(context, target)
+            return target
+
         def _execute(s):
             row = s.scalar(
                 select(CommercialAmenityProposal)
@@ -1455,8 +1651,7 @@ def action_staff_amenity_proposal(
             )
             if row is None:
                 raise scope_not_found()
-            if row.target_building_id is not None:
-                context.assert_building_role(row.target_building_id, *COMMERCIAL_ADMIN_ROLES)
+            _assert_amenity_proposal_action_scope(context, row)
             require_version(row.version, body.expected_version)
 
             if body.action == "FULFILLED":
@@ -1471,6 +1666,9 @@ def action_staff_amenity_proposal(
                 )
                 if fb is None:
                     raise AppError("ERR-FULFILLED-BUSINESS-REQUIRED", "Cơ sở kinh doanh liên kết phải đang ở trạng thái ACTIVE.", 409)
+                context.assert_building_role(fb.building_id, *COMMERCIAL_ADMIN_ROLES)
+                if row.target_building_id is not None and fb.building_id != row.target_building_id:
+                    raise AppError("ERR-FULFILLED-BUSINESS-SCOPE", "Cơ sở kinh doanh liên kết phải thuộc đúng tòa nhà mục tiêu của đề xuất.", 409)
                 row.fulfilled_business_id = fb.id
 
             row.status = "OPEN" if body.action == "REOPEN" else body.action
@@ -1498,6 +1696,7 @@ def action_staff_amenity_proposal(
             payload={"proposal_id": str(proposal_id), **body.model_dump(mode="json")},
             status_code=200,
             execute=_execute,
+            authorize_replay=lambda s, _r: _authorize_proposal(s),
         )
 
 
@@ -1528,7 +1727,7 @@ def list_resident_directory_businesses(
         raise AppError("ERR-FORBIDDEN", "Danh bạ tiện ích cư dân chỉ dành cho tài khoản Cư dân.", 403)
     with request.app.state.database.get_session() as session:
         today = business_date()
-        rows = compliant_directory_businesses(
+        rows, preloaded = compliant_directory_businesses_with_context(
             session,
             tenant_id=context.tenant_id,
             site_id=context.assert_active_site(),
@@ -1537,7 +1736,12 @@ def list_resident_directory_businesses(
             building_id=building_id,
             search=q,
         )
-        return {"items": [serialize_business_for_resident(session, b, today=today) for b in rows]}
+        return {
+            "items": [
+                serialize_business_for_resident(session, b, today=today, preloaded=preloaded)
+                for b in rows
+            ]
+        }
 
 
 @router.get("/resident/businesses/recommendations")

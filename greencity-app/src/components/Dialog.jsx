@@ -8,7 +8,7 @@ export function Dialog({ open, onClose, title, children, busy = false, wide = fa
   const titleId = useId();
   const containTab = event => {
     if (event.key !== 'Tab') return;
-    const focusable = [...ref.current.querySelectorAll('button:not(:disabled), input:not(:disabled), select:not(:disabled), textarea:not(:disabled), a[href], [tabindex]:not([tabindex="-1"])')]
+    const focusable = [...ref.current.querySelectorAll('button:not(:disabled), input:not(:disabled), select:not(:disabled), textarea:not(:disabled), a[href], summary, [tabindex]:not([tabindex="-1"])')]
       .filter(element => element.getClientRects().length > 0);
     const first = focusable[0];
     const last = focusable[focusable.length - 1];

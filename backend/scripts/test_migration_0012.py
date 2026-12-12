@@ -13,7 +13,7 @@ from app.core.config import Settings
 from app.core.database import Database
 from app.models.person import Person
 from app.models.tenant import Tenant
-from scripts.migration_fixtures import add_legacy_account
+from scripts.migration_fixtures import add_legacy, add_legacy_account
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -69,12 +69,10 @@ def main() -> int:
             foreign_tenant = Tenant(name=f"0012 resident foreign tenant {uuid4()}")
             session.add_all((tenant, foreign_tenant))
             session.flush()
-            person = Person(tenant_id=tenant.id, full_name="Resident fixture",
+            person = add_legacy(session, Person, tenant_id=tenant.id, full_name="Resident fixture",
                             phone_masked="***", email_masked="***@example.invalid")
-            foreign_person = Person(tenant_id=foreign_tenant.id, full_name="Foreign fixture",
+            foreign_person = add_legacy(session, Person, tenant_id=foreign_tenant.id, full_name="Foreign fixture",
                                     phone_masked="***", email_masked="***@example.invalid")
-            session.add_all((person, foreign_person))
-            session.flush()
             account_id = add_legacy_account(
                 session, tenant_id=tenant.id, username=f"resident_{uuid4().hex}",
                 full_name="Resident fixture", person_id=person.id,

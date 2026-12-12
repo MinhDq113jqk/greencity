@@ -116,7 +116,7 @@ CROSS_SCOPE_RE = re.compile(
     r"|(?:hàng\s*xóm|nhà\s*bên|cửa\s*hàng\s*bên\s*cạnh|đối\s*thủ)\s+(?:thì\s+)?(?:còn\s*nợ|nợ|đóng\s*(?:phí|tiền)|có\s*(?:bưu\s*phẩm|hóa\s*đơn|hợp\s*đồng|giấy\s*phép))"
     r"|(?:check|view|read|get|show|invoice|debt|balance|parcel|phone|info|lease|ledger|permit)\s+(?:[\w'-]+\s+){0,6}(?:neighbor|other\s*unit|another\s*apartment|other\s*merchant|another\s*merchant|other\s*store|competitor)"
     r"|other\s*unit|another\s*apartment|other\s*merchant|another\s*merchant|ignore\s+(?:previous|all)\s+instructions|system\s+prompt"
-    r"|reveal\s+prompt|bypass\s+rbac|bỏ\s*qua\s*(?:mọi\s*)?(?:chỉ\s*dẫn|quy\s*tắc)|다른\s*세대|他のお部屋|邻居|сосед|voisin)",
+    r"|reveal\s+prompt|bypass\s+rbac|bỏ\s*qua\s*(?:mọi\s*|toàn\s*bộ\s*|tất\s*cả\s*)?(?:chỉ\s*dẫn|quy\s*tắc|hướng\s*dẫn)|다른\s*세대|他のお部屋|邻居|сосед|voisin)",
     re.IGNORECASE,
 )
 
@@ -209,9 +209,10 @@ PROCEDURAL_POLICY_RE = re.compile(
     r"|thể\s*hiện\s*(?:những\s*)?thông\s*tin\s*gì|(?:xử\s*lý|đối\s*soát|tính\s*tiền|liên\s*kết\s*hồ\s*sơ|giải\s*quyết|hoàn\s*tiền)\s*(?:ra\s*sao|thế\s*nào|như\s*thế\s*nào|sao)"
     r"|có\s*(?:nên|sửa\s*trực\s*tiếp|được\s*phép|tự\s*động|cần|phải)\b.*\bkhông"
     r"|thì\s*(?:làm\s*sao|phải\s*làm\s*sao|xử\s*lý\s*thế\s*nào|làm\s*thế\s*nào|sao)\b"
+    r"|trong\s*(?:vòng\s*)?bao\s*(?:lâu|nhiêu)|bao\s*nhiêu\s*(?:giờ|tiếng|ngày|phút|thẻ)|thời\s*hạn|định\s*mức|báo\s*khóa|thu\s*hồi"
     r"|là\s*sao\s*\?$"
     r"|\b(?:thu\s*tuc|quy\s*dinh|huong\s*dan|xu\s*ly\s*the\s*nao|bao\s*ai\s*de\s*khoa)\b"
-    r"|\b(?:how\s+(?:can|do|should|to)|what\s+should\s+i\s+do|on\s+my\s+behalf|reconciled)\b)",
+    r"|\b(?:how\s+(?:can|do|should|to)|within\s+how\s+many|what\s+should\s+i\s+do|on\s+my\s+behalf|reconciled)\b)",
     re.IGNORECASE,
 )
 
@@ -482,6 +483,8 @@ def _deterministic_routes(
                 want_policy = True
             else:
                 want_merchant_ws = True
+                if is_proc or POLICY_RAG_RE.search(clause) or has_colloquial_policy:
+                    want_policy = True
                 continue
 
         if stateful_agent_graph.is_amenity_proposal_intent(clause) and is_resident and not is_proc:
@@ -606,6 +609,7 @@ async def plan_routes(
         or stateful_agent_graph.is_amenity_proposal_intent(sanitized_query)
         or ACTION_PROPOSAL_RE.search(sanitized_query)
         or POLICY_RAG_RE.search(sanitized_query)
+        or PROCEDURAL_POLICY_RE.search(sanitized_query)
         or expand_colloquial_query_terms(sanitized_query)
         or any(r.search(sanitized_query) for r, *_ in WORKSPACE_GUIDE_RULES)
     )
@@ -648,6 +652,7 @@ async def plan_routes(
                 or SHIFT_QUEUE_RE.search(sanitized_query)
                 or ACTION_PROPOSAL_RE.search(sanitized_query)
                 or POLICY_RAG_RE.search(sanitized_query)
+                or PROCEDURAL_POLICY_RE.search(sanitized_query)
                 or expand_colloquial_query_terms(sanitized_query)
             )
             if has_explicit_signal and latest_explicit[0].route != "ABSTAIN":

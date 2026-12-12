@@ -20,7 +20,7 @@ from app.models.site import Site
 from app.models.tenant import Tenant
 from app.models.unit import Unit
 from scripts.test_migration_0018 import _assert_isolated
-from scripts.test_migration_0020 import add_legacy
+from scripts.migration_fixtures import add_legacy
 from scripts.test_migration_0023 import _migrate
 
 

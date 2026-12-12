@@ -1,11 +1,18 @@
 import { message as copyText, phrase } from "../../preferences/messages.js";
 import React, { useEffect, useRef, useState } from 'react';
-import { AlertCircle, LoaderCircle, RefreshCw } from 'lucide-react';
+import { AlertCircle, Image as ImageIcon, LoaderCircle, RefreshCw } from 'lucide-react';
 
 const EMPTY_OPTIONS = { buildings: [], categories: [], units: [] };
 const PRIORITIES = [
   ['LOW', 'Thấp'], ['MEDIUM', 'Trung bình'], ['HIGH', 'Cao'], ['URGENT', 'Khẩn cấp'],
 ];
+
+const formatBytes = bytes => {
+  const size = Number(bytes || 0);
+  if (size < 1024) return `${size} B`;
+  if (size < 1024 * 1024) return `${Math.max(1, Math.round(size / 1024))} KB`;
+  return `${(size / (1024 * 1024)).toFixed(1)} MB`;
+};
 
 const makeIdempotencyKey = () => globalThis.crypto?.randomUUID?.()
   || `service-request-${Date.now()}-${Math.random().toString(16).slice(2)}`;
@@ -22,13 +29,16 @@ const errorView = error => {
   return { title: 'Chưa thể tạo yêu cầu', message: error?.message || 'Máy chủ chưa thể xử lý yêu cầu này.' };
 };
 
-export function CreateServiceRequestForm({ client, onCreated, onClose }) {
-  const [buildingId, setBuildingId] = useState('');
-  const [categoryId, setCategoryId] = useState('');
-  const [unitId, setUnitId] = useState('');
-  const [title, setTitle] = useState('');
-  const [description, setDescription] = useState('');
-  const [priority, setPriority] = useState('MEDIUM');
+export function CreateServiceRequestForm({ client, onCreated, onClose, initialValues = null }) {
+  const sourceChatId = initialValues?.sourceChatId || '';
+  const sourceChatImages = Array.isArray(initialValues?.sourceChatImages) ? initialValues.sourceChatImages : [];
+  const [buildingId, setBuildingId] = useState(initialValues?.buildingId || '');
+  const [categoryId, setCategoryId] = useState(initialValues?.categoryId || '');
+  const [unitId, setUnitId] = useState(initialValues?.unitId || '');
+  const [title, setTitle] = useState(initialValues?.title || '');
+  const [description, setDescription] = useState(initialValues?.description || '');
+  const [priority, setPriority] = useState(initialValues?.priority || 'MEDIUM');
+  const [selectedImageSequences, setSelectedImageSequences] = useState(() => sourceChatImages.map(item => item.sequence));
   const [options, setOptions] = useState(EMPTY_OPTIONS);
   const [optionsState, setOptionsState] = useState({ loading: true, error: null, retry: 0 });
   const [fieldErrors, setFieldErrors] = useState({});
@@ -36,9 +46,18 @@ export function CreateServiceRequestForm({ client, onCreated, onClose }) {
   const [submitting, setSubmitting] = useState(false);
   const errorSummaryRef = useRef(null);
   const intentRef = useRef(null);
+  const createdRef = useRef(null);
+  const linkIntentRef = useRef(null);
   const submittingRef = useRef(false);
   const submitControllerRef = useRef(null);
   const mountedRef = useRef(false);
+  const sameSourceScope = Boolean(
+    sourceChatId
+    && buildingId
+    && unitId
+    && buildingId === (initialValues?.buildingId || '')
+    && unitId === (initialValues?.unitId || ''),
+  );
 
   useEffect(() => {
     mountedRef.current = true;
@@ -108,12 +127,35 @@ export function CreateServiceRequestForm({ client, onCreated, onClose }) {
     submitControllerRef.current = controller;
     setSubmitting(true);
     try {
-      const created = await client.createServiceRequest(values, {
-        idempotencyKey: intentRef.current.idempotencyKey,
-        signal: controller.signal,
-      });
+      let created = createdRef.current;
+      if (!created) {
+        created = await client.createServiceRequest(values, {
+          idempotencyKey: intentRef.current.idempotencyKey,
+          signal: controller.signal,
+        });
+        createdRef.current = created;
+      }
+      let linkedFromChat = null;
+      if (sameSourceScope && typeof client.linkSupportChatServiceRequest === 'function') {
+        const chosenSequences = sourceChatImages.length > 0 ? selectedImageSequences : [];
+        const linkFingerprint = JSON.stringify({
+          sourceChatId,
+          serviceRequestId: created.id,
+          chosenSequences,
+        });
+        if (!linkIntentRef.current || linkIntentRef.current.fingerprint !== linkFingerprint) {
+          linkIntentRef.current = { fingerprint: linkFingerprint, idempotencyKey: makeIdempotencyKey() };
+        }
+        linkedFromChat = await client.linkSupportChatServiceRequest(
+          sourceChatId,
+          { serviceRequestId: created.id, imageSequences: chosenSequences },
+          { idempotencyKey: linkIntentRef.current.idempotencyKey, signal: controller.signal },
+        );
+      }
       intentRef.current = null;
-      onCreated(created);
+      createdRef.current = null;
+      linkIntentRef.current = null;
+      onCreated(linkedFromChat ? { ...created, linkedFromChat } : created);
     } catch (error) {
       if (error?.name !== 'AbortError') setSubmitError(error);
     } finally {
@@ -138,7 +180,7 @@ export function CreateServiceRequestForm({ client, onCreated, onClose }) {
     {optionsState.error && <div className="request-state request-error" role="alert"><AlertCircle size={22} aria-hidden="true" /><div><strong>{copyText(errorView(optionsState.error).title)}</strong><p>{copyText(errorView(optionsState.error).message)}</p>{optionsState.error.correlationId && <small>{phrase("Mã đối chiếu: {0}", optionsState.error.correlationId)}</small>}</div><button className="button-secondary" type="button" onClick={() => setOptionsState(previous => ({ ...previous, retry: previous.retry + 1 }))}><RefreshCw size={16} aria-hidden="true" />{copyText("Thử lại")}</button></div>}
 
     {!optionsState.loading && !optionsState.error && <>
-      {options.buildings.length === 0 ? <div className="empty-state compact-empty"><h3>{copyText("Không có tòa nhà trong phạm vi tạo yêu cầu")}</h3><p>{copyText("Phiên CSKH hiện tại chưa có grant tòa nhà phù hợp. Liên hệ quản trị viên để được cấp quyền.")}</p></div> : <>
+      {options.buildings.length === 0 ? <div className="empty-state compact-empty"><h3>{copyText("Không có tòa nhà trong phạm vi tạo yêu cầu")}</h3><p>{copyText("Tài khoản của bạn chưa được phân công phụ trách tòa nhà nào. Liên hệ quản trị viên để được cấp quyền.")}</p></div> : <>
         <p className="context-note">{copyText("Các trường có dấu ")}<span aria-hidden="true">*</span>{copyText(" là bắt buộc.")}</p>
         <div className="form-grid">
           <div className="form-field"><label className="field-label" htmlFor="service-request-building">{copyText("Tòa nhà ")}<span aria-hidden="true">*</span></label><select id="service-request-building" value={buildingId} onChange={selectBuilding} aria-invalid={Boolean(fieldErrors.buildingId)} aria-describedby={describe('buildingId')} disabled={submitting}><option value="">{copyText("Chọn tòa nhà")}</option>{options.buildings.map(building => <option key={building.id} value={building.id}>{building.code} · {building.name}</option>)}</select>{fieldErrors.buildingId && <p className="field-error" id="buildingId-error">{copyText(fieldErrors.buildingId)}</p>}</div>
@@ -148,6 +190,39 @@ export function CreateServiceRequestForm({ client, onCreated, onClose }) {
         </div>
         <div className="form-field"><label className="field-label" htmlFor="service-request-title">{copyText("Tiêu đề ")}<span aria-hidden="true">*</span></label><input id="service-request-title" value={title} onChange={event => { setTitle(event.target.value); setFieldErrors(previous => ({ ...previous, title: undefined })); }} aria-invalid={Boolean(fieldErrors.title)} aria-describedby={describe('title')} disabled={submitting} maxLength={200} />{fieldErrors.title && <p className="field-error" id="title-error">{copyText(fieldErrors.title)}</p>}</div>
         <div className="form-field"><label className="field-label" htmlFor="service-request-description">{copyText("Mô tả ")}<span aria-hidden="true">*</span></label><textarea id="service-request-description" value={description} onChange={event => { setDescription(event.target.value); setFieldErrors(previous => ({ ...previous, description: undefined })); }} aria-invalid={Boolean(fieldErrors.description)} aria-describedby={describe('description')} disabled={submitting} maxLength={4000} />{fieldErrors.description && <p className="field-error" id="description-error">{copyText(fieldErrors.description)}</p>}</div>
+        {sameSourceScope && sourceChatImages.length > 0 && (
+          <fieldset className="form-field support-chat-transfer-box" disabled={submitting}>
+            <legend className="field-label">
+              <ImageIcon size={15} aria-hidden="true" /> {copyText("Đính kèm ảnh từ cuộc trò chuyện")}
+            </legend>
+            <p className="context-note">{copyText("Các ảnh đã chọn sẽ tự động chuyển sang hồ sơ yêu cầu dịch vụ sau khi tạo.")}</p>
+            <div className="support-chat-transfer-list">
+              {sourceChatImages.map(image => {
+                const checked = selectedImageSequences.includes(image.sequence);
+                return (
+                  <label key={image.sequence} className="support-chat-transfer-item">
+                    <input
+                      type="checkbox"
+                      checked={checked}
+                      onChange={event => {
+                        setSelectedImageSequences(previous => (
+                          event.target.checked
+                            ? [...previous, image.sequence]
+                            : previous.filter(seq => seq !== image.sequence)
+                        ));
+                      }}
+                    />
+                    <span>
+                      <strong>{image.originalName}</strong>
+                      {image.sizeBytes ? ` (${formatBytes(image.sizeBytes)})` : ''}
+                      {image.caption ? ` · ${image.caption}` : ''}
+                    </span>
+                  </label>
+                );
+              })}
+            </div>
+          </fieldset>
+        )}
       </>}
     </>}
 

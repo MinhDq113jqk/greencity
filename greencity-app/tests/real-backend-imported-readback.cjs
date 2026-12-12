@@ -648,7 +648,7 @@ async function gf08(browser) {
   const query = `?as_of=${encodeURIComponent(asOf)}`;
   const dashboard = await api('director_west', `/dashboard${query}`);
   const metrics = [
-    ['sla_overdue', 'sla_overdue_count', 'Yêu cầu CSKH quá hạn SLA'],
+    ['sla_overdue', 'sla_overdue_count', 'Phản ánh quá hạn xử lý'],
     ['maintenance_due', 'maintenance_due_count', 'Bảo trì kỹ thuật đến hạn'],
     ['cleaning_rework', 'cleaning_rework_count', 'Vệ sinh cần làm lại'],
     ['open_incidents', 'open_incident_count', 'Sự cố an ninh đang mở'],

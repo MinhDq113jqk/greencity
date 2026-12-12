@@ -18,6 +18,8 @@ from app.services.r2 import audit, emit, idempotency_replay, remember_idempotenc
 PORTAL_STAFF = ("admin", "director", "cskh", "accountant", "security", "technical_lead", "cleaning")
 ALL_STAFF_ROLES = (*PORTAL_STAFF, "technician", "commercial_manager")
 MANAGERS = ("admin", "director", "cskh")
+CONTENT_EDITORS = ("director", "cskh")
+CONTENT_REVIEWERS = ("director",)
 FINANCE = ("admin", "director", "accountant")
 
 
@@ -127,14 +129,14 @@ def scope_values(context, unit=None, *, account_id=None, building_id=None):
 def view(row):
     hidden = {"storage_key", "token_hash", "verification_reference", "pin_hash", "hashed_password",
               "vietqr_bank_account", "vietqr_payload", "identity_hash",
-              "phone_normalized", "email_normalized", "full_name_normalized", "unit_number_normalized", "survey_comment"}
+              "phone_normalized", "email_normalized", "full_name_normalized", "unit_number_normalized", "survey_comment", "image_bytes"}
     if isinstance(row, Person):
         hidden.update(("phone", "email"))
     return {column.name: getattr(row, column.name) for column in row.__table__.columns
             if column.name not in hidden}
 
 
-def command(request, context, key, operation, payload, execute, *, roles=MANAGERS):
+def command(request, context, key, operation, payload, execute, *, roles=MANAGERS, authorize_replay=None):
     safe_key = validate_idempotency_key(key)
     with request.app.state.database.get_session() as session:
         material = f"{context.tenant_id}:{context.assert_active_site()}:{context.account_id}:{operation}:{safe_key}"
@@ -155,6 +157,8 @@ def command(request, context, key, operation, payload, execute, *, roles=MANAGER
                 if conversation is None: raise scope_not_found()
             else:
                 raise scope_not_found()
+            if authorize_replay is not None:
+                authorize_replay(session, replay.resource_id)
             return {k: v for k, v in result.items() if k != "_permission"}
         row, permission = execute(session)
         session.flush()
@@ -170,6 +174,12 @@ def command(request, context, key, operation, payload, execute, *, roles=MANAGER
                              response_body=jsonable_encoder({**result, "_permission": permission}))
         session.commit()
         return result
+
+
+def content_command(request, context, key, operation, payload, execute, *, roles=CONTENT_EDITORS):
+    context.assert_role(*roles)
+    return command(request, context, key, operation, payload, execute, roles=roles,
+                   authorize_replay=lambda session, identifier: scoped(session, context, PortalContent, identifier, roles=roles))
 
 
 def require_transition(status, action, transitions):

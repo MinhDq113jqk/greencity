@@ -1,0 +1,9 @@
+# [SOP-0413] Quy trình mã mời đơn vị kinh doanh, thi công fit-out, tiền cọc và thẻ nhân sự
+Điều 1 Tiếp nhận hồ sơ tại quầy và cấp mã mời mở tài khoản một lần
+Đại diện đơn vị thuê mặt bằng nộp phiếu đăng ký trực tiếp tại quầy Phòng Kinh doanh theo biểu mẫu FM-0404 để nhân viên kinh doanh khởi tạo hồ sơ cơ sở và in phiếu bàn giao Mã mời kích hoạt một lần. Tài khoản đơn vị kinh doanh mang vai trò độc quyền, chỉ truy cập Cổng Đơn vị kinh doanh của chính cơ sở mình và mã mời đã sử dụng không thể kích hoạt lại lần thứ hai.
+Điều 2 Thẩm định đa phòng ban theo phân tách nhiệm vụ và nhắc gia hạn giấy phép
+Đơn vị kinh doanh phải đính kèm tệp chứng từ PDF hoặc ảnh chụp rõ nét cho từng giấy phép chuyên ngành trước khi nộp hoặc gia hạn. Nhân viên Phòng Kinh doanh xác minh giấy phép, Trưởng kỹ thuật thẩm định điều kiện MEP và PCCC, còn quyền phê duyệt kích hoạt cuối cùng thuộc độc lập về Giám đốc. Hệ thống tự động gửi thông báo nhắc gia hạn sớm trước 30 ngày và cảnh báo khẩn trước 7 ngày trước ngày giấy phép hết hiệu lực.
+Điều 3 Ký quỹ thi công Fit-out mặt bằng thương mại và quyết toán hoàn cọc
+Trước khi cải tạo mặt bằng hoặc lắp đặt bảng hiệu có tác động kỹ thuật, đơn vị kinh doanh phải nộp bản vẽ MEP và đóng khoản tiền cọc thi công Fit-out thương mại chuẩn là 15.000.000 đồng. Giám đốc chỉ phê duyệt khởi công sau khi Kỹ thuật thẩm định đạt và Kế toán xác nhận đã thu đủ tiền cọc; khi hoàn thành nghiệm thu, Kế toán quyết toán hoàn cọc hoặc khấu trừ khắc phục dựa trên mã chứng từ kế toán thực tế.
+Điều 4 Cấp phát và thu hồi thẻ nhân sự cửa hàng
+Mỗi cơ sở kinh doanh thương mại tiêu chuẩn được cấp tối đa 10 thẻ nhân sự ra vào mang mã định danh MSC trong thời hạn hiệu lực hợp đồng thuê; trường hợp vượt định mức 10 thẻ phải có phê duyệt ngoại lệ của Giám đốc. Khi nhân viên nghỉ việc hoặc làm mất thẻ, đại diện cơ sở phải báo khóa và thu hồi thẻ trên cổng trực tuyến trong vòng 24 giờ.

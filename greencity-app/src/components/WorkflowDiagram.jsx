@@ -177,7 +177,7 @@ export function WorkflowStepDetail({ model, stepIndex }) {
 
       {isStuck && model.stuckReason && (
         <div className="wf-stuck-callout" role="alert">
-          <strong>{copyText('Lý do tắc nghẽn (Bottleneck)')}</strong>
+          <strong>{copyText('Nguyên nhân chậm trễ')}</strong>
           <p>{copyText(model.stuckReason)}</p>
         </div>
       )}
@@ -386,7 +386,7 @@ export function WorkflowDiagram({
           <div className="wf-inline-legend">
             <span><span className="wf-dot wf-dot-completed" />{copyText('Hoàn thành')}</span>
             <span><span className="wf-dot wf-dot-active" />{copyText('Đang thực hiện')}</span>
-            <span><span className="wf-dot wf-dot-stuck" />{copyText('Đang kẹt / Cảnh báo SLA')}</span>
+            <span><span className="wf-dot wf-dot-stuck" />{copyText('Đang kẹt / Quá hạn xử lý')}</span>
             <span><span className="wf-dot wf-dot-pending" />{copyText('Chưa tới')}</span>
           </div>
           <span className="wf-diagram-hint">

@@ -37,6 +37,28 @@ class LocalAssistantClient:
         self.vision_timeout = vision_timeout
         self._offline_until: dict[str, float] = {}
         self._verified_until: dict[str, float] = {}
+        self._warm_probe_done: bool = False
+
+    def is_known_offline_for_text(self) -> bool:
+        return (
+            "generate_content" not in self.__dict__
+            and time.monotonic() < self._offline_until.get(COMPLETIONS_URL, 0.0)
+        )
+
+    async def warm_probe(self) -> None:
+        """Non-blocking parallel startup probe so the first user query never waits on loopback SYN timeout."""
+        async def _probe_one(url: str) -> None:
+            if time.monotonic() < self._offline_until.get(url, 0.0):
+                return
+            try:
+                await self._ensure_loopback_reachable(url, "startup-warmup")
+            except (LocalAssistantError, asyncio.CancelledError, Exception):
+                pass
+
+        try:
+            await asyncio.gather(_probe_one(COMPLETIONS_URL), _probe_one(self.vision_url))
+        finally:
+            self._warm_probe_done = True
 
     async def _ensure_loopback_reachable(self, url: str, correlation_id: str | UUID | None) -> None:
         transport = getattr(self.client, "_transport", None)

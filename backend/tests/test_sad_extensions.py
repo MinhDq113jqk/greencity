@@ -256,7 +256,7 @@ def test_knowledge_uses_only_the_approved_guide_and_preserves_exact_passages(con
     assert get(c, '/assistant/options', 'resident')['knowledge_enabled']
     assert post(c, path, body, 'resident').json()['citations'] == []
     guide = act(c, action_path, guide, 'SUBMIT')
-    guide = act(c, action_path, guide, 'APPROVE', 'checker')
+    guide = act(c, action_path, guide, 'APPROVE', 'content_director')
     assert post(c, path, body, 'resident').json()['citations'] == []
     assert not calls
     guide = act(c, action_path, guide, 'PUBLISH')
@@ -340,7 +340,7 @@ def test_knowledge_picks_up_supplements_and_switches_only_at_effective_date(cont
     def publish(row):
         actions = f'/content/{row["id"]}/actions'
         row = act(c, actions, row, 'SUBMIT')
-        row = act(c, actions, row, 'APPROVE', 'checker')
+        row = act(c, actions, row, 'APPROVE', 'content_director')
         return act(c, actions, row, 'PUBLISH')
 
     def ask(query):
@@ -402,7 +402,7 @@ def test_guide_revision_after_canceled_schedule_retires_all_prior_sources(contro
     def publish(row):
         path = f'/content/{row["id"]}/actions'
         row = act(c, path, row, 'SUBMIT')
-        row = act(c, path, row, 'APPROVE', 'checker')
+        row = act(c, path, row, 'APPROVE', 'content_director')
         return act(c, path, row, 'PUBLISH')
 
     def revise(row, actor='cskh', **changes):
@@ -449,16 +449,16 @@ def test_guide_revision_after_canceled_schedule_retires_all_prior_sources(contro
     )
     path = f'/content/{expired["id"]}/actions'
     expired = act(c, path, expired, 'SUBMIT')
-    expired = act(c, path, expired, 'APPROVE', 'checker')
+    expired = act(c, path, expired, 'APPROVE', 'content_director')
     response = post(c, path, {
         'action': 'PUBLISH', 'expected_version': expired['version'], 'reason': 'Công bố nội quy',
     })
     assert response.status_code == 409, response.text
-    revised = revise(expired, 'checker', publish_at=now.isoformat(), starts_at=now.isoformat())
+    revised = revise(expired, 'content_director', publish_at=now.isoformat(), starts_at=now.isoformat())
     assert revised['id'] == expired['id']
     assert revised['status'] == 'DRAFT' and revised['approved_by_id'] is None
-    submitted = act(c, path, revised, 'SUBMIT', 'checker')
-    assert action(c, path, submitted, 'APPROVE', 'checker').status_code == 403
+    submitted = act(c, path, revised, 'SUBMIT', 'content_director')
+    assert action(c, path, submitted, 'APPROVE', 'content_director').status_code == 403
 
 
 def test_copilot_drafts_from_current_scoped_sources_without_sending(controlled_case, monkeypatch):

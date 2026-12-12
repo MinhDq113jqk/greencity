@@ -13,7 +13,7 @@ from app.models.resident_portal import PortalRequestMessage
 from app.models.service import ServiceRequest
 from app.services.request_routing import suggested_department
 from app.services.request_copilot import assess_sentiment_and_escalation, detect_resident_language
-from test_r2_integration import create_request, r2_case, with_key
+from test_r2_integration import create_request, insert_request, r2_case, with_key
 
 
 @pytest.mark.parametrize(("title", "department"), [
@@ -191,3 +191,50 @@ def test_routed_requests_reach_only_the_right_assistant_and_return_for_review(r2
     latest = act(act(reopened, "tech", "START"), "tech", "RESOLVE", result_summary="Đã xử lý lại khu vực sảnh.")
     checked(client.post(f"{base}/close", headers=auth["cskh"],
                         json={"expected_version": latest["version"], "resident_result": "Đã xử lý lại khu vực sảnh."}))
+
+
+@pytest.mark.integration
+@pytest.mark.skipif(os.getenv("GREENCITY_ISOLATED_SECURITY_TESTS") != "1", reason="Disposable PostgreSQL required")
+@pytest.mark.parametrize("r2_case", ["department_priority"], indirect=True)
+@pytest.mark.parametrize("department, actor", [("CLEANING", "tech"), ("SECURITY", "tech_other")])
+def test_department_prioritizes_overdue_across_pages_with_pauses_and_calendars(r2_case, department, actor):
+    case = r2_case
+    now = datetime.now(UTC)
+    site, building = case["sites"][0], case["buildings"][0]
+    worker = case["accounts"][actor]
+    with case["database"].get_session() as session:
+        session.add(AccountRole(role=department.lower(), account_id=worker.id,
+                                site_id=site.id, building_id=building.id))
+        for index in range(21):
+            row = insert_request(
+                session, tenant=case["tenant"], site=site, building=building, unit=case["units"][0],
+                category=case["categories"][0], actor=case["accounts"]["cskh"],
+                suffix=f"Q{index}", status="TRIAGED",
+                created_at=now - timedelta(minutes=180 - index),
+            )
+            row.handoff = {"routing_department": department, "routing_status": "ROUTED",
+                           "routing_assignee_id": str(worker.id)}
+            row.sla_duration_minutes = 1440
+            if index == 0:
+                row.sla_duration_minutes = 30
+                row.sla_pauses = [{"started_at": row.sla_started_at.isoformat()}]
+            if index == 1:
+                row.sla_duration_minutes = 30
+                row.sla_policy_snapshot = {"opens_minute": 0, "closes_minute": 1}
+            if index == 20:
+                row.sla_duration_minutes = 30
+                overdue_id = str(row.id)
+        session.commit()
+
+    pages = []
+    for page in (1, 2):
+        response = case["client"].get("/api/v1/service-requests", headers=case["auth"][actor], params={
+            "page": page, "page_size": 20, "department": department, "work_first": True,
+        })
+        assert response.status_code == 200
+        data = response.json()
+        assert data["total"] == data["status_counts"]["TRIAGED"] == 21
+        pages.append([item["id"] for item in data["items"]])
+    assert pages[0][0] == overdue_id
+    assert len(pages[0]) == 20 and len(pages[1]) == 1
+    assert len(set(pages[0] + pages[1])) == 21

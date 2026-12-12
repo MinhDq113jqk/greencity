@@ -197,9 +197,14 @@ def build_business_copilot_checklist(
 
 
 async def evaluate_business_copilot(request: Request, context: UserContext, business_id: UUID) -> dict[str, Any]:
+    from app.api.assistant import consume_request_budget
+    from app.models.commercial_business import CommercialCategoryPolicy
+
     settings = request.app.state.settings
     database = request.app.state.database
     today = business_date()
+    client = getattr(request.app.state, "local_assistant_client", None)
+    use_model = bool(settings.assistant_copilot_enabled and client is not None)
 
     with database.get_session() as session:
         biz: CommercialBusiness = load_business_for_actor(
@@ -208,6 +213,9 @@ async def evaluate_business_copilot(request: Request, context: UserContext, busi
             business_id,
             staff_roles=(*COMMERCIAL_ADMIN_ROLES, "technical_lead"),
         )
+        initial_biz_version = biz.version
+        checklist_code = biz.code
+        biz_category = biz.category
         comp = business_compliance_breakdown(session, biz, today=today)
         live_pol = active_policy_at(
             session,
@@ -217,8 +225,6 @@ async def evaluate_business_copilot(request: Request, context: UserContext, busi
             category=biz.category,
             on_date=today,
         )
-        from app.models.commercial_business import CommercialCategoryPolicy
-
         sub_pol = session.get(CommercialCategoryPolicy, biz.submitted_policy_id) if biz.submitted_policy_id else None
         live_permits, live_tech = resolve_required_permits(biz.category, biz.operation_profile, live_pol)
         lics = session.scalars(
@@ -244,15 +250,15 @@ async def evaluate_business_copilot(request: Request, context: UserContext, busi
             technical_review_required=live_tech or biz.technical_review_required,
             technical_review_status=biz.technical_review_status,
         )
+        if use_model:
+            consume_request_budget(session, context.account_id)
 
     mode: Literal["MODEL", "RULES"] = "RULES"
-    client = getattr(request.app.state, "local_assistant_client", None)
-    if settings.assistant_copilot_enabled and client is not None:
+    if use_model:
         try:
-            checklist_code = biz.code
             prompt_payload = {
                 "business_code": checklist_code,
-                "category": biz.category,
+                "category": biz_category,
                 "missing_permits": checklist["missing_permits"],
                 "risks": checklist["risks"],
                 "sop_citations": checklist["sop_citations"],
@@ -282,12 +288,33 @@ async def evaluate_business_copilot(request: Request, context: UserContext, busi
         except (LocalAssistantError, ValidationError, ValueError):
             mode = "RULES"
 
+    from starlette.concurrency import run_in_threadpool
+    from app.core.exceptions import AppError
+    from app.core.policy import reload_current_user_context
+
+    fresh_context = await run_in_threadpool(reload_current_user_context, request)
     result = {"business_id": str(business_id), "mode": mode, **checklist}
     with database.get_session() as session:
-        row = session.scalar(select(CommercialBusiness).where(CommercialBusiness.id == business_id).with_for_update())
-        if row is not None:
-            row.ai_copilot_snapshot = result
-            session.commit()
+        row = session.scalar(
+            select(CommercialBusiness)
+            .where(
+                CommercialBusiness.id == business_id,
+                *fresh_context.scope_conditions(CommercialBusiness),
+            )
+            .with_for_update()
+        )
+        if row is None:
+            raise scope_not_found()
+        load_business_for_actor(
+            session,
+            fresh_context,
+            business_id,
+            staff_roles=(*COMMERCIAL_ADMIN_ROLES, "technical_lead"),
+        )
+        if row.version != initial_biz_version:
+            raise AppError("ERR-CONFLICT", "Hồ sơ cơ sở kinh doanh đã thay đổi trong lúc đánh giá; vui lòng chạy lại.", 409)
+        row.ai_copilot_snapshot = result
+        session.commit()
     return result
 
 

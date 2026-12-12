@@ -3,7 +3,7 @@ from datetime import date, datetime
 from uuid import UUID
 
 from sqlalchemy import (BigInteger, Boolean, CheckConstraint, Date, DateTime,
-                        ForeignKey, ForeignKeyConstraint, Index, Integer, JSON,
+                        ForeignKey, ForeignKeyConstraint, Index, Integer, JSON, LargeBinary,
                         String, Text, UniqueConstraint, Uuid, text)
 from sqlalchemy.orm import Mapped, mapped_column
 
@@ -302,6 +302,9 @@ class PortalContent(IdentityTimestampMixin, PortalScope, Base):
     previous_id: Mapped[UUID | None] = mapped_column(ForeignKey('greencity.portal_content.id'), nullable=True)
     change_reason: Mapped[str | None] = mapped_column(String(1000), nullable=True)
     minutes: Mapped[dict] = mapped_column(JSON, nullable=False, default=dict, server_default='{}')
+    image_bytes: Mapped[bytes | None] = mapped_column(LargeBinary, deferred=True)
+    image_mime_type: Mapped[str | None] = mapped_column(String(20))
+    image_alt: Mapped[str | None] = mapped_column(String(200))
 
 
 class PortalPaymentIntent(IdentityTimestampMixin, PortalScope, Base):

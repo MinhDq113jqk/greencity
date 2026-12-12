@@ -1,3 +1,5 @@
+import { createRealtimeHub } from './realtimeStream.js';
+
 export const resolveApiBaseUrl = value => String(value ?? '').trim() || '/api/v1';
 
 const configuredBaseUrl = import.meta.env?.VITE_API_BASE_URL;
@@ -94,6 +96,31 @@ function assertImportRows(payload, correlationId = '') {
   return payload;
 }
 
+const APPOINTMENT_STATUSES = new Set(['PROPOSED', 'RESCHEDULE_REQUESTED', 'CONFIRMED', 'CANCELLED']);
+
+function assertRepairAppointment(payload, correlationId = '') {
+  const required = ['id', 'service_request_id', 'unit_id', 'building_id', 'assigned_staff_id', 'proposed_by_id', 'starts_at', 'ends_at', 'status'];
+  if (!payload || required.some(field => typeof payload[field] !== 'string')
+    || !APPOINTMENT_STATUSES.has(payload.status) || !Number.isInteger(payload.version)) {
+    throw new ApiError('Phản hồi lịch hẹn sửa chữa không đúng định dạng.', { code: 'ERR-INVALID-RESPONSE', correlationId });
+  }
+  return payload;
+}
+
+function assertRepairAppointmentAvailability(payload, correlationId = '') {
+  const validSlot = item => item && typeof item.starts_at === 'string' && typeof item.ends_at === 'string';
+  const validCandidate = item => item && typeof item.id === 'string' && typeof item.full_name === 'string' && typeof item.role === 'string';
+  if (!payload || typeof payload.day !== 'string' || typeof payload.staff_id !== 'string'
+    || typeof payload.staff_name !== 'string' || typeof payload.has_roster_shifts !== 'boolean'
+    || !Array.isArray(payload.shifts) || !payload.shifts.every(validSlot)
+    || !Array.isArray(payload.busy_slots) || !payload.busy_slots.every(validSlot)
+    || !Array.isArray(payload.suggested_slots) || !payload.suggested_slots.every(validSlot)
+    || !Array.isArray(payload.candidates) || !payload.candidates.every(validCandidate)) {
+    throw new ApiError('Phản hồi lịch khả dụng nhân viên không đúng định dạng.', { code: 'ERR-INVALID-RESPONSE', correlationId });
+  }
+  return payload;
+}
+
 function assertServiceRequest(payload, correlationId = '') {
   const required = ['id', 'code', 'tenant_id', 'site_id', 'building_id', 'category_id', 'title', 'description',
     'priority', 'status', 'sla_started_at', 'sla_deadline', 'owner_account_id'];
@@ -146,6 +173,16 @@ function assertWorkOrderEvidence(payload, correlationId = '') {
     && Number.isInteger(item.size_bytes) && typeof item.sha256 === 'string';
   if (!Array.isArray(payload) || !payload.every(valid)) {
     throw new ApiError('Phản hồi danh sách bằng chứng Work Order không đúng định dạng.', { code: 'ERR-INVALID-RESPONSE', correlationId });
+  }
+  return payload;
+}
+
+function assertServiceRequestEvidence(payload, correlationId = '') {
+  const valid = item => item && typeof item.id === 'string'
+    && typeof item.original_name === 'string' && typeof item.mime_type === 'string'
+    && Number.isInteger(item.size_bytes) && typeof item.sha256 === 'string';
+  if (!Array.isArray(payload) || !payload.every(valid)) {
+    throw new ApiError('Phản hồi danh sách ảnh hiện trạng không đúng định dạng.', { code: 'ERR-INVALID-RESPONSE', correlationId });
   }
   return payload;
 }
@@ -877,9 +914,17 @@ export function createApiClient({
   let accessToken = '';
   let sessionRevision = 0;
 
+  const realtimeHub = createRealtimeHub({
+    getUrl: () => `${apiBaseUrl}/realtime/events`,
+    getToken: () => accessToken,
+    getRevision: () => sessionRevision,
+    fetchImpl,
+  });
+
   const advanceSession = token => {
     accessToken = token;
     sessionRevision += 1;
+    realtimeHub.resetSession();
   };
   const clearSession = () => advanceSession('');
   const staleSessionError = () => {
@@ -1034,6 +1079,147 @@ export function createApiClient({
       return result.payload;
     },
 
+    async supportChat(path, { body, before, after, params, idempotencyKey, signal } = {}) {
+      if (!/^\/[a-z0-9/-]+$/.test(path)) throw new TypeError('Invalid support chat path');
+      const search = new URLSearchParams();
+      if (before !== undefined && before !== null) search.set('before', String(before));
+      if (after !== undefined && after !== null) search.set('after', String(after));
+      if (params && typeof params === 'object') {
+        for (const [key, value] of Object.entries(params)) {
+          if (value !== undefined && value !== null && value !== '') {
+            search.set(key, String(value));
+          }
+        }
+      }
+      const query = search.size ? `?${search}` : '';
+      const { payload, correlationId } = await request(`/support-chat${path}${query}`, {
+        method: body === undefined ? 'GET' : 'POST',
+        body,
+        idempotencyKey,
+        signal,
+      });
+      if (!payload || typeof payload !== 'object') {
+        throw new ApiError('Không đọc được dữ liệu hỗ trợ trực tiếp.', { code: 'ERR-INVALID-RESPONSE', correlationId });
+      }
+      return payload;
+    },
+
+    async uploadSupportChatImage(side, {
+      unitId,
+      chatId,
+      clientMessageId,
+      caption = '',
+      file,
+    }, { idempotencyKey, signal } = {}) {
+      if (!['resident', 'staff'].includes(side)) throw new TypeError('Invalid support chat side');
+      if (!file || !clientMessageId) throw new TypeError('file and clientMessageId are required');
+      if (!idempotencyKey || !String(idempotencyKey).trim()) {
+        throw new TypeError('idempotencyKey is required when uploading support chat image');
+      }
+      const search = new URLSearchParams({ client_message_id: String(clientMessageId) });
+      let endpoint;
+      if (side === 'resident') {
+        if (!unitId) throw new TypeError('unitId is required for resident support chat image');
+        search.set('unit_id', String(unitId));
+        if (chatId) search.set('chat_id', String(chatId));
+        endpoint = `/support-chat/resident/attachments?${search}`;
+      } else {
+        if (!chatId) throw new TypeError('chatId is required for staff support chat image');
+        endpoint = `/support-chat/staff/conversations/${encodeURIComponent(chatId)}/attachments?${search}`;
+      }
+      const defaultExtension = file.type === 'image/jpeg' ? '.jpg' : '.png';
+      const extraHeaders = {
+        'X-File-Name': encodeURIComponent(file.name || `hinh-anh-ho-tro${defaultExtension}`),
+      };
+      const trimmedCaption = String(caption || '').trim();
+      if (trimmedCaption) {
+        extraHeaders['X-Message-Caption'] = encodeURIComponent(trimmedCaption);
+      }
+      const { payload, correlationId } = await request(endpoint, {
+        method: 'POST',
+        rawBody: file,
+        contentType: file.type || 'application/octet-stream',
+        extraHeaders,
+        idempotencyKey: String(idempotencyKey).trim(),
+        signal,
+      });
+      if (!payload || typeof payload.chat_id !== 'string' || !Number.isInteger(payload.sequence)) {
+        throw new ApiError('Máy chủ trả về kết quả gửi ảnh không hợp lệ.', {
+          code: 'ERR-INVALID-RESPONSE',
+          correlationId,
+        });
+      }
+      return payload;
+    },
+
+    async downloadSupportChatAttachment(side, chatId, sequence, { signal } = {}) {
+      if (!['resident', 'staff'].includes(side)) throw new TypeError('Invalid support chat side');
+      if (!chatId || !Number.isInteger(Number(sequence)) || Number(sequence) < 1) {
+        throw new TypeError('chatId and positive sequence are required');
+      }
+      return downloadFile(
+        `/support-chat/${side}/conversations/${encodeURIComponent(chatId)}/messages/${encodeURIComponent(sequence)}/attachment`,
+        { signal, fallbackFilename: 'hinh-anh-ho-tro' },
+      );
+    },
+
+    async linkSupportChatServiceRequest(chatId, { serviceRequestId, imageSequences = [] }, { idempotencyKey, signal } = {}) {
+      if (!chatId || !serviceRequestId) throw new TypeError('chatId and serviceRequestId are required');
+      if (!idempotencyKey || !String(idempotencyKey).trim()) {
+        throw new TypeError('idempotencyKey is required when linking support chat to service request');
+      }
+      const { payload, correlationId } = await request(
+        `/support-chat/staff/conversations/${encodeURIComponent(chatId)}/link-service-request`,
+        {
+          method: 'POST',
+          body: {
+            service_request_id: serviceRequestId,
+            image_sequences: Array.isArray(imageSequences) ? imageSequences : [],
+          },
+          idempotencyKey: String(idempotencyKey).trim(),
+          signal,
+        },
+      );
+      if (
+        !payload
+        || typeof payload.chat_id !== 'string'
+        || typeof payload.service_request_id !== 'string'
+        || typeof payload.service_request_code !== 'string'
+        || !Number.isInteger(payload.transferred_count)
+      ) {
+        throw new ApiError('Máy chủ trả về kết quả liên kết yêu cầu dịch vụ không hợp lệ.', {
+          code: 'ERR-INVALID-RESPONSE',
+          correlationId,
+        });
+      }
+      return payload;
+    },
+
+    async submitSupportChatCsat(chatId, { score, comment = '' }, { signal } = {}) {
+      if (!chatId || !Number.isInteger(score) || score < 1 || score > 5) {
+        throw new TypeError('chatId and score between 1 and 5 are required');
+      }
+      const trimmedComment = typeof comment === 'string' ? comment.trim() : '';
+      const { payload, correlationId } = await request(
+        `/support-chat/resident/conversations/${encodeURIComponent(chatId)}/csat`,
+        {
+          method: 'POST',
+          body: {
+            score,
+            comment: trimmedComment || null,
+          },
+          signal,
+        },
+      );
+      if (!payload || typeof payload.chat_id !== 'string' || !Number.isInteger(payload.csat_score)) {
+        throw new ApiError('Máy chủ trả về kết quả đánh giá không hợp lệ.', {
+          code: 'ERR-INVALID-RESPONSE',
+          correlationId,
+        });
+      }
+      return payload;
+    },
+
     async getLeaseCheckOptions(dossierId, { signal } = {}) {
       const { payload, correlationId } = await request(`/ai/dossiers/${encodeURIComponent(dossierId)}/preflight-check`, { signal });
       if (typeof payload?.enabled !== 'boolean' || !Array.isArray(payload.documents)
@@ -1108,6 +1294,19 @@ export function createApiClient({
       const result = await request(`/portal/documents?${query}`, { method: 'POST', rawBody: file,
         contentType: file.type, extraHeaders: { 'X-File-Name': encodeURIComponent(file.name) }, idempotencyKey, signal });
       return result.payload;
+    },
+
+    async uploadPortalContentImage(identifier, file, { expected_version, alt }, { idempotencyKey, signal }) {
+      const query = new URLSearchParams({ expected_version, alt });
+      const result = await request(`/portal/content/${encodeURIComponent(identifier)}/image?${query}`, {
+        method: 'POST', rawBody: file, contentType: file.type, idempotencyKey, signal,
+      });
+      return result.payload;
+    },
+
+    async downloadPortalContentImage(identifier, unitId, { signal } = {}) {
+      const query = unitId ? `?${new URLSearchParams({ unit_id: unitId })}` : '';
+      return downloadFile(`/portal/content/${encodeURIComponent(identifier)}/image${query}`, { signal, fallbackFilename: 'anh-bia' });
     },
 
     async downloadInvoice(invoiceId, unitId, { fileFormat = 'docx', signal } = {}) {
@@ -1590,12 +1789,13 @@ export function createApiClient({
       return assertParcelTimeline(result.payload, result.correlationId);
     },
 
-    async listServiceRequests({ status, buildingId, unitId, department, page = 1, page_size = 20, signal } = {}) {
+    async listServiceRequests({ status, buildingId, unitId, department, workFirst = false, page = 1, page_size = 20, signal } = {}) {
       const query = new URLSearchParams();
       if (status) query.set('status', status);
       if (buildingId) query.set('building_id', buildingId);
       if (unitId) query.set('unit_id', unitId);
       if (department) query.set('department', department);
+      if (workFirst) query.set('work_first', 'true');
       query.set('page', String(page));
       query.set('page_size', String(page_size));
       const result = await request(`/service-requests?${query}`, { signal });
@@ -1675,6 +1875,48 @@ export function createApiClient({
       if (!requestId) throw new TypeError('requestId is required');
       const result = await request(`/service-requests/${encodeURIComponent(requestId)}`, { signal });
       return assertServiceRequest(result.payload, result.correlationId);
+    },
+
+    async getServiceRequestAppointmentAvailability(requestId, { day, staffId, signal } = {}) {
+      if (!requestId || !day) throw new TypeError('requestId and day are required');
+      const query = new URLSearchParams({ day });
+      if (staffId) query.set('staff_id', staffId);
+      const result = await request(
+        `/service-requests/${encodeURIComponent(requestId)}/appointment-availability?${query}`,
+        { signal },
+      );
+      return assertRepairAppointmentAvailability(result.payload, result.correlationId);
+    },
+
+    async proposeServiceRequestAppointment(requestId, values, { idempotencyKey, signal } = {}) {
+      if (!requestId || typeof idempotencyKey !== 'string' || !idempotencyKey.trim()) {
+        throw new TypeError('requestId and idempotencyKey are required');
+      }
+      const body = {
+        assigned_staff_id: values?.assigned_staff_id,
+        starts_at: values?.starts_at,
+        ends_at: values?.ends_at,
+      };
+      if (values?.work_order_id) body.work_order_id = values.work_order_id;
+      if (values?.note) body.note = values.note;
+      if (Number.isInteger(values?.expected_version)) body.expected_version = values.expected_version;
+      const result = await request(`/service-requests/${encodeURIComponent(requestId)}/appointment`, {
+        method: 'POST', signal, idempotencyKey: idempotencyKey.trim(), body,
+      });
+      return assertRepairAppointment(result.payload, result.correlationId);
+    },
+
+    async cancelServiceRequestAppointment(requestId, { expected_version, reason }, { idempotencyKey, signal } = {}) {
+      if (!requestId || typeof idempotencyKey !== 'string' || !idempotencyKey.trim()) {
+        throw new TypeError('requestId and idempotencyKey are required');
+      }
+      const result = await request(`/service-requests/${encodeURIComponent(requestId)}/appointment/cancel`, {
+        method: 'POST',
+        signal,
+        idempotencyKey: idempotencyKey.trim(),
+        body: { expected_version, reason },
+      });
+      return assertRepairAppointment(result.payload, result.correlationId);
     },
 
     async listDuplicateRequestSuggestions(requestId, { signal } = {}) {
@@ -1949,6 +2191,20 @@ export function createApiClient({
       if (!workOrderId) throw new TypeError('workOrderId is required');
       const result = await request(`/work-orders/${encodeURIComponent(workOrderId)}/evidence`, { signal });
       return assertWorkOrderEvidence(result.payload, result.correlationId);
+    },
+
+    async listServiceRequestEvidence(requestId, { signal } = {}) {
+      if (!requestId) throw new TypeError('requestId is required');
+      const result = await request(`/service-requests/${encodeURIComponent(requestId)}/evidence`, { signal });
+      return assertServiceRequestEvidence(result.payload, result.correlationId);
+    },
+
+    async downloadServiceRequestEvidence(requestId, attachmentId, { signal } = {}) {
+      if (!requestId || !attachmentId) throw new TypeError('requestId and attachmentId are required');
+      return downloadFile(
+        `/service-requests/${encodeURIComponent(requestId)}/evidence/${encodeURIComponent(attachmentId)}/content`,
+        { signal, fallbackFilename: 'anh-hien-trang' },
+      );
     },
 
     async downloadWorkOrderEvidence(attachmentId, { signal } = {}) {
@@ -2248,6 +2504,35 @@ export function createApiClient({
       return assertResidentServiceRequest(result.payload, result.correlationId);
     },
 
+    async confirmResidentServiceRequestAppointment(requestId, { expected_version, note }, { idempotencyKey, signal } = {}) {
+      if (!requestId || typeof idempotencyKey !== 'string' || !idempotencyKey.trim()) {
+        throw new TypeError('requestId and idempotencyKey are required');
+      }
+      const body = { expected_version };
+      if (note && note.trim()) body.note = note.trim();
+      const result = await request(`/resident/service-requests/${encodeURIComponent(requestId)}/appointment/confirm`, {
+        method: 'POST', signal, idempotencyKey: idempotencyKey.trim(), body,
+      });
+      return assertRepairAppointment(result.payload, result.correlationId);
+    },
+
+    async rescheduleResidentServiceRequestAppointment(
+      requestId,
+      { expected_version, preferred_starts_at, preferred_ends_at, reason },
+      { idempotencyKey, signal } = {},
+    ) {
+      if (!requestId || typeof idempotencyKey !== 'string' || !idempotencyKey.trim()) {
+        throw new TypeError('requestId and idempotencyKey are required');
+      }
+      const result = await request(`/resident/service-requests/${encodeURIComponent(requestId)}/appointment/reschedule`, {
+        method: 'POST',
+        signal,
+        idempotencyKey: idempotencyKey.trim(),
+        body: { expected_version, preferred_starts_at, preferred_ends_at, reason },
+      });
+      return assertRepairAppointment(result.payload, result.correlationId);
+    },
+
     async createResidentServiceRequest(values, { idempotencyKey, signal } = {}) {
       if (typeof idempotencyKey !== 'string' || !idempotencyKey.trim()) {
         throw new TypeError('idempotencyKey is required when creating a resident service request');
@@ -2484,8 +2769,16 @@ export function createApiClient({
       return assertBillingInvoices({ items: [result.payload] }, result.correlationId).items[0];
     },
 
-    async listBillingPayments({ signal } = {}) {
-      const result = await request('/billing/payments', { signal });
+    async listBillingPayments({ buildingId, status, q, paymentId, limit, offset, signal } = {}) {
+      const query = new URLSearchParams();
+      if (buildingId) query.set('building_id', buildingId);
+      if (status) query.set('status', status);
+      if (q && String(q).trim()) query.set('q', String(q).trim());
+      if (paymentId) query.set('payment_id', paymentId);
+      if (Number.isInteger(limit)) query.set('limit', String(limit));
+      if (Number.isInteger(offset) && offset > 0) query.set('offset', String(offset));
+      const suffix = query.size ? `?${query}` : '';
+      const result = await request(`/billing/payments${suffix}`, { signal });
       return assertBillingPaymentList(result.payload, result.correlationId);
     },
 
@@ -2504,8 +2797,16 @@ export function createApiClient({
       return assertBillingPayment(result.payload, result.correlationId);
     },
 
-    async listUnmatchedPayments({ signal } = {}) {
-      const result = await request('/billing/unmatched-payments', { signal });
+    async listUnmatchedPayments({ buildingId, status, q, unmatchedId, limit, offset, signal } = {}) {
+      const query = new URLSearchParams();
+      if (buildingId) query.set('building_id', buildingId);
+      if (status) query.set('status', status);
+      if (q && String(q).trim()) query.set('q', String(q).trim());
+      if (unmatchedId) query.set('unmatched_id', unmatchedId);
+      if (Number.isInteger(limit)) query.set('limit', String(limit));
+      if (Number.isInteger(offset) && offset > 0) query.set('offset', String(offset));
+      const suffix = query.size ? `?${query}` : '';
+      const result = await request(`/billing/unmatched-payments${suffix}`, { signal });
       return assertUnmatchedPayments(result.payload, result.correlationId);
     },
 
@@ -3313,6 +3614,10 @@ export function createApiClient({
         method: 'POST', body: { unit_id: unitId }, idempotencyKey: idempotencyKey || `unvote-${crypto.randomUUID()}`, signal,
       });
       return payload;
+    },
+
+    subscribeRealtimeEvents(listener) {
+      return realtimeHub.subscribe(listener);
     },
 
     clearSession,

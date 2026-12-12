@@ -11,6 +11,7 @@ from sqlalchemy.engine import make_url
 
 from app.core.config import Settings
 from app.core.database import Database
+from scripts.migration_fixtures import add_legacy
 from app.models.billing import AccountingPeriod, Payment, UnmatchedPayment
 from app.models.building import Building
 from app.models.site import Site
@@ -85,35 +86,31 @@ def main() -> int:
             site = Site(tenant_id=tenant.id, code=f"M{uuid4().hex[:8]}", name="Migration guard", address="Synthetic")
             session.add(site)
             session.flush()
-            building = Building(site_id=site.id, code="B1", name="Migration building")
-            session.add(building)
-            session.flush()
-            period = AccountingPeriod(
+            building = add_legacy(session, Building, site_id=site.id, code="B1", name="Migration building")
+            period = add_legacy(
+                session, AccountingPeriod,
                 tenant_id=tenant.id, site_id=site.id, building_id=building.id, period_key="M-0010",
                 period_start=date(2030, 1, 1), period_end=date(2030, 1, 31), cutoff_at=datetime(2030, 1, 15, tzinfo=UTC),
             )
-            session.add(period)
-            session.flush()
-            payment = Payment(
+            payment = add_legacy(
+                session, Payment,
                 tenant_id=tenant.id, site_id=site.id, building_id=building.id, billing_account_id=None,
                 accounting_period_id=period.id, payment_source="BANK_TRANSFER", source_reference=f"migrate-{uuid4().hex}",
                 receipt_number=f"migrate-{uuid4().hex}", amount_vnd=1, received_at=datetime.now(UTC), status="UNMATCHED",
             )
-            session.add(payment)
-            session.flush()
-            unmatched = UnmatchedPayment(
+            unmatched = add_legacy(
+                session, UnmatchedPayment,
                 tenant_id=tenant.id, site_id=site.id, building_id=building.id, payment_id=payment.id,
                 amount_vnd=1, reason="Migration downgrade guard",
             )
-            session.add(unmatched)
             session.commit()
         migrate("downgrade", "0009", expect_success=False)
         with database.engine.connect() as connection:
             if revision(connection) != "0010":
                 raise RuntimeError("Rejected downgrade changed the active migration revision")
         with database.get_session() as session:
-            session.delete(session.get(UnmatchedPayment, unmatched.id))
-            session.delete(session.get(Payment, payment.id))
+            session.execute(text("DELETE FROM greencity.unmatched_payments WHERE id = :id"), {"id": unmatched.id})
+            session.execute(text("DELETE FROM greencity.payments WHERE id = :id"), {"id": payment.id})
             session.commit()
 
         migrate("downgrade", "0009")

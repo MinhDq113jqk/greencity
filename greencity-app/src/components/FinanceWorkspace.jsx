@@ -1,4 +1,4 @@
-import React, { useRef, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import { message as copyText } from '../preferences/messages.js';
 import { BillingDesktopView } from './BillingDesktopView';
 import { CounterPaymentPanel } from './CounterPaymentPanel';
@@ -18,8 +18,10 @@ const sections = [
   ['utility-alerts', 'Cảnh báo tiền điện, nước'],
 ];
 
-export function FinanceWorkspace({ account, client, onToast, onNavigate, initialSection = '' }) {
+export function FinanceWorkspace({ account, client, onToast, onNavigate, initialSection = '', sourcesFilters, onSourcesFiltersChange, onBackToOverview, onDataMutated }) {
   const [entryTab, entryId, entryFeeId] = initialSection.split(':');
+  const isSourcesReconciliationPreset = entryTab === 'sources' && entryId === 'reconciliation';
+  const focusedIntentId = entryTab === 'sources' && entryId && !isSourcesReconciliationPreset ? entryId : '';
   const [section, setSection] = useState(() => {
     if (sections.some(([id]) => id === entryTab)) return entryTab;
     if (['reviews', 'commands', 'ar', 'unmatched', 'control', 'debt-reduction', 'debt-reduction-new'].includes(entryTab)) return 'invoices';
@@ -28,7 +30,29 @@ export function FinanceWorkspace({ account, client, onToast, onNavigate, initial
   const [counterHandoff, setCounterHandoff] = useState(null);
   const [receiptRequest, setReceiptRequest] = useState(null);
   const [buildingId, setBuildingId] = useState(entryTab === 'costs' ? entryId || '' : '');
-  const [unitId, setUnitId] = useState('');
+  const [localSourcesFilters, setLocalSourcesFilters] = useState(() => ({
+    unitId: '',
+    status: isSourcesReconciliationPreset ? 'RECONCILIATION' : 'ALL',
+    query: '',
+  }));
+  const activeSourcesFilters = onSourcesFiltersChange
+    ? (sourcesFilters || { unitId: '', status: 'ALL', query: '' })
+    : localSourcesFilters;
+  const updateSourcesFilters = patch => {
+    if (onSourcesFiltersChange) {
+      onSourcesFiltersChange(previous => ({ ...(previous || { unitId: '', status: 'ALL', query: '' }), ...patch }));
+    } else {
+      setLocalSourcesFilters(previous => ({ ...previous, ...patch }));
+    }
+  };
+  useEffect(() => {
+    if (isSourcesReconciliationPreset && onSourcesFiltersChange) {
+      onSourcesFiltersChange(previous => (previous?.status === 'RECONCILIATION'
+        ? previous
+        : { ...(previous || { unitId: '', status: 'ALL', query: '' }), status: 'RECONCILIATION' }));
+    }
+  }, [isSourcesReconciliationPreset, onSourcesFiltersChange]);
+  const unitId = activeSourcesFilters.unitId || '';
   const [parkingRevision, setParkingRevision] = useState(0);
   const resourcePoliciesRef = useRef(null);
   const utilityAlert = entryTab === 'utility-alerts' && entryId;
@@ -63,7 +87,7 @@ export function FinanceWorkspace({ account, client, onToast, onNavigate, initial
       {sections.map(([id, label]) => <button key={id} type="button"
         className={section === id ? 'button-primary' : 'button-secondary'}
         aria-pressed={(receiptRefund || receiptRefundDraft ? 'counter' : section) === id}
-        onClick={() => exactEntry ? onNavigate('finance', id) : setSection(id)}>{copyText(label)}</button>)}
+        onClick={() => (exactEntry || focusedIntentId) ? onNavigate('finance', id) : setSection(id)}>{copyText(label)}</button>)}
     </nav>
 
     {exactReview && <BillingReviewDetail client={client} id={entryId} onShowAll={() => openReview()}
@@ -91,7 +115,6 @@ export function FinanceWorkspace({ account, client, onToast, onNavigate, initial
       <Field label="Tòa nhà">
         <select value={building?.id || ''} disabled={!options.data} onChange={event => {
           setBuildingId(event.target.value);
-          setUnitId('');
         }}>
           <option value="">{copyText('Chọn tòa nhà được cấp quyền')}</option>
           {buildings.map(item => <option key={item.id} value={item.id}>{item.name}</option>)}
@@ -127,16 +150,32 @@ export function FinanceWorkspace({ account, client, onToast, onNavigate, initial
 
     {section === 'sources' && <>
       <State state={options} />
-      <Field label="Căn hộ">
-        <select value={selectedUnit?.id || ''} disabled={!options.data} onChange={event => setUnitId(event.target.value)}>
+      {!focusedIntentId && <Field label="Căn hộ">
+        <select value={selectedUnit?.id || ''} disabled={!options.data} onChange={event => updateSourcesFilters({ unitId: event.target.value })}>
           <option value="">{copyText('Tất cả căn trong phạm vi')}</option>
           {units.map(unit => {
             const unitBuilding = buildings.find(item => item.id === unit.building_id);
             return <option key={unit.id} value={unit.id}>{unit.unit_number}{unitBuilding && ` · ${unitBuilding.name}`}</option>;
           })}
         </select>
-      </Field>
-      {options.data && <PaymentsPanel key={selectedUnit?.id || 'all'} client={client} unitId={selectedUnit?.id} manager />}
+      </Field>}
+      {options.data && <PaymentsPanel
+        key={focusedIntentId ? `intent:${focusedIntentId}` : (selectedUnit?.id || 'all')}
+        client={client}
+        unitId={focusedIntentId ? undefined : selectedUnit?.id}
+        units={units}
+        buildings={buildings}
+        manager
+        focusedIntentId={focusedIntentId}
+        intentFilter={{ status: activeSourcesFilters.status || 'ALL', query: activeSourcesFilters.query || '' }}
+        onIntentFilterChange={next => updateSourcesFilters({ status: next.status, query: next.query })}
+        onSelectIntent={id => onNavigate('finance', id ? `sources:${id}` : 'sources')}
+        onBackToOverview={onBackToOverview}
+        onIntentUpdated={() => {
+          onDataMutated?.();
+          onToast?.('Đã cập nhật giao dịch thanh toán.');
+        }}
+      />}
     </>}
   </div>;
 }

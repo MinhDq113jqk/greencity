@@ -1,7 +1,7 @@
 import React, { useEffect, useMemo, useState } from 'react';
-import { AlertTriangle, ArrowRight, BarChart3, BriefcaseBusiness, CheckCircle2, Clock, ListFilter, MapPin, RefreshCw } from 'lucide-react';
+import { AlertTriangle, ArrowRight, BarChart3, BookOpen, BriefcaseBusiness, CheckCircle2, Clock, ListFilter, MapPin, RefreshCw } from 'lucide-react';
 import { errorMessage, message as copyText, messageLocale, phrase } from '../../preferences/messages.js';
-import { staffOverviews } from '../../data/staffOverview.js';
+import { staffOverviews, staffPriorityLegend, staffQuickstartGuides } from '../../data/staffOverview.js';
 import { WorkOrderDetailDialog } from '../WorkOrderDetailDialog';
 import { formatOverviewItemName, OverviewQueue } from './OverviewQueue';
 import { OverviewProductivity } from './OverviewProductivity';
@@ -11,6 +11,29 @@ import './staff-overview.css';
 const formatQueueValue = (key, value) => value == null ? '—'
   : key === 'outstanding_debt' ? new Intl.NumberFormat(messageLocale(), { style: 'currency', currency: 'VND' }).format(value)
     : new Intl.NumberFormat(messageLocale()).format(value);
+
+export function classifyPriorityBadges(item, asOf) {
+  const asOfMs = Date.parse(asOf || '');
+  const dueMs = Date.parse(item?.due_at || '');
+  const referenceMs = Number.isFinite(asOfMs) ? asOfMs : Date.now();
+  const isOverdue = (Number.isFinite(dueMs) && dueMs <= referenceMs)
+    || (typeof item?.reason === 'string' && /quá hạn/i.test(item.reason));
+  const isUrgent = item?.priority === 'CRITICAL' || item?.priority === 'URGENT';
+  const badges = [];
+  if (isOverdue) badges.push({ kind: 'overdue', label: 'Quá hạn' });
+  if (isUrgent) badges.push({ kind: 'urgent', label: 'Khẩn' });
+  if (badges.length === 0) {
+    if (item?.urgency === 'critical') badges.push({ kind: 'immediate', label: 'Cần xử lý ngay' });
+    else if (item?.urgency === 'high') badges.push({ kind: 'high', label: 'Cần ưu tiên' });
+    else badges.push({ kind: 'normal', label: 'Chờ xử lý' });
+  }
+  return {
+    isOverdue,
+    isUrgent,
+    isImmediate: !isOverdue && !isUrgent && item?.urgency === 'critical',
+    badges,
+  };
+}
 
 const INFORMATIONAL_KEYS = new Set(['outstanding_debt', 'team_orders', 'security_active', 'security_planned', 'commercial_fitout_active']);
 
@@ -67,20 +90,55 @@ const queueTones = {
   commercial_fitout_active: 'info',
 };
 
-export function StaffOverview({ account, client, selectedRole, onRoleChange, onNavigate, onFilterTasks, onOpenRequest, requestRevision }) {
+const EMPTY_OVERVIEW_VIEW_STATE = {
+  period: 7,
+  openQueueByScope: {},
+  onlyPendingByScope: {},
+  buildingByScope: {},
+  pagingByScope: {},
+};
+
+export function StaffOverview({ account, client, selectedRole, onRoleChange, onNavigate, onFilterTasks, onOpenRequest, requestRevision, viewState, onViewStateChange }) {
   const roles = Object.keys(staffOverviews).filter(role => account.roles.includes(role));
   const [state, setState] = useState(null);
   const [chartState, setChartState] = useState(null);
   const [reload, setReload] = useState(0);
-  const [period, setPeriod] = useState(7);
-  const [openQueue, setOpenQueue] = useState(null);
-  const [onlyPending, setOnlyPending] = useState(false);
+  const [localViewState, setLocalViewState] = useState(EMPTY_OVERVIEW_VIEW_STATE);
+  const activeViewState = onViewStateChange ? (viewState || EMPTY_OVERVIEW_VIEW_STATE) : localViewState;
+  const updateViewState = updater => {
+    if (onViewStateChange) {
+      onViewStateChange(previous => updater(previous || EMPTY_OVERVIEW_VIEW_STATE));
+    } else {
+      setLocalViewState(previous => updater(previous));
+    }
+  };
   const [activeOrder, setActiveOrder] = useState(null);
-  const [buildingByScope, setBuildingByScope] = useState({});
   const role = roles.includes(selectedRole) ? selectedRole : roles[0];
   const scopeKey = `${account.activeSiteId || ''}:${role || ''}`;
-  const selectedBuildingId = buildingByScope[scopeKey] || '';
-  const setSelectedBuildingId = value => setBuildingByScope(prev => ({ ...prev, [scopeKey]: value }));
+  const period = activeViewState.period ?? 7;
+  const setPeriod = value => updateViewState(previous => ({ ...previous, period: value }));
+  const openQueue = activeViewState.openQueueByScope?.[scopeKey] ?? null;
+  const setOpenQueue = value => updateViewState(previous => ({
+    ...previous,
+    openQueueByScope: { ...previous.openQueueByScope, [scopeKey]: value },
+  }));
+  const onlyPending = Boolean(activeViewState.onlyPendingByScope?.[scopeKey]);
+  const setOnlyPending = value => updateViewState(previous => ({
+    ...previous,
+    onlyPendingByScope: { ...previous.onlyPendingByScope, [scopeKey]: Boolean(value) },
+  }));
+  const selectedBuildingId = activeViewState.buildingByScope?.[scopeKey] || '';
+  const setSelectedBuildingId = value => updateViewState(previous => ({
+    ...previous,
+    buildingByScope: { ...previous.buildingByScope, [scopeKey]: value },
+    openQueueByScope: { ...previous.openQueueByScope, [scopeKey]: null },
+    pagingByScope: { ...previous.pagingByScope, [scopeKey]: null },
+  }));
+  const queuePaging = activeViewState.pagingByScope?.[scopeKey] || null;
+  const setQueuePaging = value => updateViewState(previous => ({
+    ...previous,
+    pagingByScope: { ...previous.pagingByScope, [scopeKey]: value },
+  }));
   const overview = staffOverviews[role];
   const current = state?.role === role && (state.buildingId || '') === selectedBuildingId ? state : null;
   const data = current?.data;
@@ -201,20 +259,36 @@ export function StaffOverview({ account, client, selectedRole, onRoleChange, onN
     const match = queueOptions.find(([queueKey]) => key === queueKey);
     if (!match) return;
     const [, , , tab, section] = match;
+    if (key === 'payment_reconciliation' && account.menu.includes('finance')) {
+      onNavigate('finance', 'sources:reconciliation');
+      return;
+    }
     if (tab === 'tasks' && section) onFilterTasks(section);
     else if (tab && account.menu.includes(tab)) onNavigate(tab, section || '');
   };
 
   const priorityItems = Array.isArray(data?.priority_items) ? data.priority_items : [];
-  const criticalCountByQueue = useMemo(() => {
+  const queuePriorityCounts = useMemo(() => {
     const counts = new Map();
     for (const item of priorityItems) {
-      if (item.urgency === 'critical') {
-        counts.set(item.queue_key, (counts.get(item.queue_key) || 0) + 1);
-      }
+      const classification = classifyPriorityBadges(item, data?.as_of);
+      const currentBucket = counts.get(item.queue_key) || { overdue: 0, urgent: 0, immediate: 0 };
+      if (classification.isOverdue) currentBucket.overdue += 1;
+      if (classification.isUrgent) currentBucket.urgent += 1;
+      if (classification.isImmediate) currentBucket.immediate += 1;
+      counts.set(item.queue_key, currentBucket);
     }
     return counts;
-  }, [priorityItems]);
+  }, [priorityItems, data?.as_of]);
+
+  const roleGuideItems = staffQuickstartGuides[role] || [];
+  const primaryQueue = role === 'technical_lead' ? 'unassigned_orders'
+    : role === 'admin' && account.menu.includes('portal') ? 'staff_review' : null;
+  const primaryAction = primaryQueue ? null : role === 'cleaning' && account.menu.includes('cleaning')
+    ? ['Mở ca vệ sinh', 'cleaning']
+    : role === 'security' && account.menu.includes('security')
+      ? ['Mở ca an ninh', 'security']
+      : visibleActions[0];
 
   return <div className="desktop-page role-overview">
     <header className="overview-hero">
@@ -236,8 +310,6 @@ export function StaffOverview({ account, client, selectedRole, onRoleChange, onN
       <div className="overview-controls">
         {roles.length > 1 && <label>{copyText('Vai trò hiển thị')}
           <select value={role} onChange={event => {
-            setOpenQueue(null);
-            setOnlyPending(false);
             onRoleChange(event.target.value);
           }}>
             {roles.map(value => <option key={value} value={value}>{copyText(staffOverviews[value].roleLabel)}</option>)}
@@ -248,7 +320,6 @@ export function StaffOverview({ account, client, selectedRole, onRoleChange, onN
             aria-label={copyText('Phạm vi tòa nhà')}
             value={selectedBuildingId}
             onChange={event => {
-              setOpenQueue(null);
               setSelectedBuildingId(event.target.value);
             }}
           >
@@ -258,6 +329,15 @@ export function StaffOverview({ account, client, selectedRole, onRoleChange, onN
             ))}
           </select>
         </label>}
+        {primaryQueue && account.activeSiteId && <button type="button" className="button-primary overview-primary-action"
+          disabled={!data} aria-controls="overview-worklist-heading" onClick={() => showTaskQueue(primaryQueue)}>
+          {primaryQueue === 'unassigned_orders' ? copyText('Mở danh sách phiếu chưa giao') : copyText('Xem hồ sơ nhân sự chờ duyệt')}
+          <ArrowRight size={16} aria-hidden="true" />
+        </button>}
+        {primaryAction && account.activeSiteId && <button type="button" className="button-primary overview-primary-action"
+          onClick={() => onNavigate(primaryAction[1], primaryAction[2])}>
+          {copyText(primaryAction[0])}<ArrowRight size={16} aria-hidden="true" />
+        </button>}
         {overview && account.activeSiteId && <button type="button" className="button-secondary" onClick={refresh} disabled={loading}>
           <RefreshCw size={16} aria-hidden="true" />{copyText('Làm mới')}
         </button>}
@@ -277,6 +357,36 @@ export function StaffOverview({ account, client, selectedRole, onRoleChange, onN
     )}
     {!overview && account.activeSiteId && <p className="surface overview-status" role="status">{copyText('Tài khoản này chưa được cấp vai trò có trang Tổng quan.')}</p>}
     {overview && account.activeSiteId && <>
+      {roleGuideItems.length > 0 && (
+        <details className="surface staff-quickstart">
+          <summary>
+            <BookOpen size={16} aria-hidden="true" />
+            <span>{phrase('Mới nhận việc? Hướng dẫn nhanh cho vai trò {0}', copyText(overview.roleLabel))}</span>
+          </summary>
+          <div className="staff-quickstart-body">
+            <div className="staff-quickstart-col">
+              <h3>{copyText('Cách đọc thứ tự ưu tiên')}</h3>
+              <ul>
+                {staffPriorityLegend.map(([term, detail]) => (
+                  <li key={term}>
+                    <strong>{copyText(term)}:</strong> {copyText(detail)}
+                  </li>
+                ))}
+              </ul>
+            </div>
+            <div className="staff-quickstart-col">
+              <h3>{copyText('Luồng việc và khái niệm hay gặp')}</h3>
+              <ul>
+                {roleGuideItems.map(([term, detail]) => (
+                  <li key={term}>
+                    <strong>{copyText(term)}:</strong> {copyText(detail)}
+                  </li>
+                ))}
+              </ul>
+            </div>
+          </div>
+        </details>
+      )}
       {current?.error && data && !loading && (
         <div className="surface overview-stale-banner" role="alert">
           <AlertTriangle size={19} aria-hidden="true" />
@@ -303,16 +413,21 @@ export function StaffOverview({ account, client, selectedRole, onRoleChange, onN
               const deadlineCopy = item.due_at
                 ? phrase('Hạn xử lý {0}', formatVnTime(item.due_at))
                 : phrase('Tiếp nhận {0}', formatVnTime(item.since));
-              const urgencyLabel = item.urgency === 'critical'
-                ? copyText('Quá hạn / Khẩn')
-                : item.urgency === 'high'
-                  ? copyText('Cần ưu tiên')
-                  : copyText('Chờ xử lý');
+              const classification = classifyPriorityBadges(item, data?.as_of);
+              const itemTone = classification.isOverdue
+                ? 'overdue'
+                : classification.isUrgent
+                  ? 'urgent'
+                  : item.urgency || 'normal';
               return (
-                <li key={`${item.queue_key}:${item.id}`} className={`overview-priority-item is-${item.urgency || 'normal'}`}>
+                <li key={`${item.queue_key}:${item.id}`} className={`overview-priority-item is-${itemTone}`}>
                   <div className="overview-priority-main">
                     <div className="overview-priority-badges">
-                      <span className={`overview-urgency-tag is-${item.urgency || 'normal'}`}>{urgencyLabel}</span>
+                      {classification.badges.map(badge => (
+                        <span key={badge.kind} className={`overview-urgency-tag is-${badge.kind}`}>
+                          {copyText(badge.label)}
+                        </span>
+                      ))}
                       {queueLabel && <span className="overview-priority-queue-name">{copyText(queueLabel)}</span>}
                     </div>
                     <strong>{formatOverviewItemName(item, item.queue_key)}</strong>
@@ -410,7 +525,8 @@ export function StaffOverview({ account, client, selectedRole, onRoleChange, onN
                       const isEmpty = rawCount == null || (key !== 'outstanding_debt' && Number(rawCount) === 0);
                       const isSelected = activeQueue === key;
                       const canInspectInline = key !== 'outstanding_debt';
-                      const criticalInQueue = !isEmpty ? (criticalCountByQueue.get(key) || 0) : 0;
+                      const queueFlags = !isEmpty ? queuePriorityCounts.get(key) : null;
+                      const hasSubnotes = Boolean(queueFlags && (queueFlags.overdue > 0 || queueFlags.urgent > 0 || queueFlags.immediate > 0));
                       return (
                         <article
                           key={key}
@@ -433,10 +549,24 @@ export function StaffOverview({ account, client, selectedRole, onRoleChange, onN
                             )}
                           </div>
                           <strong className="overview-count">{formatQueueValue(key, rawCount)}</strong>
-                          {criticalInQueue > 0 && (
-                            <span className="overview-queue-subnote is-urgent">
-                              {phrase('Ít nhất {0} hồ sơ quá hạn / khẩn', criticalInQueue)}
-                            </span>
+                          {hasSubnotes && (
+                            <div className="overview-queue-subnotes">
+                              {queueFlags.overdue > 0 && (
+                                <span className="overview-queue-subnote is-overdue">
+                                  {phrase('Ít nhất {0} hồ sơ quá hạn', queueFlags.overdue)}
+                                </span>
+                              )}
+                              {queueFlags.urgent > 0 && (
+                                <span className="overview-queue-subnote is-urgent">
+                                  {phrase('Ít nhất {0} hồ sơ khẩn', queueFlags.urgent)}
+                                </span>
+                              )}
+                              {queueFlags.overdue === 0 && queueFlags.urgent === 0 && queueFlags.immediate > 0 && (
+                                <span className="overview-queue-subnote is-immediate">
+                                  {phrase('Ít nhất {0} hồ sơ cần xử lý ngay', queueFlags.immediate)}
+                                </span>
+                              )}
+                            </div>
                           )}
                           {key === 'outstanding_debt' && data?.queues.debtor_accounts != null && <p className="overview-muted">
                             {phrase('{0} tài khoản còn dư nợ', data.queues.debtor_accounts)}
@@ -444,9 +574,20 @@ export function StaffOverview({ account, client, selectedRole, onRoleChange, onN
                           {(!tab || account.menu.includes(tab)) && <button type="button" className="button-text"
                             disabled={(!tab || (tab === 'tasks' && !section)) && !data}
                             aria-controls={tab && !(tab === 'tasks' && !section) ? undefined : 'overview-worklist-heading'}
-                            onClick={() => tab === 'tasks' && !section ? showTaskQueue(key)
-                              : tab === 'tasks' ? onFilterTasks(section)
-                              : tab ? onNavigate(tab, section) : setOpenQueue(key)}>
+                            onClick={() => {
+                              if (key === 'payment_reconciliation') {
+                                const singlePriority = Number(rawCount) === 1
+                                  ? priorityItems.find(item => item.queue_key === 'payment_reconciliation')
+                                  : null;
+                                if (singlePriority) onNavigate('finance', `sources:${singlePriority.target_id}`);
+                                else onNavigate('finance', 'sources:reconciliation');
+                                return;
+                              }
+                              if (tab === 'tasks' && !section) showTaskQueue(key);
+                              else if (tab === 'tasks') onFilterTasks(section);
+                              else if (tab) onNavigate(tab, section);
+                              else showTaskQueue(key);
+                            }}>
                             {copyText(action)}<ArrowRight size={16} aria-hidden="true" />
                           </button>}
                         </article>
@@ -473,7 +614,8 @@ export function StaffOverview({ account, client, selectedRole, onRoleChange, onN
             onPeriodChange={setPeriod} loading={chartLoading || loading} />}
           {data && activeQueue && <OverviewQueue key={`queue:${role}`} client={client} role={role} queues={queueOptions}
             counts={data.queues} activeKey={activeQueue} onSelect={setOpenQueue} asOf={data.as_of}
-            revision={revision} buildingId={selectedBuildingId} onOpenRecord={openRecord} onOpenModule={openQueueModule} />}
+            revision={revision} buildingId={selectedBuildingId} paging={queuePaging} onPagingChange={setQueuePaging}
+            onOpenRecord={openRecord} onOpenModule={openQueueModule} />}
           {loading && !data && (
             <div role="status" aria-busy="true" className="surface overview-status overview-loading-skeleton">
               <span>{copyText('Đang tải số liệu Tổng quan…')}</span>
@@ -494,7 +636,7 @@ export function StaffOverview({ account, client, selectedRole, onRoleChange, onN
           <section className="surface overview-actions">
             <div className="overview-section-heading"><h2>{copyText('Thao tác nhanh')}</h2><BriefcaseBusiness size={21} aria-hidden="true" /></div>
             <ul>
-              {visibleActions.map(([label, tab, section]) => <li key={label}><button type="button" onClick={() => onNavigate(tab, section)}>
+              {visibleActions.filter(action => action !== primaryAction).map(([label, tab, section]) => <li key={label}><button type="button" onClick={() => onNavigate(tab, section)}>
                 {copyText(label)}<ArrowRight size={16} aria-hidden="true" />
               </button></li>)}
               {account.canViewExecutiveDashboard && ['admin', 'director'].includes(role) && <li>

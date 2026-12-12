@@ -171,7 +171,7 @@ let createRequestCount = 0;
     const staffNavigation = page.getByRole('navigation', { name: 'Điều hướng chính' });
     const staffMenu = await staffNavigation.getByRole('button').evaluateAll(buttons => buttons.map(button => button.getAttribute('aria-label')));
     check('CSKH sees only implemented pages permitted for the server role', JSON.stringify(staffMenu) === JSON.stringify([
-      'Tổng quan', 'Lịch cá nhân', 'Đào tạo và nhận việc', 'GreenAssistant', 'Công việc và yêu cầu dịch vụ', 'Bưu phẩm và bàn giao', 'Tra cứu căn hộ', 'Dịch vụ cư dân', 'Nhập dữ liệu căn hộ', 'Thông báo',
+      'Tổng quan', 'Lịch cá nhân', 'Đào tạo và nhận việc', 'GreenAssistant', 'Công việc và yêu cầu dịch vụ', 'Bưu phẩm và bàn giao', 'Tra cứu căn hộ', 'Kinh doanh & Mặt bằng', 'Dịch vụ cư dân', 'Hỗ trợ trực tiếp', 'Nhập dữ liệu căn hộ', 'Thông báo',
     ]));
     check('unsupported prototype pages are absent from the role menu', await staffNavigation.getByRole('button', { name: 'Kỹ thuật & Bảo trì' }).count() === 0
       && await staffNavigation.getByRole('button', { name: 'Báo cáo điều hành' }).count() === 0
@@ -183,7 +183,8 @@ let createRequestCount = 0;
     check('direct link to unsupported Maintenance tab returns to Overview', await staffNavigation.getByRole('button', { name: 'Tổng quan' }).getAttribute('aria-current') === 'page'
       && await page.getByRole('heading', { name: 'Không có quyền xem phân hệ này' }).count() === 0);
     await staffNavigation.getByRole('button', { name: 'Công việc và yêu cầu dịch vụ', exact: true }).click();
-    check('loading state is visible while the scoped request is pending', await page.getByText('Đang tải yêu cầu đúng phạm vi…', { exact: true }).isVisible());
+    await page.getByText('Đang tải yêu cầu đúng phạm vi…', { exact: true }).waitFor();
+    check('loading state is visible while the scoped request is pending');
     await page.getByText('SR-BROWSER-001', { exact: true }).waitFor();
 
     const loginFlow = requests.filter(item => /\/(auth\/(login|me)|service-requests)$/.test(item.path));
@@ -207,6 +208,10 @@ let createRequestCount = 0;
     await pageOneRequest;
     await page.getByText('Trang 1 / 2', { exact: true }).waitFor();
     await page.getByText('Đang tải yêu cầu đúng phạm vi…', { exact: true }).waitFor({ state: 'hidden' });
+    const desktopSize = page.viewportSize();
+    await page.setViewportSize({ width: 390, height: 844 });
+    assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), true);
+    await page.setViewportSize(desktopSize);
     await page.screenshot({ path: path.join(output, '01-service-list.png'), fullPage: true });
 
     listMode = 'network';
@@ -278,11 +283,15 @@ let createRequestCount = 0;
     check('ERR-SCOPE-NOTFOUND is shown without silently falling back to mock data');
 
     await staffNavigation.getByRole('button', { name: 'Tra cứu căn hộ', exact: true }).click();
-    check('Unit 360 starts with an actionable empty state', await page.getByRole('heading', { name: 'Chưa có căn hộ được chọn' }).isVisible());
+    const emptyUnit = page.getByRole('heading', { name: 'Chưa có căn hộ được chọn' });
+    const loadedUnit = page.getByRole('heading', { name: 'Căn hộ A-1201', exact: true });
+    await emptyUnit.waitFor();
+    check('Unit 360 starts with an actionable empty state', await page.locator('#unit-lookup-id').isEnabled());
     await page.locator('#unit-lookup-id').fill(serviceRequest.unit_id);
     await page.getByRole('button', { name: 'Tra cứu', exact: true }).click();
-    check('Unit 360 loading state is announced', await page.getByText('Đang tải căn hộ đúng phạm vi…', { exact: true }).isVisible());
-    await page.getByRole('heading', { name: 'Căn hộ A-1201' }).waitFor();
+    await page.getByRole('status').filter({ hasText: 'Đang tải căn hộ đúng phạm vi…' }).waitFor();
+    check('Unit 360 loading state is announced');
+    await loadedUnit.waitFor();
     const unitRequest = requests.find(item => item.path.endsWith(`/units/${serviceRequest.unit_id}/360`));
     check('Unit lookup sends only the ID path with Bearer auth', unitRequest?.search === '' && unitRequest?.authorization === `Bearer ${issuedToken}` && !/tenant_id|site_id|building_id|role=/.test(unitRequest.path + unitRequest.search));
     check('Unit projection renders masked resident data', await page.getByText('Nguyễn Minh Anh', { exact: true }).isVisible() && await page.getByText(/09\*{6}12/).isVisible());
@@ -292,11 +301,11 @@ let createRequestCount = 0;
     await page.locator('#active-site-select').selectOption(secondSiteId);
     await rejectedSwitchRequest;
     await page.getByRole('alert').filter({ hasText: 'Bạn không còn quyền truy cập khu đô thị này.' }).waitFor();
-    await page.getByRole('heading', { name: 'Chưa có căn hộ được chọn' }).waitFor();
+    await emptyUnit.waitFor();
     check('rejected site switch keeps the old scope and clears the prior Unit 360 result',
       await page.locator('#active-site-select').inputValue() === siteId
       && await page.locator('#unit-lookup-id').inputValue() === ''
-      && await page.getByRole('heading', { name: 'Căn hộ A-1201' }).count() === 0);
+      && await loadedUnit.count() === 0);
 
     switchMode = 'success';
     const switchRequestPromise = page.waitForRequest(request => request.url().endsWith('/auth/switch-site'));
@@ -315,7 +324,8 @@ let createRequestCount = 0;
     const switchIndex = requests.indexOf(switchRequest);
     check('site switch sends only site_id with the current Bearer token', JSON.stringify(Object.keys(switchRequest.body)) === JSON.stringify(['site_id']) && switchRequest.body.site_id === secondSiteId && switchRequest.authorization === `Bearer ${issuedToken}`);
     check('site switch always refreshes /auth/me with the newly issued token', requests.slice(switchIndex + 1).some(item => item.path.endsWith('/auth/me') && item.authorization === `Bearer ${switchedToken}`));
-    check('switching site remounts Unit 360 and clears its prior lookup', await page.getByRole('heading', { name: 'Chưa có căn hộ được chọn' }).isVisible() && await page.locator('#unit-lookup-id').inputValue() === '');
+    await emptyUnit.waitFor();
+    check('switching site remounts Unit 360 and clears its prior lookup', await page.locator('#unit-lookup-id').inputValue() === '');
 
     unitMode = 'network';
     await page.locator('#unit-lookup-id').fill(randomUUID());
@@ -324,7 +334,7 @@ let createRequestCount = 0;
     check('Unit network failure shows retry and correlation ID', await page.getByRole('button', { name: 'Thử lại', exact: true }).isVisible() && await page.getByText(/Mã đối chiếu:/).isVisible());
     unitMode = 'success';
     await page.getByRole('button', { name: 'Thử lại', exact: true }).click();
-    await page.getByRole('heading', { name: 'Căn hộ A-1201' }).waitFor();
+    await loadedUnit.waitFor();
     check('Unit retry recovers the read-only profile');
 
     unitMode = 'scope';

@@ -37,7 +37,7 @@ const IMPORT_ROLES = new Set(['admin', 'director', 'cskh']);
 const MAINTENANCE_ROLES = new Set(['director', 'technical_lead', 'technician']);
 const PORTAL_UI_ROLES = new Set(['admin', 'director', 'cskh']);
 const STAFF_WORKSPACE_TABS = new Set([
-  'settings', 'workforce', 'overview', 'executive-report', 'schedule', 'tasks', 'maintenance', 'cleaning', 'security', 'parcels', 'residents', 'commercial', 'finance', 'imports', 'notifications', 'portal', 'assistant',
+  'settings', 'workforce', 'overview', 'executive-report', 'schedule', 'tasks', 'maintenance', 'cleaning', 'security', 'parcels', 'residents', 'commercial', 'finance', 'imports', 'notifications', 'portal', 'assistant', 'support-chat',
 ]);
 
 const ROLE_POLICIES = {
@@ -115,6 +115,7 @@ export function createAuthenticatedAccount(user) {
     if (canViewUnits) menu.push('residents');
     if (canImportUnits) menu.push('imports');
     if (canViewPortal) menu.push('portal');
+    if (roles.some(r => ['cskh', 'director', 'admin'].includes(r))) menu.push('support-chat');
     if (roles.some(r => INTERNAL_STAFF_ROLES.has(r))) menu.push('assistant');
     if (roles.some(r => INTERNAL_STAFF_ROLES.has(r))) menu.push('workforce', 'schedule');
     if (policies.length) menu.push('settings');
@@ -160,21 +161,21 @@ export function createAuthenticatedAccount(user) {
     residentPersonId: user.resident_person_id || null,
     residentUnitIds: Array.isArray(user.resident_unit_ids) ? [...user.resident_unit_ids] : [],
     allowed: canListRequests
-      ? ['Đọc yêu cầu trong phạm vi máy chủ cho phép', ...(canViewUnits ? ['Tra cứu căn hộ theo Unit ID trong phạm vi phiên'] : []), ...(canViewCleaning ? ['Xem ca vệ sinh theo API của phiên'] : []), ...(canViewBilling ? ['Cấu hình phí và xem hóa đơn theo API kế toán'] : []), 'Lọc trạng thái và phân trang trên API']
+      ? ['Theo dõi và xử lý yêu cầu dịch vụ theo phạm vi phụ trách', ...(canViewUnits ? ['Tra cứu thông tin căn hộ và cư dân theo quyền được cấp'] : []), ...(canViewCleaning ? ['Xem và thực hiện các ca vệ sinh được phân công'] : []), ...(canViewBilling ? ['Thiết lập biểu phí, hóa đơn và theo dõi công nợ'] : []), 'Lọc trạng thái và tìm kiếm nhanh danh sách công việc']
       : roles.includes('commercial_manager')
         ? ['Tiếp nhận đăng ký hộ kinh doanh, cấp mã mời tại quầy, thẩm định giấy phép và quản lý mặt bằng thương mại']
       : canViewBilling
-        ? ['Cấu hình phí, đối soát khoản thu, kiểm soát tài chính và công nợ theo phạm vi máy chủ cấp', ...(canViewUnits ? ['Tra cứu căn hộ theo Unit ID trong phạm vi phiên'] : [])]
+        ? ['Thiết lập biểu phí, đối soát khoản thu và quản lý công nợ trong phạm vi được phân quyền', ...(canViewUnits ? ['Tra cứu thông tin căn hộ và cư dân theo quyền được cấp'] : [])]
       : canViewCleaning
-        ? ['Xem và thực hiện ca vệ sinh theo phân công của máy chủ']
+        ? ['Xem và thực hiện các ca vệ sinh được phân công']
       : canViewSecurity
-          ? ['Xem và thực hiện ca trực, tuần tra theo phân công của máy chủ']
+          ? ['Xem và thực hiện ca trực, tuần tra theo phân công']
         : canViewParcels
-          ? ['Tiếp nhận, chuẩn bị và bàn giao bưu phẩm trong phạm vi máy chủ cấp']
+          ? ['Tiếp nhận, chuẩn bị và bàn giao bưu phẩm tại quầy']
         : canViewUnits
-          ? ['Tra cứu căn hộ theo Unit ID trong phạm vi phiên']
-          : ['Xem thông tin phiên và vai trò được máy chủ trả về'],
-    restricted: 'Giao diện không gửi tenant, role hoặc phạm vi tòa nhà để mở rộng quyền.',
+          ? ['Tra cứu thông tin căn hộ và cư dân theo quyền được cấp']
+          : ['Xem thông tin tài khoản và quyền truy cập hiện tại'],
+    restricted: 'Quyền xem và thao tác luôn được áp dụng đúng theo phân công của tài khoản.',
   };
   return { ...account, workspaceKey: getWorkspaceKey(account) };
 }

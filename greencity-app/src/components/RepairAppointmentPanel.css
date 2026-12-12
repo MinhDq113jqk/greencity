@@ -1,0 +1,363 @@
+.repair-appointment-card {
+  display: grid;
+  gap: 12px;
+  min-width: 0;
+}
+.repair-appointment-card.is-resident {
+  padding: 15px 16px;
+  border: 1px solid var(--badge-teal-line);
+  border-radius: 12px;
+  background: var(--surface);
+}
+.repair-appointment-card.is-resident.is-emerald {
+  border-color: var(--badge-emerald-line);
+}
+.repair-appointment-card.is-resident.is-amber {
+  border-color: var(--badge-amber-line);
+}
+.repair-appointment-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 8px 12px;
+}
+.repair-appointment-resident-title {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.repair-appointment-resident-title svg {
+  color: var(--primary-vivid);
+  flex-shrink: 0;
+}
+.repair-appointment-resident-title h3 {
+  margin: 0;
+  font-size: 15px;
+  font-weight: 750;
+  color: var(--ink);
+}
+.repair-appointment-badge {
+  display: inline-flex;
+  align-items: center;
+  padding: 4px 10px;
+  border-radius: 999px;
+  font-size: 11.5px;
+  font-weight: 750;
+  border: 1px solid var(--line);
+  background: var(--surface-subtle);
+  color: var(--ink);
+}
+.repair-appointment-badge.is-amber {
+  background: var(--badge-amber-bg);
+  border-color: var(--badge-amber-line);
+  color: var(--badge-amber-ink);
+}
+.repair-appointment-badge.is-blue {
+  background: var(--badge-blue-bg);
+  border-color: var(--badge-blue-line);
+  color: var(--badge-blue-ink);
+}
+.repair-appointment-badge.is-emerald {
+  background: var(--badge-emerald-bg);
+  border-color: var(--badge-emerald-line);
+  color: var(--badge-emerald-ink);
+}
+.repair-appointment-badge.is-rose {
+  background: var(--badge-rose-bg);
+  border-color: var(--badge-rose-line);
+  color: var(--badge-rose-ink);
+}
+.repair-appointment-summary {
+  display: grid;
+  gap: 10px;
+  padding: 13px 14px;
+  border-radius: 10px;
+  border: 1px solid var(--line);
+  background: var(--surface-subtle);
+  min-width: 0;
+}
+.repair-appointment-summary.is-emerald {
+  border-color: var(--badge-emerald-line);
+  background: color-mix(in srgb, var(--badge-emerald-bg) 55%, var(--surface));
+}
+.repair-appointment-summary.is-amber {
+  border-color: var(--badge-amber-line);
+  background: color-mix(in srgb, var(--badge-amber-bg) 45%, var(--surface));
+}
+.repair-appointment-window {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+  min-width: 0;
+}
+.repair-appointment-window svg {
+  color: var(--primary-vivid);
+  margin-top: 2px;
+  flex-shrink: 0;
+}
+.repair-appointment-window small {
+  display: block;
+  font-size: 11.5px;
+  color: var(--muted);
+  font-weight: 600;
+}
+.repair-appointment-window strong {
+  display: block;
+  margin-top: 2px;
+  font-size: 15px;
+  color: var(--ink);
+  overflow-wrap: anywhere;
+}
+.repair-appointment-facts {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 10px 20px;
+  margin: 0;
+}
+.repair-appointment-facts div {
+  display: grid;
+  gap: 2px;
+  min-width: 0;
+}
+.repair-appointment-facts dt {
+  font-size: 11px;
+  color: var(--muted);
+  font-weight: 600;
+}
+.repair-appointment-facts dd {
+  margin: 0;
+  font-size: 13px;
+  color: var(--ink);
+  font-weight: 700;
+  overflow-wrap: anywhere;
+}
+.repair-appointment-note,
+.repair-appointment-confirmed-hint,
+.repair-appointment-muted {
+  margin: 0;
+  font-size: 12.5px;
+  line-height: 1.55;
+  color: var(--muted);
+  overflow-wrap: anywhere;
+}
+.repair-appointment-note strong {
+  color: var(--ink);
+}
+.repair-appointment-confirmed-hint {
+  color: var(--badge-emerald-ink);
+  font-weight: 600;
+}
+.repair-appointment-reschedule-box {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px 14px;
+  padding: 12px 14px;
+  border-radius: 10px;
+  border: 1px solid var(--badge-blue-line);
+  background: var(--badge-blue-bg);
+  color: var(--badge-blue-ink);
+  min-width: 0;
+}
+.repair-appointment-reschedule-box > div {
+  display: grid;
+  gap: 4px;
+  min-width: 0;
+  flex: 1 1 200px;
+}
+.repair-appointment-reschedule-box p {
+  margin: 0;
+  font-size: 12.5px;
+  line-height: 1.5;
+  overflow-wrap: anywhere;
+}
+.repair-appointment-preferred {
+  font-weight: 750;
+}
+.repair-appointment-feedback {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  margin: 0;
+  padding: 10px 12px;
+  border-radius: 9px;
+  border: 1px solid var(--badge-emerald-line);
+  background: var(--badge-emerald-bg);
+  color: var(--badge-emerald-ink);
+  font-size: 12.5px;
+  font-weight: 650;
+}
+.repair-appointment-error {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  padding: 10px 12px;
+  border-radius: 9px;
+  border: 1px solid var(--badge-rose-line);
+  background: var(--badge-rose-bg);
+  color: var(--badge-rose-ink);
+  font-size: 12.5px;
+  font-weight: 650;
+  overflow-wrap: anywhere;
+}
+.repair-appointment-inline-error {
+  margin: 0;
+  color: var(--badge-rose-ink);
+  font-size: 12.5px;
+  font-weight: 600;
+}
+.repair-appointment-form {
+  display: grid;
+  gap: 12px;
+  min-width: 0;
+}
+.repair-appointment-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 160px), 1fr));
+  gap: 10px 12px;
+}
+.repair-appointment-form label,
+.repair-appointment-cancel-form label {
+  display: grid;
+  gap: 5px;
+  font-size: 12px;
+  font-weight: 650;
+  color: var(--ink);
+  min-width: 0;
+}
+.repair-appointment-form input,
+.repair-appointment-form select,
+.repair-appointment-form textarea,
+.repair-appointment-cancel-form input {
+  width: 100%;
+  min-width: 0;
+  min-height: 44px;
+  padding: 9px 10px;
+  border: 1px solid var(--control-border, #b8cdd8);
+  border-radius: 8px;
+  background: var(--surface);
+  color: var(--ink);
+  font: inherit;
+  box-sizing: border-box;
+}
+.repair-appointment-form input:focus-visible,
+.repair-appointment-form select:focus-visible,
+.repair-appointment-form textarea:focus-visible,
+.repair-appointment-cancel-form input:focus-visible {
+  outline: 3px solid var(--focus);
+  outline-offset: 1px;
+  border-color: var(--primary-vivid);
+}
+.repair-availability-box {
+  display: grid;
+  gap: 8px;
+  padding: 12px;
+  border-radius: 10px;
+  border: 1px solid var(--line);
+  background: var(--surface-subtle);
+  min-width: 0;
+}
+.repair-availability-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+.repair-availability-head strong {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 12.5px;
+  color: var(--ink);
+}
+.repair-slot-group {
+  display: grid;
+  gap: 6px;
+}
+.repair-slot-label {
+  font-size: 12px;
+  font-weight: 650;
+  color: var(--muted);
+}
+.repair-busy-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+.repair-busy-list li {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 4px 9px;
+  border-radius: 8px;
+  border: 1px solid var(--badge-rose-line);
+  background: var(--badge-rose-bg);
+  color: var(--badge-rose-ink);
+  font-size: 11.5px;
+}
+.repair-slot-chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 7px;
+}
+.repair-slot-chip {
+  min-height: 44px;
+  padding: 8px 12px;
+  border-radius: 9px;
+  border: 1px solid var(--control-border, #b8cdd8);
+  background: var(--surface);
+  color: var(--ink);
+  font-size: 12.5px;
+  font-weight: 650;
+  cursor: pointer;
+}
+.repair-slot-chip:hover {
+  border-color: var(--primary-vivid);
+  background: var(--badge-teal-bg);
+}
+.repair-slot-chip.is-selected {
+  border-color: var(--primary);
+  background: var(--primary);
+  color: var(--action-primary-label);
+}
+.repair-slot-chip:focus-visible {
+  outline: 3px solid var(--focus);
+  outline-offset: 2px;
+}
+.repair-appointment-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  align-items: center;
+}
+.repair-appointment-actions button {
+  min-height: 44px;
+}
+.repair-appointment-cancel-form {
+  display: grid;
+  gap: 10px;
+}
+.repair-appointment-cancel-form button {
+  justify-self: start;
+  min-height: 44px;
+}
+@media (max-width: 480px) {
+  .repair-appointment-card.is-resident {
+    padding: 13px 12px;
+  }
+  .repair-appointment-grid {
+    grid-template-columns: 1fr;
+  }
+  .repair-appointment-actions button,
+  .repair-appointment-reschedule-box button,
+  .repair-appointment-cancel-form button {
+    width: 100%;
+    justify-content: center;
+  }
+}

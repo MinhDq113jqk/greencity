@@ -20,7 +20,7 @@ from app.models.service import CaseRecord
 from app.models.site import Site
 from app.models.tenant import Tenant
 from app.models.unit import Unit
-from scripts.migration_fixtures import add_legacy_account
+from scripts.migration_fixtures import add_legacy, add_legacy_account
 
 ROOT = Path(__file__).resolve().parents[1]
 SCHEMA = "greencity"
@@ -86,16 +86,12 @@ def main() -> int:
             site = Site(tenant_id=tenant.id, code=f"P-{uuid4().hex[:8]}", name="Parcel linkage", address="Synthetic")
             session.add(site)
             session.flush()
-            building = Building(site_id=site.id, code="B1", name="Parcel linkage")
-            session.add(building)
-            session.flush()
-            unit = Unit(building_id=building.id, unit_number="P-0101", floor=1, area_m2=50, status="occupied")
+            building = add_legacy(session, Building, site_id=site.id, code="B1", name="Parcel linkage")
+            unit = add_legacy(session, Unit, building_id=building.id, unit_number="P-0101", floor=1, area_m2=50, status="occupied")
             account_id = add_legacy_account(
                 session, tenant_id=tenant.id, username=f"parcel_{uuid4().hex}",
                 full_name="Parcel operator",
             )
-            session.add(unit)
-            session.flush()
             parcel = Parcel(
                 tenant_id=tenant.id, site_id=site.id, building_id=building.id, unit_id=unit.id,
                 parcel_code="P-001", recipient_name_snapshot="Parcel recipient", pin_hash="a" * 60,
@@ -111,19 +107,20 @@ def main() -> int:
                 source_parcel_id=parcel.id, reason="Migration evidence", created_by_id=account_id,
                 updated_by_id=account_id,
             )
-            incident = SecurityIncident(
+            incident = add_legacy(
+                session, SecurityIncident,
                 tenant_id=tenant.id, site_id=site.id, building_id=building.id, parcel_id=parcel.id,
                 code="INC-0015", incident_type="SECURITY", severity="LOW", title="Parcel evidence",
                 description="Migration evidence", occurred_at=datetime.now(UTC),
                 reported_by_id=account_id, created_by_id=account_id, updated_by_id=account_id,
             )
-            attachment = Attachment(
+            attachment = add_legacy(
+                session, Attachment,
                 tenant_id=tenant.id, site_id=site.id, building_id=building.id, parcel_id=parcel.id,
                 uploaded_by_id=account_id, original_name="evidence.png", storage_key=f"0015/{uuid4().hex}.png",
                 mime_type="image/png", size_bytes=8, sha256="a" * 64,
             )
             session.execute(cases_table.insert().values(**case_values))
-            session.add_all((incident, attachment))
             session.commit()
             incident_id, attachment_id, parcel_id = incident.id, attachment.id, parcel.id
 

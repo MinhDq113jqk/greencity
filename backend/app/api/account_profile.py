@@ -206,6 +206,8 @@ def resolve_access_review(identifier: UUID, body: ReviewDecision, request: Reque
             target.is_active = False
         if body.action != 'REVIEW':
             revoke_sessions(session, target)
+            from app.services.realtime_events import queue_realtime_disconnect
+            queue_realtime_disconnect(session, request, account_id=target.id)
         row.status = 'RESOLVED'; row.version += 1
         row.decision = {'action': body.action, 'reason': body.reason, 'actor_id': str(context.account_id),
             'at': utc_now().isoformat(), 'before': before, 'after': {'is_active': target.is_active, 'session_version': target.session_version}}

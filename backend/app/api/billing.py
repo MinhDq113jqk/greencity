@@ -1,8 +1,8 @@
 from datetime import UTC, datetime
 from uuid import UUID
 
-from fastapi import APIRouter, Depends, Header, Request, Response
-from sqlalchemy import and_, func, or_, select
+from fastapi import APIRouter, Depends, Header, Query, Request, Response
+from sqlalchemy import and_, case, func, or_, select
 from sqlalchemy.exc import IntegrityError
 
 from app.core.exceptions import AppError
@@ -46,6 +46,7 @@ from app.schemas.r4 import (
     FeePolicyVersionCreate,
     FeePolicyVersionView,
     FeePolicyView,
+    OverpaymentCreditListItem,
     OverpaymentCreditListResponse,
     OverpaymentCreditView,
     PaymentAllocationResult,
@@ -360,34 +361,120 @@ def receive_payment(
         return _payment_view(payment)
 
 
+def _escape_ilike_term(raw: str) -> str:
+    return raw.strip().replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
+
+
 @router.get("/billing/payments", response_model=BillingPaymentListResponse)
 def list_payments(
     request: Request,
+    building_id: UUID | None = None,
+    status: str | None = None,
+    q: str | None = Query(default=None, max_length=120),
+    payment_id: UUID | None = None,
+    limit: int = Query(default=200, ge=1, le=500),
+    offset: int = Query(default=0, ge=0),
     current_user: UserContext = Depends(get_current_user_context),
 ):
     with request.app.state.database.get_session() as session:
-        payments = session.scalars(select(Payment).where(
+        stmt = select(Payment).where(
             *current_user.scope_conditions(Payment),
             *_building_visibility_conditions(current_user, Payment),
-        ).order_by(Payment.received_at.desc(), Payment.id)).all()
-        return BillingPaymentListResponse(items=[_payment_view(payment) for payment in payments])
+        )
+        if building_id is not None:
+            stmt = stmt.where(Payment.building_id == building_id)
+        if status:
+            stmt = stmt.where(Payment.status == status)
+        if payment_id is not None:
+            stmt = stmt.where(Payment.id == payment_id)
+        if q and q.strip():
+            escaped = _escape_ilike_term(q)
+            stmt = (
+                stmt.outerjoin(BillingAccount, BillingAccount.id == Payment.billing_account_id)
+                .outerjoin(Unit, Unit.id == BillingAccount.unit_id)
+                .where(
+                    func.concat_ws(
+                        " ",
+                        Payment.receipt_number,
+                        Payment.source_reference,
+                        BillingAccount.account_number,
+                        Unit.unit_number,
+                    ).ilike(f"%{escaped}%", escape="\\")
+                )
+            )
+        total = int(
+            session.scalar(select(func.count()).select_from(stmt.with_only_columns(Payment.id).subquery())) or 0
+        )
+        order_clauses = []
+        if not status:
+            order_clauses.append(
+                case(
+                    (Payment.status.in_(("RECEIVED", "PARTIALLY_ALLOCATED", "ALLOCATING")), 0),
+                    (Payment.status == "UNMATCHED", 1),
+                    else_=2,
+                )
+            )
+        order_clauses.extend((Payment.received_at.desc(), Payment.id))
+        payments = session.scalars(stmt.order_by(*order_clauses).offset(offset).limit(limit)).all()
+        items = [_payment_view(payment) for payment in payments]
+        return BillingPaymentListResponse(
+            items=items,
+            total=total,
+            has_more=(offset + len(items)) < total,
+        )
 
 
 @router.get("/billing/unmatched-payments", response_model=UnmatchedPaymentListResponse)
 def list_unmatched_payments(
     request: Request,
+    building_id: UUID | None = None,
+    status: str | None = None,
+    q: str | None = Query(default=None, max_length=120),
+    unmatched_id: UUID | None = None,
+    limit: int = Query(default=200, ge=1, le=500),
+    offset: int = Query(default=0, ge=0),
     current_user: UserContext = Depends(get_current_user_context),
 ):
     with request.app.state.database.get_session() as session:
-        rows = session.execute(select(UnmatchedPayment, Payment).join(
+        stmt = select(UnmatchedPayment, Payment).join(
             Payment, Payment.id == UnmatchedPayment.payment_id,
         ).where(
             *current_user.scope_conditions(UnmatchedPayment),
             *_building_visibility_conditions(current_user, UnmatchedPayment),
-        ).order_by(UnmatchedPayment.created_at.desc(), UnmatchedPayment.id)).all()
-        return UnmatchedPaymentListResponse(items=[
-            _unmatched_payment_view(unmatched, payment) for unmatched, payment in rows
-        ])
+        )
+        if building_id is not None:
+            stmt = stmt.where(UnmatchedPayment.building_id == building_id)
+        if status:
+            stmt = stmt.where(UnmatchedPayment.status == status)
+        if unmatched_id is not None:
+            stmt = stmt.where(UnmatchedPayment.id == unmatched_id)
+        if q and q.strip():
+            escaped = _escape_ilike_term(q)
+            stmt = stmt.where(
+                func.concat_ws(
+                    " ",
+                    Payment.receipt_number,
+                    Payment.source_reference,
+                    UnmatchedPayment.reason,
+                ).ilike(f"%{escaped}%", escape="\\")
+            )
+        total = int(
+            session.scalar(
+                select(func.count()).select_from(stmt.with_only_columns(UnmatchedPayment.id).subquery())
+            )
+            or 0
+        )
+        order_clauses = []
+        if not status:
+            order_clauses.append(case((UnmatchedPayment.status == "OPEN", 0), else_=1))
+        order_clauses.extend((UnmatchedPayment.created_at.desc(), UnmatchedPayment.id))
+        rows = session.execute(stmt.order_by(*order_clauses).offset(offset).limit(limit)).all()
+        items = [_unmatched_payment_view(unmatched, payment) for unmatched, payment in rows]
+        return UnmatchedPaymentListResponse(
+            items=items,
+            total=total,
+            has_more=(offset + len(items)) < total,
+        )
 
 
 @router.get("/ai/finance/unmatched-payments/options", response_model=PaymentMatchOptions)
@@ -654,11 +741,24 @@ def list_overpayment_credits(
     current_user: UserContext = Depends(get_current_user_context),
 ):
     with request.app.state.database.get_session() as session:
-        credits = session.scalars(select(OverpaymentCredit).where(
+        rows = session.execute(select(OverpaymentCredit, Payment.receipt_number).outerjoin(
+            Payment,
+            and_(
+                Payment.id == OverpaymentCredit.payment_id,
+                Payment.tenant_id == OverpaymentCredit.tenant_id,
+                Payment.site_id == OverpaymentCredit.site_id,
+                Payment.building_id == OverpaymentCredit.building_id,
+            ),
+        ).where(
             *current_user.scope_conditions(OverpaymentCredit),
             *_building_visibility_conditions(current_user, OverpaymentCredit),
         ).order_by(OverpaymentCredit.created_at.desc(), OverpaymentCredit.id)).all()
-        return OverpaymentCreditListResponse(items=[OverpaymentCreditView.model_validate(credit) for credit in credits])
+        return OverpaymentCreditListResponse(items=[
+            OverpaymentCreditListItem.model_validate(credit).model_copy(
+                update={"source_receipt_number": receipt_number},
+            )
+            for credit, receipt_number in rows
+        ])
 
 
 @router.get("/billing/fee-policies", response_model=FeePolicyListResponse)

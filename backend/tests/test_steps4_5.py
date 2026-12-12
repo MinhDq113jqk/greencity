@@ -125,7 +125,7 @@ def test_content_approval_survey_and_vote_duplicate(controlled_case):
     assert action(c, f"/content/{row['id']}/actions", row, 'PUBLISH').status_code == 409
     row = act(c, f"/content/{row['id']}/actions", row, 'SUBMIT')
     assert action(c, f"/content/{row['id']}/actions", row, 'APPROVE').status_code == 403
-    row = act(c, f"/content/{row['id']}/actions", row, 'APPROVE', 'checker'); row = act(c, f"/content/{row['id']}/actions", row, 'PUBLISH')
+    row = act(c, f"/content/{row['id']}/actions", row, 'APPROVE', 'content_director'); row = act(c, f"/content/{row['id']}/actions", row, 'PUBLISH')
     answer = {'unit_id': str(c['unit'].id), 'answer': 'YES'}
     create(c, f"/control/content/{row['id']}/responses", answer, 'resident')
     assert post(c, f"/control/content/{row['id']}/responses", answer, 'resident').status_code == 409

@@ -61,10 +61,11 @@ def test_wildcard_cors_rejected():
 
 
 def test_connection_pool_config():
-    db = Database(settings())
+    cfg = settings()
+    db = Database(cfg)
     try:
-        assert db.engine.pool.size() == 5
-        assert db.engine.pool._max_overflow == 10
+        assert db.engine.pool.size() == cfg.database_pool_size == 16
+        assert db.engine.pool._max_overflow == cfg.database_max_overflow == 24
         assert db.engine.pool._pre_ping is True
         assert db.engine.hide_parameters is True
     finally:

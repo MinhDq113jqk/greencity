@@ -29,7 +29,7 @@ def test_survey_comments_and_totals_stay_within_the_selected_building(controlled
         'policy': {'options': ['YES', 'NO']}})
     actions = f"/content/{row['id']}/actions"
     row = act(case, actions, row, 'SUBMIT')
-    row = act(case, actions, row, 'APPROVE', 'checker')
+    row = act(case, actions, row, 'APPROVE', 'content_director')
     row = act(case, actions, row, 'PUBLISH')
     path = f"/control/content/{row['id']}/responses"
     query = f"/api/v1/ai/community/{row['id']}/summarize-responses"

@@ -203,6 +203,8 @@ const evidencePng = Buffer.from(
     await page.getByText('Đã bàn giao', { exact: true }).first().waitFor();
 
     await page.setViewportSize({ width: 390, height: 844 });
+    const intakeBounds = await openIntake.boundingBox();
+    assert.ok(intakeBounds && intakeBounds.width > 150 && intakeBounds.height <= 64);
     const noHorizontalOverflow = await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth + 1);
     assert.equal(noHorizontalOverflow, true, 'parcel desk must not create horizontal overflow on a small viewport');
     await page.screenshot({ path: path.join(output, 'parcel-handover-mobile.png'), fullPage: true });
@@ -219,6 +221,7 @@ const evidencePng = Buffer.from(
     assert.ok(commands.every(item => !/tenant_id|site_id|role/.test(JSON.stringify(item.body))));
     const bodyText = await page.locator('body').innerText();
     assert.equal(bodyText.includes('1234'), false, 'plaintext PIN must not be rendered after handover');
+    assert.doesNotMatch(bodyText, /magic bytes|PIN attempts|Bản ghi terminal|hash ở backend|số liệu đã lưu người nhận|Liên hệ số liệu đã lưu|Timeline audit/i);
     assert.equal(errors.length, 0);
     fs.writeFileSync(path.join(output, 'test-results.json'), JSON.stringify({ passed: 35, errors }, null, 2));
     console.log('PARCEL UX: 35 checks passed.');

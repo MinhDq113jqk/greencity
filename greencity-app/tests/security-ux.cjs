@@ -1,3 +1,5 @@
+const { departmentQueue, verifyDepartmentQueue } = require('./department-queue.cjs');
+const queue = departmentQueue('SECURITY');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
@@ -39,6 +41,7 @@ const shift = {
     const url = new URL(request.url());
     requests.push({ path: url.pathname, method: request.method(), body: request.postDataJSON?.(), authorization: request.headers().authorization });
     const headers = { 'Content-Type': 'application/json', 'X-Correlation-ID': correlationId };
+    if (url.pathname.endsWith('/service-requests') && url.searchParams.get('department') === 'SECURITY') return queue(url, route);
     if (url.pathname.endsWith('/auth/login')) return route.fulfill({ status: 200, headers, body: JSON.stringify({ access_token: token }) });
     if (url.pathname.endsWith('/auth/me')) return route.fulfill({ status: 200, headers, body: JSON.stringify(user) });
     if (url.pathname.endsWith('/security/dashboard') && request.method() === 'GET') return route.fulfill({ status: 200, headers, body: JSON.stringify({ shifts: [shift], exceptions: [], incidents: [] }) });
@@ -68,6 +71,7 @@ const shift = {
     await page.getByRole('button', { name: 'Ghi nhận vào ca', exact: true }).click();
     await page.getByRole('button', { name: 'Hoàn thành', exact: true }).click();
     await page.getByText('Đã tuần tra', { exact: true }).waitFor();
+    await verifyDepartmentQueue(page);
     await page.screenshot({ path: path.join(output, 'security-worker-completed.png'), fullPage: true });
     const operationRequests = requests.filter(item => item.path.includes('/security/'));
     assert.ok(operationRequests.filter(item => item.method === 'GET').length >= 3);

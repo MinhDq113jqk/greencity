@@ -243,6 +243,11 @@ def test_ac19_excess_is_a_separate_overpayment_credit_not_an_invoice_or_deposit(
     assert result["payment"]["status"] == "OVERPAID"
     assert result["overpayment_credit"]["original_vnd"] == result["overpayment_credit"]["remaining_vnd"] == 30_000
     assert len(result["allocations"]) == 1 and result["allocations"][0]["amount_vnd"] == 50_000
+    credits_response = case["client"].get("/api/v1/billing/overpayment-credits", headers=case["auth"]["accountant"])
+    assert credits_response.status_code == 200, credits_response.text
+    listed_credit = next(item for item in credits_response.json()["items"] if item["payment_id"] == payment["id"])
+    assert listed_credit["source_receipt_number"] == payment["receipt_number"]
+    assert listed_credit["building_id"] == str(account.building_id)
     with case["database"].get_session() as session:
         credit = session.scalar(select(OverpaymentCredit).where(OverpaymentCredit.payment_id == payment["id"]))
         assert credit is not None

@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useState } from 'react';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
 import {
   AlertCircle,
   CheckCircle2,
@@ -59,41 +59,51 @@ function sortRoutedItems(items) {
 
 export function DepartmentRoutedRequestsPanel({ department, account, client, onToast }) {
   const meta = DEPARTMENT_META[department];
-  const [state, setState] = useState({ items: [], loading: true, error: null });
+  const [state, setState] = useState({ items: [], loading: true, error: null, page: 1, pages: 1 });
+  const [expanded, setExpanded] = useState(false);
+  const pending = useRef(null);
   const [resultDrafts, setResultDrafts] = useState({});
   const [busyById, setBusyById] = useState({});
   const [errorById, setErrorById] = useState({});
 
-  const loadRequests = useCallback(async ({ signal } = {}) => {
+  const loadRequests = useCallback(async (page = 1) => {
     if (!client?.listServiceRequests || !meta) return;
+    pending.current?.abort();
+    const request = new AbortController();
+    pending.current = request;
     setState(previous => ({ ...previous, loading: true, error: null }));
     try {
       const response = await client.listServiceRequests({
-        department,
-        page: 1,
-        page_size: 20,
-        signal,
+        department, workFirst: true, page, page_size: 20, signal: request.signal,
       });
-      const mapped = sortRoutedItems((response.items || []).map(item => mapServiceRequest(item)));
-      setState({ items: mapped, loading: false, error: null });
+      if (request.signal.aborted) return;
+      const items = sortRoutedItems(response.items.map(item => mapServiceRequest(item)));
+      const pages = Math.max(1, Math.ceil(response.total / response.page_size));
+      const activeCount = response.status_counts
+        ? [...ACTIVE_STATUSES].reduce((sum, status) => sum + (response.status_counts[status] || 0), 0)
+        : pages === 1 ? items.filter(item => ACTIVE_STATUSES.has(item.apiStatus)).length : null;
+      setState({ items, loading: false, error: null, page, pages, activeCount });
     } catch (error) {
-      if (error?.name !== 'AbortError') {
+      if (!request.signal.aborted) {
         setState(previous => ({ ...previous, loading: false, error }));
       }
     }
   }, [client, department, meta]);
 
   useEffect(() => {
-    const controller = new AbortController();
-    loadRequests({ signal: controller.signal });
-    return () => controller.abort();
+    setExpanded(false);
+    loadRequests();
+    return () => pending.current?.abort();
   }, [loadRequests]);
 
   if (!meta || !client?.listServiceRequests) return null;
 
   const roles = new Set(account?.roles || []);
   const canAct = meta.allowedRoles.some(role => roles.has(role));
-  const activeCount = state.items.filter(item => ACTIVE_STATUSES.has(item.apiStatus)).length;
+  const activeCount = state.loading || state.error ? null : state.activeCount;
+  const currentItems = state.items.filter(item => ACTIVE_STATUSES.has(item.apiStatus) || item.apiStatus === 'RESOLVED');
+  const visible = expanded ? state.items : currentItems.slice(0, 3);
+  const showMore = currentItems.length > 3 || state.items.length > currentItems.length || state.pages > 1;
   const Icon = meta.icon;
 
   const resolveVersion = async item => {
@@ -157,13 +167,13 @@ export function DepartmentRoutedRequestsPanel({ department, account, client, onT
         </div>
         <div className="dept-routed-actions">
           <span className={`wf-dept-badge is-${department.toLowerCase()}`}>
-            {phrase('{0} đang mở', activeCount)}
+            {activeCount == null ? copyText('Chưa xác định') : phrase('{0} đang mở', activeCount)}
           </span>
           <button
             type="button"
             className="button-secondary"
             disabled={state.loading}
-            onClick={() => loadRequests()}
+            onClick={() => loadRequests(state.page)}
           >
             <RefreshCw size={15} aria-hidden="true" />
             {copyText('Tải lại yêu cầu')}
@@ -185,7 +195,7 @@ export function DepartmentRoutedRequestsPanel({ department, account, client, onT
             <strong>{copyText('Không tải được yêu cầu cư dân chuyển bộ phận')}</strong>
             <p>{state.error.message || copyText('Máy chủ chưa thể tải danh sách yêu cầu lúc này.')}</p>
           </div>
-          <button type="button" className="button-secondary" onClick={() => loadRequests()}>
+          <button type="button" className="button-secondary" onClick={() => loadRequests(state.page)}>
             <RefreshCw size={15} aria-hidden="true" />
             {copyText('Thử lại')}
           </button>
@@ -196,9 +206,27 @@ export function DepartmentRoutedRequestsPanel({ department, account, client, onT
         <p className="dept-routed-meta">{copyText(meta.emptyText)}</p>
       )}
 
-      {!state.loading && !state.error && state.items.length > 0 && (
+      {!state.loading && !state.error && showMore && (
+        <div className="dept-routed-actions">
+          <button type="button" className="button-secondary" aria-expanded={expanded} onClick={() => {
+            if (expanded && state.page !== 1) loadRequests();
+            setExpanded(!expanded);
+          }}>
+            {expanded ? copyText('Thu gọn') : copyText('Xem tất cả và lịch sử')}
+          </button>
+          {expanded && state.pages > 1 && <>
+            <button type="button" className="button-secondary" disabled={state.page === 1}
+              onClick={() => loadRequests(state.page - 1)}>{copyText('Trang trước')}</button>
+            <span aria-live="polite">{phrase('Trang {0} / {1}', state.page, state.pages)}</span>
+            <button type="button" className="button-secondary" disabled={state.page >= state.pages}
+              onClick={() => loadRequests(state.page + 1)}>{copyText('Trang sau')}</button>
+          </>}
+        </div>
+      )}
+
+      {!state.loading && !state.error && visible.length > 0 && (
         <div className="dept-routed-grid">
-          {state.items.map(item => {
+          {visible.map(item => {
             const [badgeLabel, badgeTone] = departmentStatusBadge(item);
             const busyAction = busyById[item.recordId] || '';
             const cardError = errorById[item.recordId] || '';
@@ -241,7 +269,7 @@ export function DepartmentRoutedRequestsPanel({ department, account, client, onT
                   <Clock size={13} aria-hidden="true" style={{ flexShrink: 0 }} />
                   <span style={item.isOverdue ? { color: 'var(--badge-rose-ink)', fontWeight: 700 } : undefined}>
                     {phrase('Hạn xử lý {0}', item.deadline)}
-                    {item.isOverdue ? ` (${copyText('Quá hạn SLA')})` : ''}
+                    {item.isOverdue ? ` (${copyText('Quá hạn xử lý')})` : ''}
                   </span>
                   {item.routingAssigneeName ? <span>· {phrase('Phụ trách: {0}', item.routingAssigneeName)}</span> : null}
                 </p>

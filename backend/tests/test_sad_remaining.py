@@ -1,9 +1,11 @@
 """Remaining SAD workflows: synthetic data, disposable PG, no provider/browser/UAT."""
 import os
 from datetime import UTC,datetime,timedelta
+from io import BytesIO
 from types import SimpleNamespace
 from uuid import UUID,uuid4
 import pytest
+from PIL import Image, PngImagePlugin
 from sqlalchemy import select,func
 from app.models.account import Account,AccountRole
 from app.models.service import ServiceCategory,ServiceRequest,WorkOrder
@@ -17,6 +19,7 @@ from app.services.report_metrics import metrics
 from test_sad_tasks_10_11 import case
 from test_step1_fee_proration import concurrent_case
 from test_portal_workflows import post,action
+from auth_test_support import mint_session_token
 
 isolated=pytest.mark.skipif(os.getenv('GREENCITY_ISOLATED_SECURITY_TESTS')!='1',reason='Disposable PostgreSQL only')
 
@@ -194,8 +197,8 @@ def test_capabilities_include_vietqr_exchange_counts_and_hide_env_hints_from_non
 
 
 @isolated
-def test_community_revision_preserves_history_and_requires_decision_results(case):
-    c=case;body={'building_id':str(c['building'].id),'kind':'MEETING','title':'Synthetic meeting','body':'Synthetic meeting body','publish_at':(datetime.now(UTC)-timedelta(minutes=1)).isoformat()}
+def test_community_revision_preserves_history_and_requires_decision_results(remaining_case):
+    c=remaining_case;body={'building_id':str(c['building'].id),'kind':'MEETING','title':'Synthetic meeting','body':'Synthetic meeting body','publish_at':(datetime.now(UTC)-timedelta(minutes=1)).isoformat()}
     row=create(c,'/content',body)
     draft=create(c,f"/content/{row['id']}/revision",{'expected_version':row['version'],'reason':'Synthetic edit','content':{**body,'title':'Edited meeting'}})
     row=act(c,f"/content/{draft['id']}/actions",draft,'SUBMIT');row=act(c,f"/content/{row['id']}/actions",row,'APPROVE','director');row=act(c,f"/content/{row['id']}/actions",row,'PUBLISH')
@@ -230,15 +233,92 @@ def test_completion_options_and_site_meeting_can_reach_closed(case):
     site_options=get(c,'/completion-options','admin')
     assert str(c['director'].id) in {r['id'] for r in site_options['accounts']}
     assert site_options['requests']==site_options['csv_batches']==site_options['loader_batches']==[]
-    row=create(c,'/content',{'kind':'MEETING','title':'Synthetic site meeting','body':'Synthetic site body','publish_at':(datetime.now(UTC)-timedelta(minutes=1)).isoformat()},'admin')
-    row=act(c,f"/content/{row['id']}/actions",row,'SUBMIT','admin')
+    with c['database'].get_session() as session:
+        author = Account(tenant_id=c['tenant'].id, username='content_author_'+uuid4().hex,
+                         full_name='Synthetic director author', hashed_password='token-only-test-account')
+        session.add(author)
+        session.flush()
+        session.add(AccountRole(account_id=author.id, site_id=c['site'].id, role='director'))
+        session.commit()
+    c['auth']['content_author'] = {'Authorization': 'Bearer '+mint_session_token(c['database'], author.id,
+        c['settings'].auth_secret(), claims={'active_site_id': str(c['site'].id)})}
+    draft = {'kind':'MEETING','title':'Synthetic site meeting','body':'Synthetic site body',
+             'publish_at':(datetime.now(UTC)-timedelta(minutes=1)).isoformat()}
+    assert post(c, '/content', draft, 'admin').status_code == 403
+    assert post(c, '/content', draft, 'cskh').status_code == 403
+    row=create(c,'/content',draft,'content_author')
+    row=act(c,f"/content/{row['id']}/actions",row,'SUBMIT','content_author')
     row=act(c,f"/content/{row['id']}/actions",row,'APPROVE','director')
-    row=act(c,f"/content/{row['id']}/actions",row,'PUBLISH','admin')
-    row=act(c,f"/content/{row['id']}/minutes",row,'RECORD_MINUTES','admin',{'participants':['Synthetic attendee'],'result_basis':'Synthetic site decision','decisions':[{'key':'SITE1','title':'Synthetic site task','owner_id':str(c['director'].id),'due_at':datetime.now(UTC).isoformat()}]})
+    row=act(c,f"/content/{row['id']}/actions",row,'PUBLISH','content_author')
+    row=act(c,f"/content/{row['id']}/minutes",row,'RECORD_MINUTES','content_author',{'participants':['Synthetic attendee'],'result_basis':'Synthetic site decision','decisions':[{'key':'SITE1','title':'Synthetic site task','owner_id':str(c['director'].id),'due_at':datetime.now(UTC).isoformat()}]})
     task=next(r for r in get(c,'/community-tasks','admin')['items'] if r['content_id']==row['id'])
     assert task['building_id'] is None
     act(c,f"/community-tasks/{task['id']}/actions",task,'COMPLETE','director',{'evidence_reference':'Synthetic completion'})
-    assert act(c,f"/content/{row['id']}/actions",row,'CLOSE','admin')['status']=='CLOSED'
+    assert act(c,f"/content/{row['id']}/actions",row,'CLOSE','content_author')['status']=='CLOSED'
+
+
+@isolated
+def test_content_cover_review_scope_and_existing_admin_approval(remaining_case):
+    c = remaining_case
+    body = {'building_id': str(c['building'].id), 'kind': 'NOTICE', 'title': 'Synthetic bulletin',
+            'body': 'Synthetic publication body', 'publish_at': (datetime.now(UTC) - timedelta(minutes=1)).isoformat()}
+    draft = create(c, '/content', body)
+    path = '/content/' + draft['id']
+    actions = path + '/actions'
+    image_path = '/api/v1/portal' + path + '/image'
+    image = BytesIO()
+    info = PngImagePlugin.PngInfo()
+    info.add_text('Location', 'synthetic-metadata')
+    Image.new('RGB', (1800, 900), '#136c55').save(image, 'PNG', pnginfo=info)
+
+    def upload(row, data, actor='cskh', key=None):
+        return c['client'].post(image_path, params={'expected_version': row['version'], 'alt': 'Synthetic image description'},
+            content=data, headers={**c['auth'][actor], 'Content-Type': 'image/png', 'Idempotency-Key': key or uuid4().hex})
+
+    def download(actor, **params):
+        return c['client'].get(image_path, headers=c['auth'][actor], params=params)
+
+    unit = {'unit_id': str(c['unit'].id)}
+    assert upload(draft, image.getvalue(), 'admin').status_code == 403
+    assert upload(draft, b'broken image').status_code == 422
+    assert upload(draft, b'0' * (5 * 1024 * 1024 + 1)).status_code == 413
+    key = uuid4().hex
+    added = upload(draft, image.getvalue(), key=key)
+    assert added.status_code == 200, added.text
+    row = added.json()
+    assert row['image_mime_type'] == 'image/png' and 'image_bytes' not in row
+    assert upload(draft, image.getvalue(), key=key).json() == row
+    assert upload(draft, image.getvalue()).status_code == 409
+    assert download('resident', **unit).status_code == 404
+    assert download('admin').status_code == 403
+    response = download('director')
+    assert response.status_code == 200
+    assert response.headers['cache-control'] == 'private, no-store'
+    with Image.open(BytesIO(response.content)) as cover:
+        assert cover.size == (1600, 800) and 'Location' not in cover.info
+
+    row = act(c, actions, row, 'SUBMIT')
+    assert upload(row, image.getvalue()).status_code == 409
+    assert action(c, actions, row, 'APPROVE', 'admin').status_code == 403
+    assert action(c, actions, row, 'REJECT').status_code == 403
+    with c['database'].get_session() as session:
+        legacy = session.get(PortalContent, UUID(row['id']))
+        legacy.status = 'APPROVED'
+        legacy.approved_by_id = c['admin'].id
+        session.commit()
+    assert action(c, actions, row, 'PUBLISH').json()['error']['code'] == 'ERR-APPROVAL-STALE'
+    row = act(c, actions, row, 'APPROVE', 'director')
+    row = act(c, actions, row, 'PUBLISH')
+    assert download('resident', **unit).content == response.content
+    assert download('resident', unit_id=str(uuid4())).status_code == 404
+    visible = next(item for item in get(c, '/content', 'resident', **unit)['items'] if item['id'] == row['id'])
+    assert visible['image_alt'] == 'Synthetic image description' and 'image_bytes' not in visible
+    revised = create(c, path + '/revision', {'expected_version': row['version'], 'reason': 'Synthetic new revision', 'content': body})
+    assert revised['image_mime_type'] == 'image/png'
+    cleared = act(c, '/content/' + revised['id'] + '/actions', revised, 'REMOVE_IMAGE')
+    assert cleared['image_mime_type'] is None
+    act(c, actions, row, 'WITHDRAW')
+    assert download('resident', **unit).status_code == 404
 
 
 def request(c,cat):

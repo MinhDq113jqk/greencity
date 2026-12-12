@@ -1,10 +1,11 @@
 import { assistantReplyCopy } from '../../preferences/serverCopy.js';
 import { messageLocale, message as copyText, phrase } from "../../preferences/messages.js";
-import React, { useEffect, useLayoutEffect, useReducer, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useLayoutEffect, useReducer, useRef, useState } from 'react';
 import { ArrowDown, ArrowLeft, ArrowUp, Check, ChevronDown, Copy, History, Info, LoaderCircle, MessageCircle, Plus, RotateCcw, ShieldCheck, AlertCircle, Trash2 } from 'lucide-react';
 import { GreenPet } from './GreenPet';
 import { ASSISTANT_ACCOUNT_CLEARED_EVENT, ASSISTANT_STORAGE_KEY, MAX_QUESTION_LENGTH, assistantAccountClearSignalKey, assistantReducer, clearAssistantHistory, createAssistantState, createConversation, loadAssistantHistory, persistAssistantHistory, shouldSendOnEnter } from '../../data/assistantStore';
 import { requestAssistantReply } from '../../services/greenAssistant';
+import { rectsIntersect } from '../../data/focusVisibility';
 import './green-assistant.css';
 
 const useIsomorphicLayoutEffect = typeof window !== 'undefined' ? useLayoutEffect : useEffect;
@@ -20,7 +21,7 @@ function formatAssistantError(error, timedOut) {
     'ERR-UNAUTHORIZED': 'Phiên đăng nhập không còn hợp lệ. Vui lòng đăng nhập lại.',
     'ERR-GEMINI-UNAVAILABLE': 'GreenAssistant tạm thời không khả dụng.',
     'ERR-ASSISTANT-THROTTLED': 'Bạn gửi tin nhắn hơi nhanh. Vui lòng đợi ít giây rồi thử lại.',
-    'ERR-INVALID-RESPONSE': 'Backend trả về phản hồi không hợp lệ.',
+    'ERR-INVALID-RESPONSE': 'Hệ thống trả về phản hồi chưa hợp lệ.',
   };
   const base = messages[error?.code]
     || (error?.name === 'ApiError' && typeof error.message === 'string' && error.message.trim()
@@ -62,13 +63,21 @@ export function GreenAssistant({
   historyKey = ASSISTANT_STORAGE_KEY,
   initialState = null,
   defaultOpen = false,
+  isOpen,
+  onOpenChange,
   suggestions = ['Xem công việc quá hạn', 'Hướng dẫn kiểm tra phiếu hoàn tiền'],
 }) {
   const [initial] = useState(() => (initialState
     ? { state: initialState, canPersist: false, error: '' }
     : initializeHistory(historyKey)));
   const [state, dispatch] = useReducer(assistantReducer, initial.state);
-  const [open, setOpen] = useState(defaultOpen);
+  const [internalOpen, setInternalOpen] = useState(defaultOpen);
+  const open = isOpen ?? internalOpen;
+  const controlled = isOpen !== undefined;
+  const setOpen = useCallback(value => {
+    if (!controlled) setInternalOpen(value);
+    onOpenChange?.(value);
+  }, [controlled, onOpenChange]);
   const [showHistory, setShowHistory] = useState(false);
   const [workflowEnabled, setWorkflowEnabled] = useState(false);
   const [streamingEnabled, setStreamingEnabled] = useState(false);
@@ -240,12 +249,12 @@ export function GreenAssistant({
       if (!root || root.contains(event.target) || document.querySelector('dialog[open]')) return;
       if (!event.target.matches('button, input, select, textarea, a[href], [tabindex="0"]')) return;
       const target = event.target.getBoundingClientRect();
-      const panel = root.getBoundingClientRect();
-      if (target.right > panel.left && target.left < panel.right && target.bottom > panel.top && target.top < panel.bottom) setOpen(false);
+      const panel = root.querySelector('.assistant-panel')?.getBoundingClientRect();
+      if (rectsIntersect(target, panel)) setOpen(false);
     };
     document.addEventListener('focusin', revealFocusedControl);
     return () => document.removeEventListener('focusin', revealFocusedControl);
-  }, [open]);
+  }, [open, setOpen]);
 
   useIsomorphicLayoutEffect(() => {
     if (!open || showHistory) return;
@@ -599,7 +608,7 @@ export function GreenAssistant({
           <div className="assistant-input-hint"><span id="assistant-keyboard-hint">{copyText("Enter để gửi · Shift + Enter xuống dòng")}</span>{conversation.draft.length > 1600 && <span>{conversation.draft.length}/{MAX_QUESTION_LENGTH}</span>}</div>
         </form>
       </>}
-      <details className="assistant-privacy"><summary><ShieldCheck size={13} aria-hidden="true" />{storageError ? copyText("Lịch sử chưa được lưu") : copyText("Lịch sử lưu trên máy này")}<Info size={13} aria-hidden="true" /></summary><p>{copyText("Câu hỏi được gửi qua backend đã đăng nhập; API key không nằm trong trình duyệt. Lịch sử chỉ lưu trên máy này, riêng theo site; nút Xóa trong Lịch sử xóa site hiện tại và đăng xuất sẽ thử xóa lịch sử của tài khoản. Không nhập mật khẩu, OTP hay dữ liệu cư dân thật.")}</p></details>
+      <details className="assistant-privacy"><summary><ShieldCheck size={13} aria-hidden="true" />{storageError ? copyText("Lịch sử chưa được lưu") : copyText("Lịch sử lưu trên máy này")}<Info size={13} aria-hidden="true" /></summary><p>{copyText("Cuộc trò chuyện được xử lý an toàn qua tài khoản bạn đã đăng nhập. Lịch sử chỉ lưu trên thiết bị này theo từng khu đô thị; nhấn Xóa trong mục Lịch sử để xóa riêng khu đô thị hiện tại, hoặc đăng xuất để xóa lịch sử của tài khoản. Vui lòng không nhập mật khẩu, mã OTP hay thông tin nhạy cảm.")}</p></details>
     </section>}
   </div>;
 }

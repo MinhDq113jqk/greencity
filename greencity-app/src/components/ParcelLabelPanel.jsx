@@ -1,5 +1,6 @@
-import React, { useEffect, useRef, useState } from 'react';
+import React, { useEffect, useId, useRef, useState } from 'react';
 import { message as copyText, phrase } from '../preferences/messages.js';
+import { CameraCaptureButton } from './CameraCaptureButton';
 
 const MAX_BYTES = 5 * 1024 * 1024;
 const IMAGE_TYPES = ['image/jpeg', 'image/png'];
@@ -11,6 +12,7 @@ const MATCH_REASONS = {
 };
 
 export function ParcelLabelPanel({ client, buildingId, disabled, onBuildingChange, onFileChange, onApply }) {
+  const uploadId = useId();
   const [options, setOptions] = useState(null);
   const [file, setFile] = useState(null);
   const [preview, setPreview] = useState('');
@@ -101,15 +103,26 @@ export function ParcelLabelPanel({ client, buildingId, disabled, onBuildingChang
           {options.buildings.map(item => <option key={item.id} value={item.id}>{item.code} · {item.name}</option>)}
         </select>
       </label>
-      <label>{copyText('Ảnh tem bưu phẩm')}
-        <input type="file" accept="image/jpeg,image/png" disabled={disabled}
-          onChange={event => {
-            const nextFile = event.target.files?.[0] ?? null;
-            if (nextFile === file) return;
-            onFileChange();
-            setFile(nextFile);
-          }} />
-      </label>
+      <div className="parcel-label-upload">
+        <label htmlFor={uploadId}>{copyText('Ảnh tem bưu phẩm')}</label>
+        <div className="field-upload-controls">
+          <input id={uploadId} type="file" accept="image/jpeg,image/png" disabled={disabled}
+            onChange={event => {
+              const nextFile = event.target.files?.[0] ?? null;
+              if (nextFile === file) return;
+              onFileChange();
+              setFile(nextFile);
+            }} />
+          <CameraCaptureButton
+            disabled={disabled}
+            onCapture={nextFile => {
+              if (!nextFile || nextFile === file) return;
+              onFileChange();
+              setFile(nextFile);
+            }}
+          />
+        </div>
+      </div>
     </div>
     {preview && <img className="parcel-label-preview" src={preview} alt={copyText('Ảnh tem bưu phẩm đã chọn')} />}
     <button type="button" className="button-secondary" onClick={read} disabled={disabled || loading || !building || !file}>

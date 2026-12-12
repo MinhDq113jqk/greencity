@@ -716,7 +716,8 @@ fs.mkdirSync(output, { recursive: true });
       && await page.getByText(/Tải thành công lúc/).isVisible());
 
     // Verify 5 real KPI cards
-    check('KPI SLA overdue displays 3', await page.getByRole('button', { name: /Yêu cầu CSKH quá hạn SLA.*3/i }).isVisible());
+    check('KPI SLA overdue displays 3', await page.getByRole('button', { name: /Phản ánh quá hạn xử lý.*3/i }).isVisible());
+    check('Dashboard avoids raw developer jargon on main screen', !/Audit Explorer|Correlation ID|quá hạn SLA|snapshot/i.test(await page.locator('.executive-dashboard').innerText()));
     check('KPI Maintenance due displays 2', await page.getByRole('button', { name: /Bảo trì kỹ thuật đến hạn.*2/i }).isVisible());
     check('KPI Cleaning rework displays 1', await page.getByRole('button', { name: /Vệ sinh cần làm lại.*1/i }).isVisible());
     check('KPI Open incidents displays 4', await page.getByRole('button', { name: /Sự cố an ninh đang mở.*4/i }).isVisible());
@@ -801,6 +802,8 @@ fs.mkdirSync(output, { recursive: true });
     await page.locator('.audit-dialog').waitFor();
     await page.locator('.audit-dialog').getByText('Đã ghi nhận sự cố an ninh', { exact: true }).waitFor();
     check('Audit Explorer displays the localized event name');
+    check('Activity log dialog avoids raw Audit Explorer and Correlation ID labels',
+      !/Audit Explorer|Correlation ID/i.test(await page.locator('.audit-dialog').innerText()));
     check('Audit timeline keeps drill-down resource and cutoff filters',
       auditRequest?.searchParams.get('resource_type') === 'SecurityIncident'
       && auditRequest?.searchParams.get('resource_id') === incidentId
@@ -836,7 +839,7 @@ fs.mkdirSync(output, { recursive: true });
     shouldFailDashboard = false;
     await page.getByRole('button', { name: 'Thử lại' }).click();
     await page.locator('.kpi-grid').waitFor();
-    check('Retry successfully recovers dashboard', await page.getByRole('button', { name: /Yêu cầu CSKH quá hạn SLA.*3/i }).isVisible());
+    check('Retry successfully recovers dashboard', await page.getByRole('button', { name: /Phản ánh quá hạn xử lý.*3/i }).isVisible());
 
     shouldLoseDashboardConnection = true;
     await page.getByRole('button', { name: 'Làm mới', exact: false }).first().click();
@@ -866,7 +869,8 @@ fs.mkdirSync(output, { recursive: true });
       await page.locator('.overview-priority-strip').getByRole('heading', { name: 'Cần xử lý trước' }).isVisible());
     check('Empty or zero-count queue cards use clear tone without false urgent border, while active critical queue shows overdue sub-note',
       await page.locator('.overview-queue').filter({ hasText: 'Đăng ký cư dân chờ duyệt' }).getAttribute('data-tone') === 'clear'
-      && await page.locator('.overview-queue').filter({ hasText: 'Phản ánh cần theo dõi' }).getByText(/Ít nhất 1 hồ sơ quá hạn \/ khẩn/).isVisible());
+      && await page.locator('.overview-queue').filter({ hasText: 'Phản ánh cần theo dõi' }).getByText(/Ít nhất 1 hồ sơ quá hạn/).isVisible()
+      && await page.locator('.overview-priority-strip').getByText('Quá hạn / Khẩn').count() === 0);
     // Switch directly to Hồ sơ cư dân chờ xử lý right from dashboard quick chip and verify deep-link expands exact dossier!
     await page.getByRole('tab', { name: /Hồ sơ cư dân chờ xử lý/ }).click();
     await page.getByRole('button', { name: /Đăng ký chuyển vào căn W1-1208/ }).click();
@@ -986,6 +990,18 @@ fs.mkdirSync(output, { recursive: true });
       await page.getByRole('heading', { name: heading }).waitFor();
       await page.getByRole('heading', { name: 'Năng suất cá nhân' }).waitFor();
       check(`${role} sees its own action and a personal chart`, await page.getByRole('button', { name: action, exact: true }).first().isVisible());
+      const originalSize = page.viewportSize();
+      await page.setViewportSize({ width: 390, height: 844 });
+      await page.evaluate(() => window.scrollTo(0, 0));
+      const shortcut = page.locator('.overview-primary-action');
+      const box = await shortcut.boundingBox();
+      check(role + ' has a reachable primary action on mobile', box && box.y >= 0 && box.y + box.height <= 844
+        && box.x >= 0 && box.x + box.width <= 391);
+      if (role === 'technical_lead') {
+        await shortcut.click();
+        check('Technical lead shortcut focuses the worklist', await page.locator('#overview-worklist-heading').evaluate(el => document.activeElement === el));
+      }
+      await page.setViewportSize(originalSize);
       if (role === 'accountant') {
         const inbox = page.getByRole('navigation', { name: 'Điều hướng chính' }).getByRole('button', { name: 'Thông báo', exact: true });
         await inbox.click();

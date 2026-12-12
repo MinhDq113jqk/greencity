@@ -1,9 +1,10 @@
 from datetime import UTC, date, datetime, time, timedelta, timezone
+import heapq
 from typing import Literal
 from uuid import UUID
 
 from pydantic import BaseModel, Field
-from sqlalchemy import String, and_, case, cast, false, func, or_, select, true, tuple_
+from sqlalchemy import String, and_, case, cast, false, func, literal, or_, select, true, tuple_, union_all
 from sqlalchemy.orm import aliased
 
 from app.core.policy import UserContext, scope_not_found
@@ -51,7 +52,13 @@ from app.models.service import ServiceRequest, WorkOrder
 from app.models.unit import Unit
 from app.schemas.r2 import RequestAttentionSignal
 from app.services.request_attention import attention_candidates, request_attention_rows
-from app.services.resident_request_followup import latest_recheck_value, open_request_complaints, recheck_needs_staff, recheck_redispatch_needed
+from app.services.resident_request_followup import (
+    has_open_request_complaint,
+    latest_recheck_value,
+    open_request_complaints,
+    recheck_needs_staff,
+    recheck_redispatch_needed,
+)
 from app.services.request_routing import NON_TECHNICAL_DEPARTMENTS, extract_routing
 from app.services.sad_completion import sla_deadline
 from app.services.sad_work import work_order_assignment_pending
@@ -374,9 +381,18 @@ def queue_definitions(context, role, now, building_id: UUID | None = None):
         }
     if role == "cskh":
         return {
-            "request_attention": scoped(ServiceRequest, attention_candidates(now)),
-            "request_recheck": scoped(ServiceRequest, recheck_needs_staff()),
-            "request_complaint": scoped(ServiceRequest, open_request_complaints(ServiceRequest).exists()),
+            "request_attention": scoped(
+                ServiceRequest,
+                attention_candidates(now, tenant_id=context.tenant_id, site_id=active_site),
+            ),
+            "request_recheck": scoped(
+                ServiceRequest,
+                recheck_needs_staff(tenant_id=context.tenant_id, site_id=active_site),
+            ),
+            "request_complaint": scoped(
+                ServiceRequest,
+                has_open_request_complaint(ServiceRequest, tenant_id=context.tenant_id, site_id=active_site),
+            ),
             "new_requests": scoped(ServiceRequest, ServiceRequest.status == "NEW"),
             "resident_review": resident_review,
             "request_followup": scoped(ServiceRequest, ServiceRequest.status == "WAITING_INFO"),
@@ -462,13 +478,67 @@ def queue_count(session, model, scope):
     return session.scalar(select(func.count()).select_from(model).where(*scope))
 
 
-def queues_and_team(session, context, role, now, building_id: UUID | None = None):
+def queues_and_team(
+    session,
+    context,
+    role,
+    now,
+    building_id: UUID | None = None,
+    *,
+    return_attention_rows: bool = False,
+):
+    active_site = context.assert_active_site()
     definitions = queue_definitions(context, role, now, building_id)
-    queues = {
-        key: sum(1 for _ in request_attention_rows(session, scope, now))
-        if key == "request_attention" else queue_count(session, model, scope)
-        for key, (model, scope) in definitions.items()
-    }
+    queues: dict[str, int] = {key: 0 for key in definitions}
+    attention_rows = None
+
+    by_model: dict[object, list[tuple[str, tuple]]] = {}
+    scalar_keys: list[str] = []
+    scalar_exprs = []
+    # Semi-join predicates (`IN (SELECT ...)`) degrade into per-row SubPlans inside `COUNT(*) FILTER (...)`,
+    # whereas standalone scalar subqueries let PostgreSQL plan O(1) Hash Semi-Joins in a single round-trip.
+    semi_join_queue_keys = frozenset({"request_recheck", "request_complaint"})
+
+    for key, (model, scope) in definitions.items():
+        if key == "request_attention":
+            attention_rows = list(
+                request_attention_rows(
+                    session, scope, now, tenant_id=context.tenant_id, site_id=active_site
+                )
+            )
+            queues[key] = len(attention_rows)
+        elif key in semi_join_queue_keys:
+            scalar_keys.append(key)
+            scalar_exprs.append(
+                select(func.count()).select_from(model).where(*scope).scalar_subquery().label(key)
+            )
+        else:
+            by_model.setdefault(model, []).append((key, scope))
+
+    for model, entries in by_model.items():
+        if len(entries) == 1:
+            k, sc = entries[0]
+            scalar_keys.append(k)
+            scalar_exprs.append(
+                select(func.count()).select_from(model).where(*sc).scalar_subquery().label(k)
+            )
+        else:
+            base_conds = [model.tenant_id == context.tenant_id] if hasattr(model, "tenant_id") else []
+            if model is not AccountRecovery and hasattr(model, "site_id"):
+                base_conds.append(model.site_id == active_site)
+            counts_row = session.execute(
+                select(*(func.count().filter(and_(*sc)) for _, sc in entries))
+                .select_from(model)
+                .where(*base_conds)
+            ).one()
+            for (k, _), cnt in zip(entries, counts_row):
+                queues[k] = int(cnt or 0)
+
+    if scalar_exprs:
+        scalar_row = session.execute(select(*scalar_exprs)).one()
+        for k, cnt in zip(scalar_keys, scalar_row):
+            queues[k] = int(cnt or 0)
+
     team, orders = [], {}
     if role == "director":
         ledger = ArLedgerEntry
@@ -503,36 +573,63 @@ def queues_and_team(session, context, role, now, building_id: UUID | None = None
             )]
         elif model is WorkOrder:
             orders[key] = []
+    if return_attention_rows:
+        return queues, team, orders, attention_rows
     return queues, team, orders
 
 
-def build_attention_queue(session, scope, page, page_size, now):
-    rows = sorted(
-        request_attention_rows(session, scope, now),
-        key=lambda row: (REQUEST_URGENCY.get(row[0].priority, 3), min(signal.since for signal in row[2]), row[0].id),
-    )
+def build_attention_queue(session, scope, page, page_size, now, *, precomputed_rows=None):
+    source_rows = precomputed_rows if precomputed_rows is not None else list(request_attention_rows(session, scope, now))
+    total = len(source_rows)
     offset = (page - 1) * page_size
+    sort_key = lambda row: (
+        REQUEST_URGENCY.get(row[0].priority, 3),
+        min(signal.since for signal in row[2]),
+        row[0].id,
+    )
+    if offset >= total:
+        page_rows = []
+    elif offset + page_size <= 10 and total > 32:
+        page_rows = heapq.nsmallest(offset + page_size, source_rows, key=sort_key)[offset : offset + page_size]
+    else:
+        page_rows = sorted(source_rows, key=sort_key)[offset : offset + page_size]
     items = [
         QueueItem(
             id=request.id, target_id=request.id, title=request.title, reference=request.code,
             building=building, building_id=request.building_id, status=request.status, priority=request.priority,
             since=min(signal.since for signal in signals), attention_signals=signals,
         )
-        for request, building, signals in rows[offset:offset + page_size]
+        for request, building, signals in page_rows
     ]
-    return StaffQueue(key="request_attention", items=items, total=len(rows), page=page, page_size=page_size)
+    return StaffQueue(key="request_attention", items=items, total=total, page=page, page_size=page_size)
 
 
-def build_staff_queue(session, context, role, key, page, page_size, now, *, building_id: UUID | None = None):
+def build_staff_queue(
+    session,
+    context,
+    role,
+    key,
+    page,
+    page_size,
+    now,
+    *,
+    building_id: UUID | None = None,
+    _known_total: int | None = None,
+    _skip_building_validation: bool = False,
+    _precomputed_attention=None,
+):
     context.assert_role(role)
     context.assert_active_site()
-    _validate_overview_building(session, context, role, building_id)
+    if not _skip_building_validation:
+        _validate_overview_building(session, context, role, building_id)
     definition = queue_definitions(context, role, now, building_id).get(key)
     if definition is None:
         raise scope_not_found()
     model, scope = definition
     if key == "request_attention":
-        return build_attention_queue(session, scope, page, page_size, now)
+        return build_attention_queue(
+            session, scope, page, page_size, now, precomputed_rows=_precomputed_attention
+        )
     if model is AccountRecovery:
         query = (
             select(model, Account.username.label("username"), Account.full_name.label("account_name"))
@@ -612,16 +709,20 @@ def build_staff_queue(session, context, role, key, page, page_size, now, *, buil
             & (WorkOrder.building_id == model.building_id) & (WorkOrder.site_id == model.site_id),
         )
 
-    total = queue_count(session, model, scope)
+    total = _known_total if _known_total is not None else int(queue_count(session, model, scope) or 0)
     query = query.order_by(order, model.id).offset((page - 1) * page_size).limit(page_size)
-    rows = session.execute(query).all()
+    rows = session.execute(query).all() if (page - 1) * page_size < total else []
     attention = {}
     if model is ServiceRequest and rows:
-        page_scope = (
-            *context.scope_conditions(ServiceRequest), building_scope(context, ServiceRequest, role, building_id),
-            ServiceRequest.id.in_([row[0].id for row in rows]),
-        )
-        attention = {record.id: signals for record, _, signals in request_attention_rows(session, page_scope, now)}
+        if _precomputed_attention is not None:
+            by_id = {rec.id: sigs for rec, _, sigs in _precomputed_attention}
+            attention = {row[0].id: by_id[row[0].id] for row in rows if row[0].id in by_id}
+        else:
+            page_scope = (
+                *context.scope_conditions(ServiceRequest), building_scope(context, ServiceRequest, role, building_id),
+                ServiceRequest.id.in_([row[0].id for row in rows]),
+            )
+            attention = {record.id: signals for record, _, signals in request_attention_rows(session, page_scope, now)}
     items = []
     for row in rows:
         record = row[0]
@@ -792,6 +893,56 @@ def outcome_queries(context, role, start, now):
                 event.created_at >= start, event.created_at <= now)
 
 
+def _personal_productivity_pair(session, context, role, now, period_days=7):
+    today = now.astimezone(VIETNAM_TIME).date()
+    first_day = today - timedelta(days=period_days - 1)
+    curr_start = datetime.combine(first_day, time.min, VIETNAM_TIME).astimezone(UTC)
+
+    prev_now = now - timedelta(days=period_days)
+    prev_today = prev_now.astimezone(VIETNAM_TIME).date()
+    prev_first_day = prev_today - timedelta(days=period_days - 1)
+    prev_start = datetime.combine(prev_first_day, time.min, VIETNAM_TIME).astimezone(UTC)
+
+    curr_queries = list(outcome_queries(context, role, curr_start, now))
+    prev_queries = list(outcome_queries(context, role, prev_start, prev_now))
+    categories = [cat for cat, _ in curr_queries]
+
+    days = {first_day + timedelta(days=index): {cat: 0 for cat in categories} for index in range(period_days)}
+    previous_totals = {cat: 0 for cat in categories}
+    if not categories:
+        return [ProductivityDay(date=d, counts=c) for d, c in days.items()], previous_totals
+
+    branches = []
+    for cat, q in curr_queries:
+        branches.append(q.add_columns(literal(cat).label("category"), literal(1).label("bucket")))
+    for cat, q in prev_queries:
+        branches.append(q.add_columns(literal(cat).label("category"), literal(0).label("bucket")))
+
+    outcomes = union_all(*branches).subquery()
+    latest = (
+        select(
+            outcomes.c.category,
+            outcomes.c.bucket,
+            func.max(outcomes.c.occurred_at).label("last_at"),
+        )
+        .group_by(outcomes.c.category, outcomes.c.bucket, outcomes.c.kind, outcomes.c.record_id)
+        .subquery()
+    )
+    day_col = func.date(func.timezone("Asia/Ho_Chi_Minh", latest.c.last_at))
+    for cat, bucket, date_key, count in session.execute(
+        select(latest.c.category, latest.c.bucket, day_col, func.count()).group_by(
+            latest.c.category, latest.c.bucket, day_col
+        )
+    ):
+        cnt_int = int(count or 0)
+        if bucket == 1 and date_key in days:
+            days[date_key][cat] = cnt_int
+        elif bucket == 0 and prev_first_day <= date_key <= prev_today:
+            previous_totals[cat] += cnt_int
+
+    return [ProductivityDay(date=d, counts=c) for d, c in days.items()], previous_totals
+
+
 def personal_productivity(session, context, role, now, period_days=7):
     today = now.astimezone(VIETNAM_TIME).date()
     first_day = today - timedelta(days=period_days - 1)
@@ -850,6 +1001,8 @@ def build_priority_items(
     limit: int = 4,
     *,
     building_id: UUID | None = None,
+    _skip_building_validation: bool = False,
+    _precomputed_attention=None,
 ) -> list[PriorityWorkItem]:
     active_keys = [
         key for key, count in queues.items()
@@ -869,7 +1022,19 @@ def build_priority_items(
     candidates: list[tuple[tuple[int, datetime], PriorityWorkItem]] = []
     seen: set[tuple[str, UUID]] = set()
     for key in ordered_keys:
-        queue = build_staff_queue(session, context, role, key, 1, 3, now, building_id=building_id)
+        queue = build_staff_queue(
+            session,
+            context,
+            role,
+            key,
+            1,
+            3,
+            now,
+            building_id=building_id,
+            _known_total=int(queues[key] or 0),
+            _skip_building_validation=_skip_building_validation,
+            _precomputed_attention=_precomputed_attention,
+        )
         for item in queue.items:
             dedup = (key, item.target_id)
             if dedup in seen:
@@ -932,18 +1097,28 @@ def build_staff_overview(
 ) -> StaffOverview:
     context.assert_role(role)
     context.assert_active_site()
-    _validate_overview_building(session, context, role, building_id)
     if chart_only:
+        if building_id is not None:
+            _validate_overview_building(session, context, role, building_id)
         queues, team, orders, priority_items, buildings = {}, [], {}, [], []
     else:
         buildings = _overview_buildings(session, context, role)
-        queues, team, orders = queues_and_team(session, context, role, now, building_id)
-        priority_items = build_priority_items(
-            session, context, role, queues, now, building_id=building_id,
+        if building_id is not None and all(b.id != building_id for b in buildings):
+            raise scope_not_found()
+        queues, team, orders, attention_rows = queues_and_team(
+            session, context, role, now, building_id, return_attention_rows=True
         )
-    days = personal_productivity(session, context, role, now, period_days)
-    previous_days = personal_productivity(session, context, role, now - timedelta(days=period_days), period_days)
-    previous = {key: sum(day.counts[key] for day in previous_days) for key in previous_days[0].counts}
+        priority_items = build_priority_items(
+            session,
+            context,
+            role,
+            queues,
+            now,
+            building_id=building_id,
+            _skip_building_validation=True,
+            _precomputed_attention=attention_rows,
+        )
+    days, previous = _personal_productivity_pair(session, context, role, now, period_days)
     return StaffOverview(
         role=role,
         queues=queues,

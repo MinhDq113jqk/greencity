@@ -55,18 +55,24 @@ def capture_sla(session, record):
 
 def sla_deadline(record, *, as_of=None):
     """Consume only published working minutes, excluding authorized pause intervals."""
+    policy = record.sla_policy_snapshot or {}
+    raw_pauses = record.sla_pauses or []
+    weekdays = policy.get('weekdays', (1, 2, 3, 4, 5, 6, 7))
+    opened, closed = policy.get('opens_minute', 0), policy.get('closes_minute', 1440)
+    if not raw_pauses and (
+        not policy or (opened == 0 and closed == 1440 and set(weekdays) >= {1, 2, 3, 4, 5, 6, 7})
+    ):
+        return (record.sla_started_at + timedelta(minutes=record.sla_duration_minutes)).astimezone(UTC)
+
     now = as_of or utc_now()
     # Older closed requests may still have a pause without an end time.
     if getattr(record, 'status', None) == 'CLOSED' and record.closed_at is not None:
         now = min(now, record.closed_at)
-    policy = record.sla_policy_snapshot or {}
     pauses = [(datetime.fromisoformat(p['started_at']), datetime.fromisoformat(p['ended_at']) if p.get('ended_at') else now)
-              for p in (record.sla_pauses or [])]
+              for p in raw_pauses]
     local = timezone(timedelta(hours=7))
     cursor = record.sla_started_at.astimezone(local)
     remaining = record.sla_duration_minutes * 60
-    weekdays = policy.get('weekdays', list(range(1, 8)))
-    opened, closed = policy.get('opens_minute', 0), policy.get('closes_minute', 1440)
     for _ in range(40000):
         midnight = cursor.replace(hour=0, minute=0, second=0, microsecond=0)
         start = max(cursor, midnight + timedelta(minutes=opened))

@@ -3,10 +3,8 @@
 import json
 import sys
 
+from app.api.health import EXPECTED_SCHEMA_REVISION
 from app.core.config import Settings
-
-
-EXPECTED_SCHEMA_REVISION = "0043"
 
 
 def validate_runtime(settings: Settings | None = None) -> dict[str, object]:
@@ -20,7 +18,7 @@ def validate_runtime(settings: Settings | None = None) -> dict[str, object]:
     )):
         raise ValueError("DATABASE_URL still contains a template placeholder")
     database_url = effective.sqlalchemy_url()
-    return {
+    summary = {
         "status": "valid",
         "app_env": effective.app_env,
         "database": "configured",
@@ -28,6 +26,12 @@ def validate_runtime(settings: Settings | None = None) -> dict[str, object]:
         "cors_origins_count": len(effective.cors_origins),
         "schema_revision_required": EXPECTED_SCHEMA_REVISION,
     }
+    if effective.support_calls_enabled:
+        summary["voice_connection"] = (
+            "relay_configured" if effective.support_call_turn_urls
+            else "stun_only" if effective.support_call_stun_urls else "direct_only"
+        )
+    return summary
 
 
 def main() -> int:

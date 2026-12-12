@@ -11,7 +11,7 @@ from app.models.account import Account
 from app.models.sad_completion import CommunityTask, SlaPolicy, InitDataset
 from app.schemas.resident_portal import PortalAction
 from app.schemas.sad_completion import ContentRevision, Minutes, SlaInput, DatasetInput, DatasetManifest
-from app.services.resident_portal import command, view, scope_values, staff_conditions, scoped, resident, unit_for
+from app.services.resident_portal import CONTENT_EDITORS, command, content_command, view, scope_values, staff_conditions, scoped, resident, unit_for
 from app.services.operational_control import load, building_scope, independent, state, event, data_model, MANAGEMENT
 from app.services.r2 import require_version, utc_now
 from app.services.sad_completion import SERVICE_ROLES, assert_owner, dataset_sources, sla_deadline
@@ -64,8 +64,8 @@ def listing(request, context, model, roles, building_id=None):
 @router.post('/content/{identifier}/revision')
 def revision(identifier: UUID, body: ContentRevision, request: Request, context: UserContext = Depends(get_current_user_context), key: str = Header(..., alias='Idempotency-Key')):
     def execute(session):
-        row = scoped(session, context, PortalContent, identifier, lock=True)
-        context.assert_role(*MANAGEMENT); require_version(row.version, body.expected_version)
+        row = scoped(session, context, PortalContent, identifier, lock=True, roles=CONTENT_EDITORS)
+        require_version(row.version, body.expected_version)
         values = body.content.model_dump(exclude={'building_id','unit_id'})
         if body.content.building_id != row.building_id or body.content.unit_id != row.unit_id or body.content.kind != row.kind:
             raise AppError('ERR-CONTENT-SCOPE', 'Bản sửa phải giữ loại và đối tượng công bố.', 422)
@@ -85,26 +85,25 @@ def revision(identifier: UUID, body: ContentRevision, request: Request, context:
             state(row, revisable_states)
             if session.scalar(select(PortalContent.id).where(PortalContent.previous_id == row.id)):
                 raise AppError('ERR-CONTENT-SUCCESSOR', 'Đã có bản thay thế; tiếp tục sửa bản đó.', 409)
-            row = PortalContent(**{k:getattr(row,k) for k in ('tenant_id','site_id','building_id','unit_id')},
+            row = PortalContent(**{k:getattr(row,k) for k in ('tenant_id','site_id','building_id','unit_id','image_bytes','image_mime_type','image_alt')},
                 account_id=context.account_id, previous_id=row.id, change_reason=body.reason, **values)
             session.add(row)
         event(session, context, row, 'REVISION', body.reason)
         return row, 'documents'
-    return command(request, context, key, 'content.revision', {'id':str(identifier), **body.model_dump(mode='json')}, execute)
+    return content_command(request, context, key, 'content.revision', {'id':str(identifier), **body.model_dump(mode='json')}, execute)
 
 
 @router.get('/content/{identifier}/chain')
 def chain(identifier: UUID, request: Request, unit_id: UUID | None = None, context: UserContext = Depends(get_current_user_context)):
     from app.services.grounded_assistant import _row_allowed_for_actor
     with request.app.state.database.get_session() as session:
-        is_manager = not resident(context) and any(r in MANAGEMENT for r in context.roles)
+        is_manager = not resident(context)
         if resident(context):
             unit = unit_for(session, context, unit_id, 'documents')
             row = session.scalar(select(PortalContent).where(PortalContent.id == identifier, *context.scope_conditions(PortalContent)))
             if not row or row.status not in ('PUBLISHED','CLOSED','WITHDRAWN') or row.publish_at > utc_now() or row.building_id not in (None, unit.building_id) or row.unit_id not in (None,unit.id) or not _row_allowed_for_actor(row, context): raise scope_not_found()
         else:
-            row = scoped(session, context, PortalContent, identifier)
-            if not is_manager and not _row_allowed_for_actor(row, context): raise scope_not_found()
+            row = scoped(session, context, PortalContent, identifier, roles=CONTENT_EDITORS)
         items = []; seen = set()
         while row.previous_id and row.id not in seen:
             seen.add(row.id); row = session.get(PortalContent, row.previous_id)
@@ -117,7 +116,7 @@ def chain(identifier: UUID, request: Request, unit_id: UUID | None = None, conte
 @router.post('/content/{identifier}/minutes')
 def minutes(identifier: UUID, body: PortalAction, request: Request, context: UserContext = Depends(get_current_user_context), key: str = Header(..., alias='Idempotency-Key')):
     def execute(session):
-        row = scoped(session, context, PortalContent, identifier, lock=True); context.assert_role(*MANAGEMENT)
+        row = scoped(session, context, PortalContent, identifier, lock=True, roles=CONTENT_EDITORS)
         require_version(row.version, body.expected_version); state(row, ('PUBLISHED',))
         if body.action != 'RECORD_MINUTES' or row.kind != 'MEETING' or row.minutes:
             raise AppError('ERR-MINUTES-STATE', 'Biên bản chỉ ghi một lần cho cuộc họp đã công bố.', 409)
@@ -128,7 +127,7 @@ def minutes(identifier: UUID, body: PortalAction, request: Request, context: Use
                 content_id=row.id, decision_key=d.key, title=d.title, owner_id=d.owner_id, due_at=d.due_at))
         row.minutes = checked.model_dump(mode='json'); row.version += 1; event(session, context, row, body.action, body.reason)
         return row, 'documents'
-    return command(request, context, key, 'content.minutes', {'id':str(identifier), **body.model_dump(mode='json')}, execute)
+    return content_command(request, context, key, 'content.minutes', {'id':str(identifier), **body.model_dump(mode='json')}, execute)
 
 
 @router.get('/community-tasks')

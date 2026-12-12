@@ -52,3 +52,52 @@ def test_runtime_rejects_database_url_placeholder():
     )
     with pytest.raises(ValueError, match="placeholder"):
         validate_runtime(settings)
+
+
+def test_voice_configuration_supports_direct_and_relay_without_exposing_secret():
+    direct = make_settings(support_calls_enabled=True)
+    assert validate_runtime(direct)["voice_connection"] == "direct_only"
+    relay = make_settings(support_calls_enabled=True, support_call_turn_host="voice.example.invalid",
+                          support_call_turn_secret=secrets.token_urlsafe(32))
+    assert relay.support_call_stun_urls == ["stun:voice.example.invalid:3478"]
+    assert relay.support_call_turn_urls == [
+        "turn:voice.example.invalid:3478?transport=udp", "turn:voice.example.invalid:3478?transport=tcp",
+    ]
+    summary = validate_runtime(relay)
+    assert summary["voice_connection"] == "relay_configured"
+    assert relay.support_call_turn_secret.get_secret_value() not in str(summary)
+    assert validate_runtime(make_settings(support_calls_enabled=True, support_call_stun_urls=[
+        "stun:voice.example.invalid:3478",
+    ]))["voice_connection"] == "stun_only"
+
+
+@pytest.mark.parametrize("extra", [
+    {"support_call_turn_host": "https://voice.example.invalid"},
+    {"support_call_turn_host": "voice.example.invalid"},
+    {"support_call_turn_urls": ["turn:voice.example.invalid:3478"]},
+    {"support_call_stun_urls": ["turn:voice.example.invalid:3478"]},
+])
+def test_voice_rejects_incomplete_or_invalid_relay_configuration(extra):
+    with pytest.raises(ValueError):
+        make_settings(support_calls_enabled=True, **extra)
+
+
+@pytest.mark.parametrize("extra", [
+    {"support_call_turn_host": "300.0.0.1"},
+    {"support_call_turn_urls": ["turn:voice.example.invalid:0"]},
+    {"support_call_turn_urls": ["turn:voice.example.invalid:65536?transport=tcp"]},
+    {"support_call_turn_urls": ["turn:[::::]:3478"]},
+    {"support_call_turn_urls": ["turn:voice..invalid:3478"]},
+    {"support_call_stun_urls": ["stun:-bad.invalid:3478"]},
+    {"support_call_stun_urls": ["stun:voice.example.invalid:3478?transport=tcp"]},
+])
+def test_voice_rejects_invalid_ice_addresses_before_startup(extra):
+    with pytest.raises(ValueError):
+        make_settings(support_calls_enabled=True, support_call_turn_secret=secrets.token_urlsafe(32), **extra)
+
+
+def test_voice_preserves_custom_ipv6_and_tls_relay_urls():
+    urls = ["turn:[2001:db8::1]:3478?transport=udp", "turns:voice.example.invalid:5349?transport=tcp"]
+    settings = make_settings(support_calls_enabled=True, support_call_turn_urls=urls,
+                             support_call_turn_secret=secrets.token_urlsafe(32))
+    assert settings.support_call_turn_urls == urls

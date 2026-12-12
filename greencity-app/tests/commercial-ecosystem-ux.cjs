@@ -530,10 +530,17 @@ function startStaticDistServer() {
     await page.getByRole('button', { name: 'Kiểm tra trước bằng AI' }).click();
     await page.getByText(/Số hiệu và thời hạn khớp chứng từ scan/).waitFor();
     check('2c. Merchant runs AI OCR license preflight');
-    await page.setViewportSize({ width: 390, height: 844 });
-    check('2d. MerchantPortalView fits 390px mobile viewport without horizontal overflow', await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth));
+    for (const width of [390, 320]) {
+      await page.setViewportSize({ width, height: 844 });
+      const logout = page.getByRole('button', { name: 'Đăng xuất', exact: true });
+      const bounds = await logout.boundingBox();
+      check(`2d. MerchantPortalView and sign-out fit ${width}px`, Boolean(bounds && bounds.x >= 0 && bounds.x + bounds.width <= width)
+        && await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth));
+    }
+    await page.getByRole('button', { name: 'Đăng xuất', exact: true }).click();
+    await page.getByRole('heading', { name: 'Đăng nhập GreenCity' }).waitFor();
+    check('2e. Merchant can sign out on a narrow phone viewport');
     await page.setViewportSize({ width: 1440, height: 900 });
-    await page.getByRole('button', { name: 'Đăng xuất' }).click();
 
     // 3. ResidentPortalView Commercial Recommendations + Household Voting + UX-1 checks
     await page.getByLabel('Tên đăng nhập').fill('resident_west');

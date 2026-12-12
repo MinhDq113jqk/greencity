@@ -1,5 +1,12 @@
 {
-  "name": "GreenCity",
+  "name": "GreenCity · Quản lý khu đô thị",
+  "short_name": "GreenCity",
+  "description": "Cổng vận hành khu đô thị và chăm sóc cư dân GreenCity",
+  "lang": "vi",
+  "start_url": "/",
+  "scope": "/",
+  "display": "standalone",
+  "orientation": "portrait-primary",
   "icons": [
     {
       "src": "/icon-192.png",
@@ -19,6 +26,5 @@
     }
   ],
   "theme_color": "#0B5D56",
-  "background_color": "#FFFFFF",
-  "display": "standalone"
+  "background_color": "#FFFFFF"
 }

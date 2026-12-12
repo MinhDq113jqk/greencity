@@ -31,7 +31,10 @@ try {
 
     # Settings reads backend/.env plus process variables, validates the secret,
     # TLS policy and CORS, and emits only a redacted summary.
-    Invoke-PilotPython @('-m', 'scripts.runtime_check')
+    $runtime = Invoke-PilotPython @('-m', 'scripts.runtime_check')
+    $runtime
+    $expectedRevision = ($runtime | ConvertFrom-Json).schema_revision_required
+    if (-not $expectedRevision) { throw 'Missing required schema revision.' }
 
     if ($SeedDemo) {
         throw 'SeedDemo is not available from pilot preflight. Use an approved non-production provisioning workflow with unique credentials.'
@@ -40,7 +43,7 @@ try {
         Invoke-PilotPython @('-m', 'scripts.migrate', 'upgrade', 'head')
     }
     if (-not $SkipDbProbe) {
-        Invoke-PilotPython @('-m', 'scripts.db_probe', '--expected-revision', '0018')
+        Invoke-PilotPython @('-m', 'scripts.db_probe', '--expected-revision', $expectedRevision)
     }
     Write-Host 'Pilot preflight PASS: configuration, migration and schema readiness checks completed.'
 }

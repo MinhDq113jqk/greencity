@@ -103,6 +103,33 @@ class UserContext:
                      and (grant.building_id == building_id
                           or (grant.building_id is None and grant.role not in BUILDING_UNIT_ROLES)))
 
+    def has_site_wide_role(self, *required_roles: str) -> bool:
+        allowed = frozenset(required_roles)
+        return any(
+            grant.role in allowed
+            and grant.building_id is None
+            and grant.role not in BUILDING_UNIT_ROLES
+            for grant in self.role_grants
+        )
+
+    def assert_site_wide_role(self, *required_roles: str) -> None:
+        self.assert_role(*required_roles)
+        self.assert_active_site()
+        if not self.has_site_wide_role(*required_roles):
+            raise scope_not_found()
+
+    def building_ids_for(self, *required_roles: str) -> tuple[UUID, ...] | None:
+        self.assert_role(*required_roles)
+        self.assert_active_site()
+        if self.has_site_wide_role(*required_roles):
+            return None
+        allowed = frozenset(required_roles)
+        return tuple(dict.fromkeys(
+            grant.building_id
+            for grant in self.role_grants
+            if grant.role in allowed and grant.building_id is not None
+        ))
+
     def assert_building_role(self, building_id: UUID, *required_roles: str) -> None:
         self.assert_active_site()
         self.assert_role(*required_roles)
@@ -191,28 +218,29 @@ def context_for_account(session: Session, account: Account,
         )
         grantors = session.scalars(select(Account).where(Account.id.in_(grantor_ids),
             Account.tenant_id == account.tenant_id, Account.is_active.is_(True), Account.person_id.is_not(None))).all()
-        owner_pairs = [(grantor.id, person_id) for grantor in grantors
-            for person_id in person_family(session, account.tenant_id, grantor.person_id)]
-        owner_identity = tuple_(Account.id, UnitPersonRelationship.person_id).in_(owner_pairs)
-        delegation_rows = session.execute(select(
-            ResidentDelegation.site_id, ResidentDelegation.unit_id, ResidentDelegation.permissions, ResidentDelegation.account_id,
-        ).join(Account, Account.id == ResidentDelegation.account_id).join(
-            UnitPersonRelationship, and_(
-                owner_identity,
-                UnitPersonRelationship.unit_id == ResidentDelegation.unit_id,
-                UnitPersonRelationship.tenant_id == account.tenant_id,
-                UnitPersonRelationship.relationship_type == "owner",
-                UnitPersonRelationship.valid_from <= date.today(),
-                or_(UnitPersonRelationship.valid_to.is_(None), UnitPersonRelationship.valid_to > date.today()),
-            ),
-        ).where(
-            ResidentDelegation.tenant_id == account.tenant_id,
-            Account.is_active.is_(True),
-            ResidentDelegation.delegate_person_id.in_(person_ids),
-            ResidentDelegation.revoked_at.is_(None),
-            ResidentDelegation.valid_from <= date.today(),
-            ResidentDelegation.valid_to > date.today(),
-        )).all()
+        if grantors:
+            owner_pairs = [(grantor.id, person_id) for grantor in grantors
+                for person_id in person_family(session, account.tenant_id, grantor.person_id)]
+            owner_identity = tuple_(Account.id, UnitPersonRelationship.person_id).in_(owner_pairs)
+            delegation_rows = session.execute(select(
+                ResidentDelegation.site_id, ResidentDelegation.unit_id, ResidentDelegation.permissions, ResidentDelegation.account_id,
+            ).join(Account, Account.id == ResidentDelegation.account_id).join(
+                UnitPersonRelationship, and_(
+                    owner_identity,
+                    UnitPersonRelationship.unit_id == ResidentDelegation.unit_id,
+                    UnitPersonRelationship.tenant_id == account.tenant_id,
+                    UnitPersonRelationship.relationship_type == "owner",
+                    UnitPersonRelationship.valid_from <= date.today(),
+                    or_(UnitPersonRelationship.valid_to.is_(None), UnitPersonRelationship.valid_to > date.today()),
+                ),
+            ).where(
+                ResidentDelegation.tenant_id == account.tenant_id,
+                Account.is_active.is_(True),
+                ResidentDelegation.delegate_person_id.in_(person_ids),
+                ResidentDelegation.revoked_at.is_(None),
+                ResidentDelegation.valid_from <= date.today(),
+                ResidentDelegation.valid_to > date.today(),
+            )).all()
     grant = select(AccountRole.id).where(
         AccountRole.account_id == account.id,
         valid_building,
@@ -332,3 +360,10 @@ def get_current_user_context(
         request.state.auth_session_id = auth_session.id
     request.state.user_id = str(context.account_id)
     return context
+
+
+def reload_current_user_context(request: Request) -> UserContext:
+    override = request.app.dependency_overrides.get(get_current_user_context)
+    if override is not None:
+        return override()
+    return get_current_user_context(request, request.headers.get("Authorization"))

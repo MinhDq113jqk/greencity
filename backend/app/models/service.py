@@ -1,7 +1,7 @@
 from datetime import datetime
 from uuid import UUID, uuid4
 
-from sqlalchemy import CheckConstraint, DateTime, ForeignKey, ForeignKeyConstraint, Index, Integer, JSON, String, Text, UniqueConstraint, Uuid, func
+from sqlalchemy import CheckConstraint, DateTime, ForeignKey, ForeignKeyConstraint, Index, Integer, JSON, String, Text, UniqueConstraint, Uuid, func, text
 from sqlalchemy.orm import Mapped, mapped_column
 
 from app.models.base import Base, IdentityTimestampMixin
@@ -268,3 +268,61 @@ class ChargeReversal(Base):
     reason: Mapped[str] = mapped_column(String(500), nullable=False)
     created_by_id: Mapped[UUID] = mapped_column(ForeignKey("greencity.accounts.id", ondelete="RESTRICT"), nullable=False)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now(), nullable=False)
+
+
+class ServiceRequestAppointment(IdentityTimestampMixin, Base):
+    __tablename__ = "service_request_appointments"
+    __table_args__ = scope_args() + (
+        ForeignKeyConstraint(
+            ["unit_id", "building_id"],
+            ["greencity.units.id", "greencity.units.building_id"],
+            ondelete="RESTRICT",
+        ),
+        UniqueConstraint("service_request_id", name="uq_sr_appointments_service_request"),
+        CheckConstraint("ends_at > starts_at", name="sr_appointments_window"),
+        CheckConstraint(
+            "status IN ('PROPOSED','RESCHEDULE_REQUESTED','CONFIRMED','CANCELLED')",
+            name="sr_appointments_status",
+        ),
+        CheckConstraint(
+            "(resident_requested_starts_at IS NULL AND resident_requested_ends_at IS NULL) OR "
+            "(resident_requested_starts_at IS NOT NULL AND resident_requested_ends_at IS NOT NULL "
+            "AND resident_requested_ends_at > resident_requested_starts_at)",
+            name="sr_appointments_resident_window",
+        ),
+        CheckConstraint("version > 0", name="sr_appointments_version"),
+        Index("ix_sr_appointments_staff_window", "tenant_id", "site_id", "assigned_staff_id", "starts_at"),
+        Index("ix_sr_appointments_unit_window", "tenant_id", "site_id", "unit_id", "starts_at"),
+        Index("ix_sr_appointments_scope_status", "tenant_id", "site_id", "status"),
+        Index(
+            "ix_sr_appointments_reminder_due",
+            "tenant_id",
+            "site_id",
+            "starts_at",
+            postgresql_where=text("status = 'CONFIRMED' AND reminder_sent_at IS NULL"),
+        ),
+    )
+
+    tenant_id: Mapped[UUID] = mapped_column(ForeignKey("greencity.tenants.id", ondelete="CASCADE"), nullable=False)
+    site_id: Mapped[UUID] = mapped_column(Uuid, nullable=False)
+    building_id: Mapped[UUID] = mapped_column(Uuid, nullable=False)
+    unit_id: Mapped[UUID] = mapped_column(Uuid, nullable=False)
+    service_request_id: Mapped[UUID] = mapped_column(ForeignKey("greencity.service_requests.id", ondelete="CASCADE"), nullable=False)
+    work_order_id: Mapped[UUID | None] = mapped_column(ForeignKey("greencity.work_orders.id", ondelete="SET NULL"), nullable=True)
+    assigned_staff_id: Mapped[UUID] = mapped_column(ForeignKey("greencity.accounts.id", ondelete="RESTRICT"), nullable=False)
+    proposed_by_id: Mapped[UUID] = mapped_column(ForeignKey("greencity.accounts.id", ondelete="RESTRICT"), nullable=False)
+    starts_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+    ends_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+    status: Mapped[str] = mapped_column(String(30), nullable=False, default="PROPOSED")
+    staff_note: Mapped[str | None] = mapped_column(String(500), nullable=True)
+    resident_requested_starts_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    resident_requested_ends_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    resident_note: Mapped[str | None] = mapped_column(String(500), nullable=True)
+    confirmed_by_id: Mapped[UUID | None] = mapped_column(ForeignKey("greencity.accounts.id", ondelete="RESTRICT"), nullable=True)
+    confirmed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    cancelled_by_id: Mapped[UUID | None] = mapped_column(ForeignKey("greencity.accounts.id", ondelete="RESTRICT"), nullable=True)
+    cancelled_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    cancel_reason: Mapped[str | None] = mapped_column(String(500), nullable=True)
+    reminder_sent_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    updated_by_id: Mapped[UUID] = mapped_column(ForeignKey("greencity.accounts.id", ondelete="RESTRICT"), nullable=False)
+    version: Mapped[int] = mapped_column(Integer, nullable=False, default=1)

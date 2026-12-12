@@ -5,8 +5,7 @@ import {
 } from 'lucide-react';
 import { codeLabel, errorMessage, message as copyText, messageLocale, phrase } from '../preferences/messages.js';
 import { createIdempotencyKeyStore } from '../services/idempotencyAttempt.js';
-import { COMMERCIAL_CATEGORIES } from './ResidentCommercialPanel';
-import { LICENSE_TYPE_OPTIONS } from './MerchantPortalView';
+import { COMMERCIAL_CATEGORIES } from '../data/commercialConstants.js';
 
 const formatVnd = value => new Intl.NumberFormat(messageLocale(), {
   style: 'currency', currency: 'VND', maximumFractionDigits: 0,
@@ -191,7 +190,26 @@ export function CommercialDesktopView({ initialSection = '', account, client, on
   const canLoadProposals = isCommercialAdmin || isCskh;
   const canLoadDemandSummary = isCommercialAdmin;
 
+  const [debouncedCardQuery, setDebouncedCardQuery] = useState('');
+  const [tabLoading, setTabLoading] = useState({});
+  const loadedTabsRef = useRef(new Set());
+  const loadedDetailKeyRef = useRef('');
+  const loadedLeaseKeyRef = useRef('');
+
   useEffect(() => {
+    const trimmed = cardQuery.trim();
+    if (!trimmed) {
+      setDebouncedCardQuery('');
+      return undefined;
+    }
+    const timer = setTimeout(() => setDebouncedCardQuery(trimmed), 250);
+    return () => clearTimeout(timer);
+  }, [cardQuery]);
+
+  useEffect(() => {
+    loadedTabsRef.current = new Set();
+    loadedDetailKeyRef.current = '';
+    loadedLeaseKeyRef.current = '';
     if (!client?.listCommercialBusinesses) {
       setLoading(false);
       return undefined;
@@ -202,14 +220,11 @@ export function CommercialDesktopView({ initialSection = '', account, client, on
     Promise.allSettled([
       client.getCommercialOptions ? client.getCommercialOptions({ signal: controller.signal }) : Promise.resolve(optEmpty),
       client.listCommercialBusinesses({ signal: controller.signal }),
-      canLoadCompliance && client.listCommercialComplianceTasks ? client.listCommercialComplianceTasks({ status: 'OPEN', signal: controller.signal }) : Promise.resolve({ items: [] }),
-      canLoadFitouts && client.listCommercialFitouts ? client.listCommercialFitouts({ signal: controller.signal }) : Promise.resolve({ items: [] }),
-      canLoadStaffCards && client.listCommercialStaffCards ? client.listCommercialStaffCards({ q: cardQuery.trim() || undefined, signal: controller.signal }) : Promise.resolve({ items: [] }),
-      canLoadProposals && client.listStaffAmenityProposals ? client.listStaffAmenityProposals({ signal: controller.signal }) : Promise.resolve({ items: [] }),
-      canLoadDemandSummary && client.getAmenityDemandSummary ? client.getAmenityDemandSummary({ signal: controller.signal }) : Promise.resolve(null),
-      client.listCommercialPolicies ? client.listCommercialPolicies({ signal: controller.signal }) : Promise.resolve({ items: [] }),
+      canLoadCompliance && client.listCommercialComplianceTasks
+        ? client.listCommercialComplianceTasks({ status: 'OPEN', signal: controller.signal })
+        : Promise.resolve({ items: [] }),
     ])
-      .then(([optsRes, bizRes, taskRes, fitRes, cardRes, propRes, sumRes, polRes]) => {
+      .then(([optsRes, bizRes, taskRes]) => {
         if (controller.signal.aborted) return;
         const nextErrors = {};
         const pick = (res, key, fallback) => {
@@ -221,23 +236,18 @@ export function CommercialDesktopView({ initialSection = '', account, client, on
         const safeOpts = pick(optsRes, 'options', optEmpty) || optEmpty;
         const bizData = pick(bizRes, 'businesses', { items: [] });
         const taskData = pick(taskRes, 'compliance', { items: [] });
-        const fitData = pick(fitRes, 'fitouts', { items: [] });
-        const cardData = pick(cardRes, 'staffCards', { items: [] });
-        const propData = pick(propRes, 'proposals', { items: [] });
-        const sumData = pick(sumRes, 'demandSummary', null);
-        const polData = pick(polRes, 'policies', { items: [] });
 
-        setLoadErrors(prev => ({ ...nextErrors, detail: prev.detail, leaseLedger: prev.leaseLedger }));
+        setLoadErrors(prev => ({
+          ...prev,
+          options: nextErrors.options || null,
+          businesses: nextErrors.businesses || null,
+          compliance: nextErrors.compliance || null,
+        }));
         setOptions(safeOpts);
         const bizItems = Array.isArray(bizData?.items) ? bizData.items : [];
         setBusinesses(bizItems);
         setSelectedId(prev => (bizItems.some(b => b.id === prev) ? prev : (bizItems[0]?.id || '')));
         setComplianceTasks(Array.isArray(taskData?.items) ? taskData.items : []);
-        setFitouts(Array.isArray(fitData?.items) ? fitData.items : []);
-        setStaffCards(Array.isArray(cardData?.items) ? cardData.items : []);
-        setProposals(Array.isArray(propData?.items) ? propData.items : []);
-        setDemandSummary(sumData);
-        setPolicies(Array.isArray(polData?.items) ? polData.items : []);
         if (safeOpts.buildings?.length) {
           setCreateBizForm(prev => {
             const bId = prev.building_id || safeOpts.buildings[0].id;
@@ -252,42 +262,175 @@ export function CommercialDesktopView({ initialSection = '', account, client, on
         setLoading(false);
       });
     return () => controller.abort();
-  }, [client, refreshTick, cardQuery, canLoadCompliance, canLoadFitouts, canLoadStaffCards, canLoadProposals, canLoadDemandSummary, account?.activeSiteId]);
+  }, [client, refreshTick, canLoadCompliance, account?.activeSiteId]);
 
   useEffect(() => {
     if (!selectedId || !client?.getCommercialBusinessDetail) {
       setDetail(null);
-      setLeaseLedger(null);
-      setLoadErrors(prev => ({ ...prev, detail: null, leaseLedger: null }));
+      loadedDetailKeyRef.current = '';
+      setLoadErrors(prev => ({ ...prev, detail: null }));
+      return undefined;
+    }
+    if (tab !== 'onboarding' && tab !== 'compliance') {
+      return undefined;
+    }
+    const cacheKey = `${account?.activeSiteId || ''}:${refreshTick}:${selectedId}`;
+    if (loadedDetailKeyRef.current === cacheKey) {
       return undefined;
     }
     const controller = new AbortController();
-    Promise.allSettled([
-      client.getCommercialBusinessDetail(selectedId, { signal: controller.signal }),
-      (isCommercialAdmin || isFinance) && client.getCommercialLeaseLedger
-        ? client.getCommercialLeaseLedger(selectedId, { signal: controller.signal })
-        : Promise.resolve(null),
-    ])
-      .then(([detailRes, leaseRes]) => {
+    client.getCommercialBusinessDetail(selectedId, { signal: controller.signal })
+      .then(val => {
         if (controller.signal.aborted) return;
-        let detailErr = null;
-        let leaseErr = null;
-        if (detailRes.status === 'fulfilled') {
-          setDetail(detailRes.value);
-        } else if (detailRes.reason?.name !== 'AbortError') {
-          detailErr = detailRes.reason;
-          setDetail(null);
-        }
-        if (leaseRes.status === 'fulfilled') {
-          setLeaseLedger(leaseRes.value);
-        } else if (leaseRes.reason?.name !== 'AbortError') {
-          leaseErr = leaseRes.reason;
-          setLeaseLedger(null);
-        }
-        setLoadErrors(prev => ({ ...prev, detail: detailErr, leaseLedger: leaseErr }));
+        loadedDetailKeyRef.current = cacheKey;
+        setDetail(val);
+        setLoadErrors(prev => ({ ...prev, detail: null }));
+      })
+      .catch(err => {
+        if (controller.signal.aborted || err?.name === 'AbortError') return;
+        setDetail(null);
+        setLoadErrors(prev => ({ ...prev, detail: err }));
       });
     return () => controller.abort();
-  }, [client, selectedId, refreshTick, isCommercialAdmin, isFinance]);
+  }, [client, selectedId, refreshTick, tab, account?.activeSiteId]);
+
+  useEffect(() => {
+    if (!selectedId || !(isCommercialAdmin || isFinance) || !client?.getCommercialLeaseLedger) {
+      setLeaseLedger(null);
+      loadedLeaseKeyRef.current = '';
+      setLoadErrors(prev => ({ ...prev, leaseLedger: null }));
+      return undefined;
+    }
+    if (tab !== 'leases') {
+      return undefined;
+    }
+    const cacheKey = `${account?.activeSiteId || ''}:${refreshTick}:${selectedId}`;
+    if (loadedLeaseKeyRef.current === cacheKey) {
+      return undefined;
+    }
+    const controller = new AbortController();
+    setTabLoading(prev => ({ ...prev, leases: true }));
+    client.getCommercialLeaseLedger(selectedId, { signal: controller.signal })
+      .then(val => {
+        if (controller.signal.aborted) return;
+        loadedLeaseKeyRef.current = cacheKey;
+        setLeaseLedger(val);
+        setLoadErrors(prev => ({ ...prev, leaseLedger: null }));
+      })
+      .catch(err => {
+        if (controller.signal.aborted || err?.name === 'AbortError') return;
+        setLeaseLedger(null);
+        setLoadErrors(prev => ({ ...prev, leaseLedger: err }));
+      })
+      .finally(() => {
+        if (!controller.signal.aborted) setTabLoading(prev => ({ ...prev, leases: false }));
+      });
+    return () => controller.abort();
+  }, [client, selectedId, refreshTick, tab, isCommercialAdmin, isFinance, account?.activeSiteId]);
+
+  useEffect(() => {
+    if (tab !== 'fitouts' || !canLoadFitouts || !client?.listCommercialFitouts) return undefined;
+    const cacheKey = `fitouts:${account?.activeSiteId || ''}:${refreshTick}`;
+    if (loadedTabsRef.current.has(cacheKey)) return undefined;
+    const controller = new AbortController();
+    setTabLoading(prev => ({ ...prev, fitouts: true }));
+    client.listCommercialFitouts({ signal: controller.signal })
+      .then(fitData => {
+        if (controller.signal.aborted) return;
+        loadedTabsRef.current.add(cacheKey);
+        setFitouts(Array.isArray(fitData?.items) ? fitData.items : []);
+        setLoadErrors(prev => ({ ...prev, fitouts: null }));
+      })
+      .catch(err => {
+        if (controller.signal.aborted || err?.name === 'AbortError') return;
+        setLoadErrors(prev => ({ ...prev, fitouts: err }));
+      })
+      .finally(() => {
+        if (!controller.signal.aborted) setTabLoading(prev => ({ ...prev, fitouts: false }));
+      });
+    return () => controller.abort();
+  }, [tab, client, refreshTick, canLoadFitouts, account?.activeSiteId]);
+
+  useEffect(() => {
+    if (tab !== 'staff-cards' || !canLoadStaffCards || !client?.listCommercialStaffCards) return undefined;
+    const controller = new AbortController();
+    setTabLoading(prev => ({ ...prev, staffCards: true }));
+    client.listCommercialStaffCards({ q: debouncedCardQuery || undefined, signal: controller.signal })
+      .then(cardData => {
+        if (controller.signal.aborted) return;
+        setStaffCards(Array.isArray(cardData?.items) ? cardData.items : []);
+        setLoadErrors(prev => ({ ...prev, staffCards: null }));
+      })
+      .catch(err => {
+        if (controller.signal.aborted || err?.name === 'AbortError') return;
+        setLoadErrors(prev => ({ ...prev, staffCards: err }));
+      })
+      .finally(() => {
+        if (!controller.signal.aborted) setTabLoading(prev => ({ ...prev, staffCards: false }));
+      });
+    return () => controller.abort();
+  }, [tab, client, refreshTick, debouncedCardQuery, canLoadStaffCards, account?.activeSiteId]);
+
+  useEffect(() => {
+    if (tab !== 'proposals') return undefined;
+    const cacheKey = `proposals:${account?.activeSiteId || ''}:${refreshTick}`;
+    if (loadedTabsRef.current.has(cacheKey)) return undefined;
+    if (!client?.listStaffAmenityProposals && !client?.getAmenityDemandSummary) return undefined;
+    const controller = new AbortController();
+    setTabLoading(prev => ({ ...prev, proposals: true }));
+    Promise.allSettled([
+      canLoadProposals && client.listStaffAmenityProposals
+        ? client.listStaffAmenityProposals({ signal: controller.signal })
+        : Promise.resolve({ items: [] }),
+      canLoadDemandSummary && client.getAmenityDemandSummary
+        ? client.getAmenityDemandSummary({ signal: controller.signal })
+        : Promise.resolve(null),
+    ])
+      .then(([propRes, sumRes]) => {
+        if (controller.signal.aborted) return;
+        let propErr = null;
+        let sumErr = null;
+        if (propRes.status === 'fulfilled') {
+          setProposals(Array.isArray(propRes.value?.items) ? propRes.value.items : []);
+        } else if (propRes.reason?.name !== 'AbortError') {
+          propErr = propRes.reason;
+        }
+        if (sumRes.status === 'fulfilled') {
+          setDemandSummary(sumRes.value ?? null);
+        } else if (sumRes.reason?.name !== 'AbortError') {
+          sumErr = sumRes.reason;
+        }
+        if (!propErr && !sumErr) loadedTabsRef.current.add(cacheKey);
+        setLoadErrors(prev => ({ ...prev, proposals: propErr, demandSummary: sumErr }));
+      })
+      .finally(() => {
+        if (!controller.signal.aborted) setTabLoading(prev => ({ ...prev, proposals: false }));
+      });
+    return () => controller.abort();
+  }, [tab, client, refreshTick, canLoadProposals, canLoadDemandSummary, account?.activeSiteId]);
+
+  useEffect(() => {
+    if (tab !== 'policies' || !client?.listCommercialPolicies) return undefined;
+    const cacheKey = `policies:${account?.activeSiteId || ''}:${refreshTick}`;
+    if (loadedTabsRef.current.has(cacheKey)) return undefined;
+    const controller = new AbortController();
+    setTabLoading(prev => ({ ...prev, policies: true }));
+    client.listCommercialPolicies({ signal: controller.signal })
+      .then(polData => {
+        if (controller.signal.aborted) return;
+        loadedTabsRef.current.add(cacheKey);
+        setPolicies(Array.isArray(polData?.items) ? polData.items : []);
+        setLoadErrors(prev => ({ ...prev, policies: null }));
+      })
+      .catch(err => {
+        if (controller.signal.aborted || err?.name === 'AbortError') return;
+        setLoadErrors(prev => ({ ...prev, policies: err }));
+      })
+      .finally(() => {
+        if (!controller.signal.aborted) setTabLoading(prev => ({ ...prev, policies: false }));
+      });
+    return () => controller.abort();
+  }, [tab, client, refreshTick, account?.activeSiteId]);
 
   const filteredSpaces = useMemo(
     () => (options.commercial_spaces || []).filter(sp => !createBizForm.building_id || sp.building_id === createBizForm.building_id),
@@ -832,7 +975,7 @@ export function CommercialDesktopView({ initialSection = '', account, client, on
                     }}
                   >
                     <Sparkles size={15} aria-hidden="true" />
-                    {busy === 'biz-copilot' ? copyText('Đang phân tích…') : copyText('AI Copilot rà soát hồ sơ')}
+                    {busy === 'biz-copilot' ? copyText('Đang phân tích…') : copyText('Trợ lý AI rà soát hồ sơ')}
                   </button>
                 )}
               </div>
@@ -855,8 +998,8 @@ export function CommercialDesktopView({ initialSection = '', account, client, on
               )}
 
               {bizCopilot && (
-                <section className="portal-record" aria-label={copyText('Kết quả AI Copilot thẩm định')}>
-                  <strong>{copyText('AI Copilot rà soát hồ sơ')} · {bizCopilot.overall_readiness}</strong>
+                <section className="portal-record" aria-label={copyText('Kết quả trợ lý AI thẩm định')}>
+                  <strong>{copyText('Trợ lý AI rà soát hồ sơ')} · {bizCopilot.overall_readiness}</strong>
                   <p>{bizCopilot.executive_summary}</p>
                   <ul>
                     {(bizCopilot.checklist || []).map((item, idx) => (
@@ -1112,6 +1255,8 @@ export function CommercialDesktopView({ initialSection = '', account, client, on
           <h2>{copyText('Thẩm định thi công Fit-out & Quyết toán tiền cọc ([SOP-0414])')}</h2>
           {loadErrors.fitouts ? (
             <QueueErrorAlert title="Không tải được danh sách hồ sơ thi công và tiền cọc" error={loadErrors.fitouts} onRetry={reloadAll} />
+          ) : tabLoading.fitouts && fitouts.length === 0 ? (
+            <p><LoaderCircle className="request-spinner" size={16} aria-hidden="true" /> {copyText('Đang tải danh sách hồ sơ thi công…')}</p>
           ) : fitouts.length === 0 ? (
             <p>{copyText('Chưa có hồ sơ đăng ký thi công thương mại nào.')}</p>
           ) : (
@@ -1320,6 +1465,8 @@ export function CommercialDesktopView({ initialSection = '', account, client, on
           </div>
           {loadErrors.staffCards ? (
             <QueueErrorAlert title="Không tải được danh sách thẻ nhân sự" error={loadErrors.staffCards} onRetry={reloadAll} />
+          ) : tabLoading.staffCards && staffCards.length === 0 ? (
+            <p><LoaderCircle className="request-spinner" size={16} aria-hidden="true" /> {copyText('Đang tải danh sách thẻ nhân sự…')}</p>
           ) : staffCards.length === 0 ? (
             <p>{copyText('Không có thẻ nhân sự nào khớp bộ lọc.')}</p>
           ) : (
@@ -1363,6 +1510,8 @@ export function CommercialDesktopView({ initialSection = '', account, client, on
           <h2>{copyText('Đối chiếu Mặt bằng Shophouse & Sổ công nợ Hợp đồng thuê')}</h2>
           {loadErrors.leaseLedger ? (
             <QueueErrorAlert title="Không tải được thông tin hợp đồng thuê và sổ công nợ" error={loadErrors.leaseLedger} onRetry={reloadAll} />
+          ) : tabLoading.leases && !leaseLedger ? (
+            <p><LoaderCircle className="request-spinner" size={16} aria-hidden="true" /> {copyText('Đang tải sổ công nợ hợp đồng thuê…')}</p>
           ) : !leaseLedger?.lease ? (
             <p>{copyText('Cơ sở đang chọn chưa liên kết hợp đồng thuê thương mại.')}</p>
           ) : (
@@ -1421,6 +1570,8 @@ export function CommercialDesktopView({ initialSection = '', account, client, on
             <h2>{copyText('Danh sách đề xuất & khảo sát hộ cư dân ([SOP-0416])')}</h2>
             {loadErrors.proposals ? (
               <QueueErrorAlert title="Không tải được danh sách đề xuất tiện ích" error={loadErrors.proposals} onRetry={reloadAll} />
+            ) : tabLoading.proposals && proposals.length === 0 ? (
+              <p><LoaderCircle className="request-spinner" size={16} aria-hidden="true" /> {copyText('Đang tải danh sách đề xuất tiện ích…')}</p>
             ) : proposals.length === 0 ? (
               <p>{copyText('Chưa có đề xuất tiện ích nào từ cư dân.')}</p>
             ) : (
@@ -1505,6 +1656,8 @@ export function CommercialDesktopView({ initialSection = '', account, client, on
             <h2>{copyText('Danh mục phiên bản Chính sách ngành hàng')}</h2>
             {loadErrors.policies ? (
               <QueueErrorAlert title="Không tải được danh mục chính sách ngành hàng" error={loadErrors.policies} onRetry={reloadAll} />
+            ) : tabLoading.policies && policies.length === 0 ? (
+              <p><LoaderCircle className="request-spinner" size={16} aria-hidden="true" /> {copyText('Đang tải danh mục chính sách ngành hàng…')}</p>
             ) : policies.length === 0 ? (
               <p>{copyText('Chưa có phiên bản chính sách ngành hàng nào.')}</p>
             ) : policies.map(pol => (

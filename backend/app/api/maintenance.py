@@ -260,6 +260,7 @@ def get_maintenance_occurrence(
     request: Request,
     current_user: UserContext = Depends(get_current_user_context),
 ):
+    current_user.assert_role("technical_lead", "director")
     with request.app.state.database.get_session() as session:
         row = session.execute(
             select(MaintenanceOccurrence, MaintenancePlan.asset_id, MaintenancePlan.code, MaintenancePlan.title, WorkOrder.id)

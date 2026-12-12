@@ -16,7 +16,7 @@ from app.models.service import ServiceCategory, ServiceRequest
 from app.models.site import Site
 from app.models.tenant import Tenant
 from app.models.unit import Unit
-from scripts.migration_fixtures import add_legacy_account
+from scripts.migration_fixtures import add_legacy, add_legacy_account
 
 ROOT = Path(__file__).resolve().parents[1]
 SCHEMA = "greencity"
@@ -87,28 +87,23 @@ def main() -> int:
                         name="Resident migration", address="Synthetic")
             session.add(site)
             session.flush()
-            building = Building(site_id=site.id, code="B1", name="Resident migration")
-            session.add(building)
-            session.flush()
-            unit = Unit(building_id=building.id, unit_number="R6-0101", floor=1,
+            building = add_legacy(session, Building, site_id=site.id, code="B1", name="Resident migration")
+            unit = add_legacy(session, Unit, building_id=building.id, unit_number="R6-0101", floor=1,
                         area_m2=50, status="occupied")
             account_id = add_legacy_account(
                 session, tenant_id=tenant.id, username=f"resident_{uuid4().hex}",
                 full_name="Migration resident",
             )
-            category = ServiceCategory(tenant_id=tenant.id, site_id=site.id, building_id=building.id,
+            category = add_legacy(session, ServiceCategory, tenant_id=tenant.id, site_id=site.id, building_id=building.id,
                                        code="R6", name="Resident evidence", sla_minutes=60)
-            session.add_all((unit, category))
-            session.flush()
-            service_request = ServiceRequest(
+            service_request = add_legacy(
+                session, ServiceRequest,
                 tenant_id=tenant.id, site_id=site.id, building_id=building.id, unit_id=unit.id,
                 category_id=category.id, code=f"SR-{uuid4().hex[:12].upper()}",
                 title="Resident migration request", description="Synthetic migration evidence",
                 priority="MEDIUM", status="NEW", sla_started_at=datetime.now(UTC), sla_duration_minutes=60,
                 owner_account_id=account_id, created_by_id=account_id, updated_by_id=account_id,
             )
-            session.add(service_request)
-            session.flush()
             # Keep this migration-path test runnable at revision 0013. The
             # current ORM model has later 0015 parcel_id metadata, so use a
             # revision-local INSERT rather than asking SQLAlchemy to select a

@@ -26,11 +26,11 @@ const makeUser = (roles, extras = {}) => ({
 
 test('workspace menu is derived from the server roles for all supported roles', () => {
   const expectedMenus = new Map([
-    ['admin', ['overview', 'residents', 'imports', 'portal', 'workforce', 'notifications']],
-    ['director', ['overview', 'tasks', 'maintenance', 'cleaning', 'security', 'parcels', 'commercial', 'finance', 'residents', 'imports', 'portal', 'workforce', 'notifications']],
+    ['admin', ['overview', 'residents', 'imports', 'portal', 'support-chat', 'workforce', 'notifications']],
+    ['director', ['overview', 'tasks', 'maintenance', 'cleaning', 'security', 'parcels', 'commercial', 'finance', 'residents', 'imports', 'portal', 'support-chat', 'workforce', 'notifications']],
     ['commercial_manager', ['overview', 'commercial', 'workforce', 'notifications']],
     ['accountant', ['overview', 'commercial', 'finance', 'residents', 'workforce', 'notifications']],
-    ['cskh', ['overview', 'tasks', 'parcels', 'commercial', 'residents', 'imports', 'portal', 'workforce', 'notifications']],
+    ['cskh', ['overview', 'tasks', 'parcels', 'commercial', 'residents', 'imports', 'portal', 'support-chat', 'workforce', 'notifications']],
     ['technical_lead', ['overview', 'tasks', 'maintenance', 'commercial', 'residents', 'workforce', 'notifications']],
     ['technician', ['overview', 'tasks', 'maintenance', 'workforce', 'notifications']],
     ['cleaning', ['overview', 'cleaning', 'commercial', 'workforce', 'notifications']],

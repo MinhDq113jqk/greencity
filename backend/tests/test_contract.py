@@ -286,6 +286,7 @@ PORTAL_METHODS = {
     '/api/v1/portal/documents/{identifier}/actions': {'post'},
     '/api/v1/portal/content': {'get', 'post'},
     '/api/v1/portal/content/{identifier}/actions': {'post'},
+    '/api/v1/portal/content/{identifier}/image': {'get', 'post'},
     '/api/v1/portal/recovery-requests': {'get'},
     '/api/v1/portal/recovery-requests/{identifier}/verify': {'post'},
     '/api/v1/portal/resident-registrations': {'post'},
@@ -378,6 +379,7 @@ def test_production_app_has_no_test_probes():
         "/api/v1/maintenance/assets/{asset_id}/plans",
         "/api/v1/maintenance/buildings",
         "/api/v1/maintenance/occurrences",
+        "/api/v1/maintenance/occurrences/{occurrence_id}",
         "/api/v1/maintenance-plans",
         "/api/v1/maintenance-plans/{plan_id}",
         "/api/v1/maintenance/scheduler/run",
@@ -487,6 +489,8 @@ def test_production_app_has_no_test_probes():
         "/api/v1/work-orders/{work_order_id}/evidence/quality": {"get"},
         "/api/v1/work-orders/{work_order_id}/evidence/{attachment_id}/quality": {"post"},
         "/api/v1/service-requests/{request_id}/department-action": {"post"},
+        "/api/v1/service-requests/{request_id}/evidence": {"get"},
+        "/api/v1/service-requests/{request_id}/evidence/{attachment_id}/content": {"get"},
         "/api/v1/service-requests/{request_id}/cleaning-evidence": {"get", "post"},
         "/api/v1/service-requests/{request_id}/cleaning-evidence/{attachment_id}/content": {"get"},
         "/api/v1/service-requests/{request_id}/cleaning-evidence/{attachment_id}/quality": {"post"},
@@ -530,8 +534,36 @@ def test_production_app_has_no_test_probes():
         "/api/v1/resident/businesses/recommendations": {"get"},
         "/api/v1/resident/businesses/{business_id}": {"get"},
     }
+    appointment_methods = {
+        "/api/v1/service-requests/{request_id}/appointment-availability": {"get"},
+        "/api/v1/service-requests/{request_id}/appointment": {"post"},
+        "/api/v1/service-requests/{request_id}/appointment/cancel": {"post"},
+        "/api/v1/resident/service-requests/{request_id}/appointment/confirm": {"post"},
+        "/api/v1/resident/service-requests/{request_id}/appointment/reschedule": {"post"},
+    }
+    support_chat_methods = {
+        "/api/v1/realtime/events": {"get"},
+        "/api/v1/support-chat/resident/{unit_id}": {"get"},
+        "/api/v1/support-chat/resident/messages": {"post"},
+        "/api/v1/support-chat/resident/attachments": {"post"},
+        "/api/v1/support-chat/resident/conversations/{chat_id}/csat": {"post"},
+        "/api/v1/support-chat/staff/inbox": {"get"},
+        "/api/v1/support-chat/staff/duty/{action}": {"post"},
+        "/api/v1/support-chat/staff/claim": {"post"},
+        "/api/v1/support-chat/staff/conversations/{chat_id}/release": {"post"},
+        "/api/v1/support-chat/staff/conversations/{chat_id}/messages": {"post"},
+        "/api/v1/support-chat/staff/conversations/{chat_id}/attachments": {"post"},
+        "/api/v1/support-chat/staff/conversations/{chat_id}/link-service-request": {"post"},
+        "/api/v1/support-chat/{side}/conversations/{chat_id}/messages": {"get"},
+        "/api/v1/support-chat/{side}/conversations/{chat_id}/messages/{sequence}/attachment": {"get"},
+        "/api/v1/support-chat/{side}/conversations/{chat_id}/read": {"post"},
+        "/api/v1/support-chat/{side}/conversations/{chat_id}/close": {"post"},
+        "/api/v1/support-chat/{side}/conversations/{chat_id}/call": {"get", "post"},
+        "/api/v1/support-chat/{side}/conversations/{chat_id}/call/ice": {"get"},
+        "/api/v1/support-chat/{side}/conversations/{chat_id}/call/{call_id}/actions": {"post"},
+    }
     paths = app.openapi()["paths"]
-    methods_by_path = PORTAL_METHODS | dispatch_methods | workflow_methods | commercial_methods
+    methods_by_path = PORTAL_METHODS | dispatch_methods | workflow_methods | commercial_methods | appointment_methods | support_chat_methods
     assert set(paths) == expected | set(methods_by_path)
     for path, methods in methods_by_path.items():
         assert set(paths[path]) == methods
@@ -551,6 +583,8 @@ def test_r6_resident_openapi_surface_has_only_intended_methods(contract_client):
         "/api/v1/resident/service-requests": {"get", "post"},
         "/api/v1/resident/service-request-options": {"get"},
         "/api/v1/resident/service-requests/{request_id}": {"get", "patch"},
+        "/api/v1/resident/service-requests/{request_id}/appointment/confirm": {"post"},
+        "/api/v1/resident/service-requests/{request_id}/appointment/reschedule": {"post"},
         "/api/v1/resident/service-requests/{request_id}/recheck": {"post"},
         "/api/v1/resident/service-requests/{request_id}/timeline": {"get"},
         "/api/v1/resident/service-requests/{request_id}/evidence": {"get", "post"},
@@ -575,11 +609,11 @@ def test_r6_resident_openapi_surface_has_only_intended_methods(contract_client):
 
 def test_readiness_requires_exact_schema_head(contract_client):
     http, database = contract_client
-    database.current_revision.return_value = "0044"
+    database.current_revision.return_value = "0052"
     response = http.get("/api/v1/readiness")
     assert response.status_code == 200
     assert response.json() == {
-        "status": "ready", "database": "connected", "schema_revision": "0044",
+        "status": "ready", "database": "connected", "schema_revision": "0052",
     }
     database.current_revision.return_value = "0039"
     response = http.get("/api/v1/readiness")

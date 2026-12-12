@@ -1,6 +1,8 @@
 from decimal import Decimal
+from ipaddress import IPv4Address, IPv6Address
 from pathlib import Path
 import os
+import re
 from typing import Literal
 from uuid import UUID
 
@@ -13,6 +15,38 @@ ENV_FILE = None if os.getenv("GREENCITY_DISABLE_DOTENV") == "1" else (BACKEND_RO
 DEFAULT_PAYMENT_DUE_DAYS = 15
 
 
+def valid_ice_host(host: str) -> bool:
+    if re.fullmatch(r"[0-9.]+", host):
+        try:
+            IPv4Address(host)
+            return True
+        except ValueError:
+            return False
+    return len(host) <= 253 and all(
+        re.fullmatch(r"[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?", label)
+        for label in host.split(".")
+    )
+
+
+def valid_ice_url(scheme: str, url: str) -> bool:
+    match = re.fullmatch(
+        rf"{scheme}s?:(?P<host>\[[0-9a-fA-F:.]+\]|[a-zA-Z0-9.-]+)(?::(?P<port>[0-9]{{1,5}}))?"
+        r"(?:\?transport=(?P<transport>tcp|udp))?", url,
+    )
+    if not match or (scheme == "stun" and match["transport"]):
+        return False
+    if match["port"] and not 1 <= int(match["port"]) <= 65535:
+        return False
+    host = match["host"]
+    if host.startswith("["):
+        try:
+            IPv6Address(host[1:-1])
+            return True
+        except ValueError:
+            return False
+    return valid_ice_host(host)
+
+
 class Settings(BaseSettings):
     model_config = SettingsConfigDict(
         env_file=ENV_FILE, env_file_encoding="utf-8",
@@ -22,6 +56,10 @@ class Settings(BaseSettings):
     database_url: SecretStr
     app_env: Literal["development", "test", "production"] = "development"
     database_ssl_root_cert: Path | None = None
+    database_pool_size: int = Field(default=16, ge=2, le=100)
+    database_max_overflow: int = Field(default=24, ge=0, le=100)
+    database_pool_timeout: int = Field(default=15, ge=2, le=60)
+    greencity_summary_cache_ttl_seconds: int | None = Field(default=None, ge=0, le=300)
     private_storage_path: Path = BACKEND_ROOT / ".private-evidence"
     attachment_link_ttl_seconds: int = Field(default=60, ge=1, le=300)
     cors_origins: list[str] = Field(default_factory=lambda: [
@@ -30,6 +68,11 @@ class Settings(BaseSettings):
     # Required by the HTTP app; migration/probe commands need only DB config.
     secret_key: SecretStr | None = None
     gemini_api_key: SecretStr | None = None
+    support_calls_enabled: bool = False
+    support_call_turn_host: str = ""
+    support_call_stun_urls: list[str] = Field(default_factory=list)
+    support_call_turn_urls: list[str] = Field(default_factory=list)
+    support_call_turn_secret: SecretStr | None = None
     # Provider use is held off until quota, budget, and retention policy is approved.
     assistant_enabled: bool = False
     assistant_triage_enabled: bool = False
@@ -108,6 +151,13 @@ class Settings(BaseSettings):
     smtp_password: SecretStr | None = None
     smtp_from_email: str = ""
     smtp_timeout_seconds: int = Field(default=15, ge=1, le=30)
+    appointment_reminder_lead_minutes: int = Field(default=60, ge=5, le=1440)
+
+    @property
+    def summary_cache_ttl_seconds(self) -> int:
+        if self.greencity_summary_cache_ttl_seconds is not None:
+            return self.greencity_summary_cache_ttl_seconds
+        return 0 if self.app_env == "test" else 10
 
     @property
     def timo_payment_demo_available(self) -> bool:
@@ -126,6 +176,25 @@ class Settings(BaseSettings):
     @model_validator(mode="after")
     def validate_settings(self):
         self.sqlalchemy_url()
+        if self.support_calls_enabled:
+            host = self.support_call_turn_host.strip()
+            if host:
+                if not valid_ice_host(host):
+                    raise ValueError("SUPPORT_CALL_TURN_HOST requires a hostname or IPv4 address")
+                if not self.support_call_stun_urls:
+                    self.support_call_stun_urls = [f"stun:{host}:3478"]
+                if not self.support_call_turn_urls:
+                    self.support_call_turn_urls = [
+                        f"turn:{host}:3478?transport=udp", f"turn:{host}:3478?transport=tcp",
+                    ]
+            for scheme, urls in (("stun", self.support_call_stun_urls), ("turn", self.support_call_turn_urls)):
+                for url in urls:
+                    if not valid_ice_url(scheme, url):
+                        raise ValueError(f"Invalid {scheme.upper()} server URL")
+            if self.support_call_turn_urls and (
+                not self.support_call_turn_secret or not self.support_call_turn_secret.get_secret_value().strip()
+            ):
+                raise ValueError("SUPPORT_CALL_TURN_SECRET is required when TURN is configured")
         if self.login_throttle_max_backoff_seconds < self.login_throttle_base_backoff_seconds:
             raise ValueError("Login throttle maximum backoff must be at least its base backoff")
         if self.login_throttle_reset_seconds < self.login_throttle_max_backoff_seconds:

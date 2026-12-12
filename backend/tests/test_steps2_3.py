@@ -41,9 +41,17 @@ def controlled_case(concurrent_case,monkeypatch):
         owner=session.scalar(select(Person).join(UnitPersonRelationship,UnitPersonRelationship.person_id==Person.id).where(UnitPersonRelationship.unit_id==case['unit'].id))
         payer=Person(tenant_id=case['tenant'].id,full_name='Synthetic lessee',phone_masked='***',email_masked='***')
         checker=Account(tenant_id=case['tenant'].id,username='check_'+uuid4().hex,full_name='Synthetic checker',hashed_password='token-only-test-account')
-        session.add_all([payer,checker]);session.flush()
-        session.add(AccountRole(account_id=checker.id,site_id=case['site'].id,role='admin',building_id=None));session.commit()
+        content_director = Account(tenant_id=case['tenant'].id, username='review_'+uuid4().hex,
+                                   full_name='Synthetic content director', hashed_password='token-only-test-account')
+        session.add_all([payer,checker,content_director]);session.flush()
+        session.add_all([
+            AccountRole(account_id=checker.id, site_id=case['site'].id, role='admin', building_id=None),
+            AccountRole(account_id=maker.id, site_id=case['site'].id, role='cskh', building_id=case['building'].id),
+            AccountRole(account_id=content_director.id, site_id=case['site'].id, role='director', building_id=None),
+        ]);session.commit()
     case['auth']['checker']={'Authorization':'Bearer '+mint_session_token(case['database'],checker.id,case['settings'].auth_secret(),claims={'active_site_id':str(case['site'].id)})}
+    case['auth']['content_director'] = {'Authorization': 'Bearer ' + mint_session_token(
+        case['database'], content_director.id, case['settings'].auth_secret(), claims={'active_site_id': str(case['site'].id)})}
     return {**case,'owner':owner,'payer':payer,'checker':checker,'maker':maker}
 
 

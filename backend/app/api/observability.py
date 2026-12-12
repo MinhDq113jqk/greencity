@@ -1,9 +1,11 @@
 from app.services.sad_completion import sla_deadline
+from dataclasses import dataclass
 from datetime import UTC, datetime, time, timedelta, timezone
+from typing import Any
 from uuid import UUID
 
 from fastapi import APIRouter, Depends, Query, Request, Response
-from sqlalchemy import and_, case, func, or_, select, text
+from sqlalchemy import and_, case, func, literal, or_, select, text, union_all
 from starlette.concurrency import run_in_threadpool
 
 from app.api.assistant import consume_request_budget
@@ -15,7 +17,9 @@ from app.models.financial_control import FinanceCommand
 from app.models.building import Building
 from app.models.maintenance import MaintenanceOccurrence, MaintenancePlan
 from app.models.operations import CleaningArea, CleaningRouteStop, CleaningTask, SecurityIncident
-from app.models.service import ServiceCategory, ServiceRequest, WorkOrder
+from app.models.service import ServiceCategory, ServiceRequest, ServiceRequestAppointment, WorkOrder
+from app.models.support_call import SupportCall
+from app.models.support_chat import SupportChat
 from app.schemas.r5 import (
     AuditEventListResponse,
     AuditEventView,
@@ -24,6 +28,7 @@ from app.schemas.r5 import (
     DashboardDrillDownResponse,
     DashboardMetric,
     DashboardPreviousSnapshot,
+    DashboardSupportCareSummary,
     DashboardTrendPoint,
     DashboardView,
     DeliveryStatus,
@@ -39,6 +44,7 @@ from app.services.executive_briefing import (
 )
 from app.services.operational_control import building_scope
 from app.services.work_order_inbox import active_technical_notifications
+from app.services.repair_appointments import active_repair_appointment_notifications
 from app.services.billing_review_inbox import active_billing_review_notifications
 from app.services.finance_command_inbox import active_finance_command_notifications
 from app.services.utility_bill_alerts import UTILITY_ALERT_NOTICE, visible_utility_notices
@@ -46,6 +52,7 @@ from app.services.staff_overview import (
     OverviewPeriod, OverviewRole, StaffOverview, StaffQueue, build_staff_overview, build_staff_queue,
 )
 from app.services.staff_dispatch_queue import DispatchStaffRole, RecommendedQueue, build_recommended_queue
+from app.services.summary_cache import user_scope_cache_prefix
 
 
 router = APIRouter(tags=["R5 control and audit"])
@@ -98,9 +105,28 @@ def _dashboard_scope(context, model, building_id):
     return (*conditions, model.building_id == building_id) if building_id is not None else conditions
 
 
-def _inactive_requests_at(session, context: UserContext, as_of: datetime, request_ids: list[UUID]) -> set[UUID]:
-    if not request_ids:
-        return set()
+@dataclass(slots=True, frozen=True)
+class _LightDashboardRequest:
+    id: UUID
+    building_id: UUID | None
+    code: str | None
+    title: str | None
+    status: str
+    closed_at: datetime | None
+    sla_started_at: datetime
+    sla_duration_minutes: int
+    sla_policy_snapshot: dict[str, Any] | None
+    sla_pauses: list[dict[str, Any]] | None
+
+
+def _inactive_requests_multi(
+    session,
+    context: UserContext,
+    cutoffs: tuple[datetime, ...],
+    request_ids: list[UUID],
+) -> list[set[UUID]]:
+    if not request_ids or not cutoffs:
+        return [set() for _ in cutoffs]
     event_fields = (AuditEvent.id, AuditEvent.event_type, AuditEvent.action, AuditEvent.before_data,
                     AuditEvent.after_data, AuditEvent.created_at, AuditEvent.correlation_id)
     event_scope = context.scope_conditions(AuditEvent)
@@ -121,9 +147,11 @@ def _inactive_requests_at(session, context: UserContext, as_of: datetime, reques
     )
     history = request_events.union_all(work_events).subquery()
     events = session.execute(select(history).order_by(history.c.created_at, history.c.id)).all()
+    if not events:
+        return [set() for _ in cutoffs]
     archived = {(event.request_id, event.correlation_id) for event in events
                 if event.event_type == SERVICE_REQUEST_REOPENED}
-    inactive = set()
+    inactive_sets = [set() for _ in cutoffs]
     closed_at = {}
     for event in events:
         identifier = event.request_id
@@ -132,8 +160,9 @@ def _inactive_requests_at(session, context: UserContext, as_of: datetime, reques
         if event.event_type == SERVICE_REQUEST_REOPENED:
             start = datetime.fromisoformat(before["inactive_since"])
             end = datetime.fromisoformat(after["reopened_at"])
-            if start <= as_of < end:
-                inactive.add(identifier)
+            for idx, cutoff in enumerate(cutoffs):
+                if start <= cutoff < end:
+                    inactive_sets[idx].add(identifier)
             closed_at.pop(identifier, None)
         elif event.event_type == "ServiceRequestClosed" or (
             event.action == "confirm" and before.get("status") == "RESOLVED" and after.get("status") == "CLOSED"
@@ -147,18 +176,40 @@ def _inactive_requests_at(session, context: UserContext, as_of: datetime, reques
             # from an actual preceding close when that event is available.
             start = closed_at.pop(identifier, None)
             was_closed = event.event_type == "WorkOrderReopened" or before.get("status") == "CLOSED"
-            if was_closed and start is not None and start <= as_of < event.created_at:
-                inactive.add(identifier)
-    return inactive
+            if was_closed and start is not None:
+                for idx, cutoff in enumerate(cutoffs):
+                    if start <= cutoff < event.created_at:
+                        inactive_sets[idx].add(identifier)
+    return inactive_sets
 
 
-def _open_dashboard_requests(session, context: UserContext, as_of: datetime, building_id=None) -> list[ServiceRequest]:
-    records = session.scalars(select(ServiceRequest).where(
-        *_dashboard_scope(context, ServiceRequest, building_id),
-        ServiceRequest.sla_started_at <= as_of,
-        or_(ServiceRequest.resolved_at.is_(None), ServiceRequest.resolved_at > as_of),
-        or_(ServiceRequest.closed_at.is_(None), ServiceRequest.closed_at > as_of),
-    )).all()
+def _inactive_requests_at(session, context: UserContext, as_of: datetime, request_ids: list[UUID]) -> set[UUID]:
+    return _inactive_requests_multi(session, context, (as_of,), request_ids)[0]
+
+
+def _open_dashboard_requests(session, context: UserContext, as_of: datetime, building_id=None) -> list[_LightDashboardRequest]:
+    raw_rows = session.execute(
+        select(
+            ServiceRequest.id,
+            ServiceRequest.building_id,
+            ServiceRequest.code,
+            ServiceRequest.title,
+            ServiceRequest.status,
+            ServiceRequest.closed_at,
+            ServiceRequest.sla_started_at,
+            ServiceRequest.sla_duration_minutes,
+            ServiceRequest.sla_policy_snapshot,
+            ServiceRequest.sla_pauses,
+        ).where(
+            *_dashboard_scope(context, ServiceRequest, building_id),
+            ServiceRequest.sla_started_at <= as_of,
+            or_(ServiceRequest.resolved_at.is_(None), ServiceRequest.resolved_at > as_of),
+            or_(ServiceRequest.closed_at.is_(None), ServiceRequest.closed_at > as_of),
+        )
+    ).all()
+    if not raw_rows:
+        return []
+    records = [_LightDashboardRequest(*row) for row in raw_rows]
     inactive = _inactive_requests_at(session, context, as_of, [record.id for record in records])
     return [record for record in records if record.id not in inactive]
 
@@ -176,26 +227,128 @@ def _open_dashboard_request_count(session, context: UserContext, as_of: datetime
     return len(request_ids) - len(inactive)
 
 
-def _dashboard_requests(session, context: UserContext, as_of: datetime, building_id=None) -> list[ServiceRequest]:
+def _dashboard_requests(session, context: UserContext, as_of: datetime, building_id=None) -> list[_LightDashboardRequest]:
     # Mathematical lower bound: sla_deadline(record) >= sla_started_at + sla_duration_minutes
     # because working hours <= 24h/day and pauses only extend the deadline.
     min_elapsed_deadline = ServiceRequest.sla_started_at + func.make_interval(
         0, 0, 0, 0, 0, ServiceRequest.sla_duration_minutes,
     )
-    candidates = session.scalars(select(ServiceRequest).where(
-        *_dashboard_scope(context, ServiceRequest, building_id),
-        ServiceRequest.sla_started_at <= as_of,
-        min_elapsed_deadline <= as_of,
-        or_(ServiceRequest.resolved_at.is_(None), ServiceRequest.resolved_at > as_of),
-        or_(ServiceRequest.closed_at.is_(None), ServiceRequest.closed_at > as_of),
-    )).all()
-    if not candidates:
+    raw_rows = session.execute(
+        select(
+            ServiceRequest.id,
+            ServiceRequest.building_id,
+            ServiceRequest.code,
+            ServiceRequest.title,
+            ServiceRequest.status,
+            ServiceRequest.closed_at,
+            ServiceRequest.sla_started_at,
+            ServiceRequest.sla_duration_minutes,
+            ServiceRequest.sla_policy_snapshot,
+            ServiceRequest.sla_pauses,
+        ).where(
+            *_dashboard_scope(context, ServiceRequest, building_id),
+            ServiceRequest.sla_started_at <= as_of,
+            min_elapsed_deadline <= as_of,
+            or_(ServiceRequest.resolved_at.is_(None), ServiceRequest.resolved_at > as_of),
+            or_(ServiceRequest.closed_at.is_(None), ServiceRequest.closed_at > as_of),
+        )
+    ).all()
+    if not raw_rows:
         return []
+    candidates = [_LightDashboardRequest(*row) for row in raw_rows]
     inactive = _inactive_requests_at(session, context, as_of, [record.id for record in candidates])
     return [
         record for record in candidates
         if record.id not in inactive and sla_deadline(record, as_of=as_of) <= as_of
     ]
+
+
+def _dashboard_request_two_window_counts(
+    session,
+    context: UserContext,
+    as_of: datetime,
+    previous_as_of: datetime,
+    building_id=None,
+) -> tuple[int, int, int, int]:
+    """Single-pass lightweight computation of (sla_overdue_curr, open_curr, sla_overdue_prev, open_prev)."""
+    rows = session.execute(
+        select(
+            ServiceRequest.id,
+            ServiceRequest.status,
+            ServiceRequest.resolved_at,
+            ServiceRequest.closed_at,
+            ServiceRequest.sla_started_at,
+            ServiceRequest.sla_duration_minutes,
+            ServiceRequest.sla_policy_snapshot,
+            ServiceRequest.sla_pauses,
+        ).where(
+            *_dashboard_scope(context, ServiceRequest, building_id),
+            ServiceRequest.sla_started_at <= as_of,
+            or_(ServiceRequest.resolved_at.is_(None), ServiceRequest.resolved_at > previous_as_of),
+            or_(ServiceRequest.closed_at.is_(None), ServiceRequest.closed_at > previous_as_of),
+        )
+    ).all()
+    if not rows:
+        return 0, 0, 0, 0
+
+    all_ids = [r[0] for r in rows]
+    inactive_curr, inactive_prev = _inactive_requests_multi(session, context, (as_of, previous_as_of), all_ids)
+
+    open_curr = 0
+    overdue_curr = 0
+    open_prev = 0
+    overdue_prev = 0
+
+    for req_id, st, resolved_at, closed_at, started_at, dur_mins, pol, pauses in rows:
+        min_deadline = started_at + timedelta(minutes=dur_mins)
+        light_rec: _LightDashboardRequest | None = None
+
+        # Current cutoff (as_of)
+        if (
+            (resolved_at is None or resolved_at > as_of)
+            and (closed_at is None or closed_at > as_of)
+            and req_id not in inactive_curr
+        ):
+            open_curr += 1
+            if min_deadline <= as_of:
+                if not pauses and not pol:
+                    overdue_curr += 1
+                else:
+                    light_rec = _LightDashboardRequest(
+                        req_id, None, None, None, st, closed_at, started_at, dur_mins, pol, pauses
+                    )
+                    if sla_deadline(light_rec, as_of=as_of) <= as_of:
+                        overdue_curr += 1
+
+        # Previous cutoff (previous_as_of); resolved_at > previous_as_of and closed_at > previous_as_of hold via SQL WHERE
+        if started_at <= previous_as_of and req_id not in inactive_prev:
+            open_prev += 1
+            if min_deadline <= previous_as_of:
+                if not pauses and not pol:
+                    overdue_prev += 1
+                else:
+                    if light_rec is None:
+                        light_rec = _LightDashboardRequest(
+                            req_id, None, None, None, st, closed_at, started_at, dur_mins, pol, pauses
+                        )
+                    if sla_deadline(light_rec, as_of=previous_as_of) <= previous_as_of:
+                        overdue_prev += 1
+
+    return overdue_curr, open_curr, overdue_prev, open_prev
+
+
+def _dashboard_request_window_counts(
+    session,
+    context: UserContext,
+    as_of: datetime,
+    previous_as_of: datetime,
+    building_id=None,
+) -> tuple[int, int, int]:
+    """Single-pass lightweight computation of (sla_overdue_count, open_request_count, prev_sla_overdue)."""
+    overdue_curr, open_curr, overdue_prev, _ = _dashboard_request_two_window_counts(
+        session, context, as_of, previous_as_of, building_id,
+    )
+    return overdue_curr, open_curr, overdue_prev
 
 
 def _dashboard_maintenance_query(context: UserContext, as_of: datetime, building_id=None):
@@ -414,23 +567,32 @@ def _dashboard_debt_pair_summary(
     return int(curr_vnd or 0), int(curr_count or 0), int(prev_vnd or 0)
 
 
-def _dashboard_overdue_invoices_query(context: UserContext, as_of: datetime, building_id=None):
-    cutoff_date = as_of.astimezone(VN_DASHBOARD_TZ).date()
-    allocated = (
-        select(func.coalesce(func.sum(PaymentAllocation.amount_vnd), 0))
+def _overdue_invoice_allocations_subquery(context: UserContext, as_of: datetime):
+    return (
+        select(
+            PaymentAllocation.billing_invoice_id.label("billing_invoice_id"),
+            func.sum(PaymentAllocation.amount_vnd).label("allocated_vnd"),
+        )
         .select_from(PaymentAllocation)
         .join(Payment, Payment.id == PaymentAllocation.payment_id)
         .where(
-            PaymentAllocation.billing_invoice_id == BillingInvoice.id,
+            *context.scope_conditions(PaymentAllocation),
             PaymentAllocation.created_at <= as_of,
             Payment.status != "REVERSED",
         )
-        .correlate(BillingInvoice)
-        .scalar_subquery()
+        .group_by(PaymentAllocation.billing_invoice_id)
+        .subquery()
     )
+
+
+def _dashboard_overdue_invoices_query(context: UserContext, as_of: datetime, building_id=None):
+    cutoff_date = as_of.astimezone(VN_DASHBOARD_TZ).date()
+    alloc_sub = _overdue_invoice_allocations_subquery(context, as_of)
+    allocated = func.coalesce(alloc_sub.c.allocated_vnd, 0)
     unpaid_vnd = (BillingInvoice.total_vnd - allocated).label("unpaid_vnd")
     return (
         select(BillingInvoice, unpaid_vnd)
+        .outerjoin(alloc_sub, alloc_sub.c.billing_invoice_id == BillingInvoice.id)
         .where(
             *_dashboard_scope(context, BillingInvoice, building_id),
             BillingInvoice.created_at <= as_of,
@@ -449,9 +611,27 @@ def _dashboard_overdue_invoices_query(context: UserContext, as_of: datetime, bui
 def _dashboard_overdue_invoices_summary(
     session, context: UserContext, as_of: datetime, building_id=None,
 ) -> tuple[int, int]:
-    sub = _dashboard_overdue_invoices_query(context, as_of, building_id).order_by(None).subquery()
+    cutoff_date = as_of.astimezone(VN_DASHBOARD_TZ).date()
+    alloc_sub = _overdue_invoice_allocations_subquery(context, as_of)
+    allocated = func.coalesce(alloc_sub.c.allocated_vnd, 0)
     total_vnd, inv_count = session.execute(
-        select(func.coalesce(func.sum(sub.c.unpaid_vnd), 0), func.count()).select_from(sub)
+        select(
+            func.coalesce(func.sum(BillingInvoice.total_vnd - allocated), 0),
+            func.count(BillingInvoice.id),
+        )
+        .select_from(BillingInvoice)
+        .outerjoin(alloc_sub, alloc_sub.c.billing_invoice_id == BillingInvoice.id)
+        .where(
+            *_dashboard_scope(context, BillingInvoice, building_id),
+            BillingInvoice.created_at <= as_of,
+            BillingInvoice.status != "DRAFT",
+            or_(BillingInvoice.voided_at.is_(None), BillingInvoice.voided_at > as_of),
+            BillingInvoice.issued_on.is_not(None),
+            BillingInvoice.issued_on <= cutoff_date,
+            BillingInvoice.due_on.is_not(None),
+            BillingInvoice.due_on < cutoff_date,
+            BillingInvoice.total_vnd > allocated,
+        )
     ).one()
     return int(total_vnd or 0), int(inv_count or 0)
 
@@ -468,19 +648,19 @@ def _dashboard_7d_trend(
     window_start = datetime.combine(days[0], time.min, tzinfo=VN_DASHBOARD_TZ).astimezone(UTC)
 
     opened_day = _vn_day_expr(ServiceRequest.created_at)
-    opened_map = dict(session.execute(
-        select(opened_day, func.count(ServiceRequest.id))
+    b_opened = (
+        select(literal("opened").label("kind"), opened_day.label("day"), func.count(ServiceRequest.id).label("cnt"))
         .where(
             *_dashboard_scope(context, ServiceRequest, building_id),
             ServiceRequest.created_at >= window_start,
             ServiceRequest.created_at <= as_of,
         )
         .group_by(opened_day)
-    ).all())
+    )
 
     resolved_day = _vn_day_expr(ServiceRequest.resolved_at)
-    resolved_map = dict(session.execute(
-        select(resolved_day, func.count(ServiceRequest.id))
+    b_resolved = (
+        select(literal("resolved").label("kind"), resolved_day.label("day"), func.count(ServiceRequest.id).label("cnt"))
         .where(
             *_dashboard_scope(context, ServiceRequest, building_id),
             ServiceRequest.created_at <= as_of,
@@ -489,11 +669,11 @@ def _dashboard_7d_trend(
             ServiceRequest.resolved_at <= as_of,
         )
         .group_by(resolved_day)
-    ).all())
+    )
 
     incident_day = _vn_day_expr(SecurityIncident.occurred_at)
-    incident_map = dict(session.execute(
-        select(incident_day, func.count(SecurityIncident.id))
+    b_incident = (
+        select(literal("incident").label("kind"), incident_day.label("day"), func.count(SecurityIncident.id).label("cnt"))
         .where(
             *_dashboard_scope(context, SecurityIncident, building_id),
             SecurityIncident.created_at <= as_of,
@@ -501,26 +681,145 @@ def _dashboard_7d_trend(
             SecurityIncident.occurred_at <= as_of,
         )
         .group_by(incident_day)
-    ).all())
+    )
 
     rework_day = _vn_day_expr(CleaningTask.submitted_at)
-    rework_map = dict(session.execute(
+    b_rework = (
         _cleaning_rework_query(context, as_of, building_id)
         .where(CleaningTask.submitted_at >= window_start)
-        .with_only_columns(rework_day, func.count(CleaningTask.id))
+        .with_only_columns(literal("rework").label("kind"), rework_day.label("day"), func.count(CleaningTask.id).label("cnt"))
         .group_by(rework_day)
-    ).all())
+    )
+
+    maps: dict[str, dict] = {"opened": {}, "resolved": {}, "incident": {}, "rework": {}}
+    for kind, day_val, cnt_val in session.execute(union_all(b_opened, b_resolved, b_incident, b_rework)):
+        maps[kind][day_val] = int(cnt_val or 0)
 
     return [
         DashboardTrendPoint(
             date=day,
-            requests_opened=int(opened_map.get(day, 0) or 0),
-            requests_resolved=int(resolved_map.get(day, 0) or 0),
-            incidents_opened=int(incident_map.get(day, 0) or 0),
-            cleaning_reworks=int(rework_map.get(day, 0) or 0),
+            requests_opened=maps["opened"].get(day, 0),
+            requests_resolved=maps["resolved"].get(day, 0),
+            incidents_opened=maps["incident"].get(day, 0),
+            cleaning_reworks=maps["rework"].get(day, 0),
         )
         for day in days
     ]
+
+
+def _dashboard_support_care_summary(
+    session,
+    context: UserContext,
+    as_of: datetime,
+    building_id=None,
+    window_days: int = 30,
+) -> DashboardSupportCareSummary:
+    window_start = as_of - timedelta(days=window_days)
+    in_window = and_(SupportChat.created_at >= window_start, SupportChat.created_at <= as_of)
+    open_at_cutoff = and_(
+        SupportChat.created_at <= as_of,
+        or_(SupportChat.closed_at.is_(None), SupportChat.closed_at > as_of),
+    )
+    closed_in_window = and_(in_window, SupportChat.closed_at.is_not(None), SupportChat.closed_at <= as_of)
+    converted_in_window = and_(in_window, SupportChat.linked_service_request_id.is_not(None))
+    replied_in_window = and_(
+        in_window,
+        SupportChat.first_staff_reply_at.is_not(None),
+        SupportChat.first_staff_reply_at <= as_of,
+    )
+    csat_in_window = and_(
+        SupportChat.csat_score.is_not(None),
+        SupportChat.csat_submitted_at.is_not(None),
+        SupportChat.csat_submitted_at >= window_start,
+        SupportChat.csat_submitted_at <= as_of,
+    )
+    reply_minutes = func.greatest(
+        0.0,
+        func.extract("epoch", SupportChat.first_staff_reply_at - SupportChat.created_at) / 60.0,
+    )
+    chat_row = session.execute(
+        select(
+            func.count(SupportChat.id).filter(in_window),
+            func.count(SupportChat.id).filter(open_at_cutoff),
+            func.count(SupportChat.id).filter(closed_in_window),
+            func.avg(reply_minutes).filter(replied_in_window),
+            func.count(SupportChat.id).filter(converted_in_window),
+            func.count(SupportChat.id).filter(csat_in_window),
+            func.avg(SupportChat.csat_score).filter(csat_in_window),
+        ).where(
+            *_dashboard_scope(context, SupportChat, building_id),
+            SupportChat.created_at <= as_of,
+        )
+    ).one()
+    total_chats = int(chat_row[0] or 0)
+    open_chats = int(chat_row[1] or 0)
+    closed_chats = int(chat_row[2] or 0)
+    avg_first_response = round(float(chat_row[3]), 1) if chat_row[3] is not None else None
+    converted_requests = int(chat_row[4] or 0)
+    csat_count = int(chat_row[5] or 0)
+    avg_csat = round(float(chat_row[6]), 2) if chat_row[6] is not None else None
+    conversion_rate_pct = round((converted_requests * 100.0) / total_chats, 1) if total_chats > 0 else None
+
+    call_row = session.execute(
+        select(
+            func.count(SupportCall.id),
+            func.count(SupportCall.id).filter(
+                and_(
+                    SupportCall.end_reason == "missed",
+                    or_(SupportCall.ended_at.is_(None), SupportCall.ended_at <= as_of),
+                )
+            ),
+        )
+        .select_from(SupportCall)
+        .join(
+            SupportChat,
+            and_(
+                SupportChat.id == SupportCall.chat_id,
+                SupportChat.tenant_id == SupportCall.tenant_id,
+                SupportChat.site_id == SupportCall.site_id,
+            ),
+        )
+        .where(
+            *_dashboard_scope(context, SupportChat, building_id),
+            SupportCall.created_at >= window_start,
+            SupportCall.created_at <= as_of,
+        )
+    ).one()
+    total_calls = int(call_row[0] or 0)
+    missed_calls = int(call_row[1] or 0)
+
+    appt_row = session.execute(
+        select(
+            func.count(ServiceRequestAppointment.id).filter(
+                and_(
+                    ServiceRequestAppointment.status == "CONFIRMED",
+                    ServiceRequestAppointment.created_at >= window_start,
+                )
+            ),
+            func.count(ServiceRequestAppointment.id).filter(
+                ServiceRequestAppointment.status.in_(("PROPOSED", "RESCHEDULE_REQUESTED"))
+            ),
+        ).where(
+            *_dashboard_scope(context, ServiceRequestAppointment, building_id),
+            ServiceRequestAppointment.created_at <= as_of,
+        )
+    ).one()
+
+    return DashboardSupportCareSummary(
+        window_days=window_days,
+        total_chats=total_chats,
+        open_chats=open_chats,
+        closed_chats=closed_chats,
+        avg_first_response_minutes=avg_first_response,
+        converted_request_count=converted_requests,
+        conversion_rate_pct=conversion_rate_pct,
+        total_calls=total_calls,
+        missed_calls=missed_calls,
+        csat_count=csat_count,
+        avg_csat_score=avg_csat,
+        confirmed_appointments_count=int(appt_row[0] or 0),
+        pending_appointments_count=int(appt_row[1] or 0),
+    )
 
 
 def _paginate_select(session, stmt, offset: int, page_size: int) -> tuple[int, list]:
@@ -580,8 +879,25 @@ def get_staff_overview(
     building_id: UUID | None = None,
     current_user: UserContext = Depends(get_current_user_context),
 ):
+    current_user.assert_role(role)
+    current_user.assert_active_site()
+    ttl = request.app.state.settings.summary_cache_ttl_seconds
+    cache = getattr(request.app.state, "summary_cache", None)
+    cache_key = None
+    if ttl > 0 and cache is not None:
+        cache_key = (
+            "staff_overview",
+            *user_scope_cache_prefix(current_user),
+            role,
+            int(period),
+            chart_only,
+            str(building_id) if building_id else "",
+        )
+        cached = cache.get(cache_key)
+        if cached is not None:
+            return cached
     with request.app.state.database.get_session() as session:
-        return build_staff_overview(
+        result = build_staff_overview(
             session,
             current_user,
             role,
@@ -590,6 +906,9 @@ def get_staff_overview(
             chart_only=chart_only,
             building_id=building_id,
         )
+    if ttl > 0 and cache is not None and cache_key is not None:
+        cache.set(cache_key, result, ttl)
+    return result
 
 
 @router.get("/staff/overview/queues/{key}", response_model=StaffQueue)
@@ -634,17 +953,31 @@ def get_dashboard(
     """Read-only R5 CAP-BI summary; all values share the same cutoff."""
     current_user.assert_role(*DASHBOARD_READ_ROLES)
     as_of = _as_of_utc(as_of)
+    ttl = request.app.state.settings.summary_cache_ttl_seconds
+    cache = getattr(request.app.state, "summary_cache", None)
+    cache_key = None
+    if ttl > 0 and cache is not None:
+        cache_key = (
+            "dashboard",
+            *user_scope_cache_prefix(current_user),
+            str(building_id) if building_id else "",
+            include_context,
+            as_of.isoformat(),
+        )
+        cached = cache.get(cache_key)
+        if cached is not None:
+            return cached
     with request.app.state.database.get_session() as session:
         if building_id is not None:
             building_scope(session, current_user, building_id, DASHBOARD_READ_ROLES)
-        sla_overdue_count = len(_dashboard_requests(session, current_user, as_of, building_id))
 
         if not include_context:
+            sla_overdue_count = len(_dashboard_requests(session, current_user, as_of, building_id))
             maintenance_due_count = _dashboard_maintenance_count(session, current_user, as_of, building_id)
             cleaning_rework_count = _dashboard_cleaning_count(session, current_user, as_of, building_id)
             open_incident_count, _ = _dashboard_incidents_counts(session, current_user, as_of, building_id)
             ar_debt_vnd, _ = _dashboard_debt_summary(session, current_user, as_of, building_id)
-            return DashboardView(
+            result = DashboardView(
                 as_of=as_of,
                 sla_overdue_count=sla_overdue_count,
                 maintenance_due_count=maintenance_due_count,
@@ -653,10 +986,14 @@ def get_dashboard(
                 ar_debt_vnd=ar_debt_vnd,
                 building_id=building_id,
             )
+            if ttl > 0 and cache is not None and cache_key is not None:
+                cache.set(cache_key, result, ttl)
+            return result
 
         previous_as_of = as_of - timedelta(days=7)
-        open_request_count = _open_dashboard_request_count(session, current_user, as_of, building_id)
-        prev_sla_overdue = len(_dashboard_requests(session, current_user, previous_as_of, building_id))
+        sla_overdue_count, open_request_count, prev_sla_overdue = _dashboard_request_window_counts(
+            session, current_user, as_of, previous_as_of, building_id,
+        )
         maintenance_due_count, prev_maintenance = _dashboard_maintenance_pair_counts(
             session, current_user, as_of, previous_as_of, building_id,
         )
@@ -673,6 +1010,7 @@ def get_dashboard(
             session, current_user, as_of, building_id,
         )
         trend = _dashboard_7d_trend(session, current_user, as_of, building_id)
+        support_care = _dashboard_support_care_summary(session, current_user, as_of, building_id)
         site_id = current_user.assert_active_site()
         building_rows = session.scalars(select(Building).where(Building.site_id == site_id).order_by(Building.code, Building.id))
         buildings = [
@@ -681,7 +1019,7 @@ def get_dashboard(
             if current_user.matching_grants(DASHBOARD_READ_ROLES, row.id)
         ]
 
-        return DashboardView(
+        result = DashboardView(
             as_of=as_of,
             building_id=building_id,
             sla_overdue_count=sla_overdue_count,
@@ -704,7 +1042,11 @@ def get_dashboard(
             overdue_invoice_count=overdue_invoice_count,
             buildings=buildings,
             trend=trend,
+            support_care=support_care,
         )
+    if ttl > 0 and cache is not None and cache_key is not None:
+        cache.set(cache_key, result, ttl)
+    return result
 
 
 @router.get("/dashboard/drill-down/{metric}", response_model=DashboardDrillDownResponse, response_model_exclude_none=True)
@@ -737,14 +1079,15 @@ def get_dashboard_drill_down(
             paged_items = all_items[offset:offset + page_size]
         elif metric == "sla_overdue_rate":
             records = _open_dashboard_requests(session, current_user, as_of, building_id)
-            numerator = str(sum(sla_deadline(record, as_of=as_of) <= as_of for record in records))
-            denominator = str(len(records))
+            record_deadlines = [(record, sla_deadline(record, as_of=as_of)) for record in records]
+            numerator = str(sum(dl <= as_of for _, dl in record_deadlines))
+            denominator = str(len(record_deadlines))
             all_items = [DashboardDrillDownItem(
                 metric=metric, resource_type="ServiceRequest", resource_id=record.id, building_id=record.building_id,
                 reference=record.code, title=record.title,
-                status="OVERDUE" if sla_deadline(record, as_of=as_of) <= as_of else "WITHIN_LIMIT",
-                occurred_at=sla_deadline(record, as_of=as_of),
-            ) for record in records]
+                status="OVERDUE" if dl <= as_of else "WITHIN_LIMIT",
+                occurred_at=dl,
+            ) for record, dl in record_deadlines]
             total = len(all_items)
             paged_items = all_items[offset:offset + page_size]
         elif metric == "weekly_request_increase":
@@ -872,22 +1215,64 @@ def get_briefing_options(request: Request, response: Response,
     return BriefOptions(enabled=enabled, current_week_start=current_week(datetime.now(UTC)), buildings=buildings)
 
 
-def _brief_counts(session, context, cutoff, building_id):
+def _brief_weekly_window_counts(session, context, cutoff, building_id):
     task_reworks = _weekly_cleaning_task_rework(context, cutoff, building_id)
     request_reworks = _weekly_cleaning_request_rework(context, cutoff, building_id)
+    recovery = list(_weekly_debt_recovery(session, context, cutoff, building_id))
+    return {
+        "weekly_cleaning_task_rework": session.scalar(select(func.count()).select_from(task_reworks.subquery())),
+        "weekly_cleaning_request_rework": session.scalar(select(func.count()).select_from(request_reworks.subquery())),
+        "weekly_high_incidents": session.scalar(
+            select(func.count()).select_from(_weekly_high_incidents(context, cutoff, building_id).subquery())
+        ),
+        "weekly_debt_recovery": _ratio_basis_points(sum(row[1] for row in recovery), sum(row[2] for row in recovery)),
+    }
+
+
+def _brief_pair_counts(session, context, cutoff, previous_cutoff, building_id):
+    curr_overdue, curr_open, prev_overdue, prev_open = _dashboard_request_two_window_counts(
+        session, context, cutoff, previous_cutoff, building_id,
+    )
+    curr_maint, prev_maint = _dashboard_maintenance_pair_counts(
+        session, context, cutoff, previous_cutoff, building_id,
+    )
+    curr_inc, _, prev_inc = _dashboard_incidents_pair_counts(
+        session, context, cutoff, previous_cutoff, building_id,
+    )
+    curr_debt, _, prev_debt = _dashboard_debt_pair_summary(
+        session, context, cutoff, previous_cutoff, building_id,
+    )
+    curr_weekly = _brief_weekly_window_counts(session, context, cutoff, building_id)
+    prev_weekly = _brief_weekly_window_counts(session, context, previous_cutoff, building_id)
+    current = {
+        "sla_overdue": curr_overdue,
+        "sla_overdue_rate": _ratio_basis_points(curr_overdue, curr_open),
+        "maintenance_due": curr_maint,
+        "open_incidents": curr_inc,
+        "ar_debt": curr_debt,
+        **curr_weekly,
+    }
+    previous = {
+        "sla_overdue": prev_overdue,
+        "sla_overdue_rate": _ratio_basis_points(prev_overdue, prev_open),
+        "maintenance_due": prev_maint,
+        "open_incidents": prev_inc,
+        "ar_debt": prev_debt,
+        **prev_weekly,
+    }
+    return current, previous
+
+
+def _brief_counts(session, context, cutoff, building_id):
     open_requests = _open_dashboard_requests(session, context, cutoff, building_id)
     overdue = sum(sla_deadline(record, as_of=cutoff) <= cutoff for record in open_requests)
-    recovery = list(_weekly_debt_recovery(session, context, cutoff, building_id))
     return {
         "sla_overdue": overdue,
         "sla_overdue_rate": _ratio_basis_points(overdue, len(open_requests)),
         "maintenance_due": _dashboard_maintenance_count(session, context, cutoff, building_id),
         "open_incidents": _dashboard_incidents_counts(session, context, cutoff, building_id)[0],
         "ar_debt": _dashboard_debt_summary(session, context, cutoff, building_id)[0],
-        "weekly_cleaning_task_rework": session.scalar(select(func.count()).select_from(task_reworks.subquery())),
-        "weekly_cleaning_request_rework": session.scalar(select(func.count()).select_from(request_reworks.subquery())),
-        "weekly_high_incidents": session.scalar(select(func.count()).select_from(_weekly_high_incidents(context, cutoff, building_id).subquery())),
-        "weekly_debt_recovery": _ratio_basis_points(sum(row[1] for row in recovery), sum(row[2] for row in recovery)),
+        **_brief_weekly_window_counts(session, context, cutoff, building_id),
     }
 
 
@@ -906,8 +1291,7 @@ async def generate_executive_brief(
             building = building_scope(session, current_user, body.building_id, DASHBOARD_READ_ROLES)
             if not request.app.state.settings.ai_executive_brief_enabled:
                 raise AppError("ERR-BRIEF-DISABLED", "Tính năng bản tin điều hành chưa được bật.", 503)
-            current = _brief_counts(session, current_user, cutoff, building.id)
-            previous = _brief_counts(session, current_user, previous_cutoff, building.id)
+            current, previous = _brief_pair_counts(session, current_user, cutoff, previous_cutoff, building.id)
             this_week = _category_counts(session, current_user, cutoff, building.id)
             last_week = _category_counts(session, current_user, previous_cutoff, building.id)
             winner = min((identifier for identifier, count in this_week.items() if count > last_week.get(identifier, 0)),
@@ -1000,6 +1384,7 @@ def list_notifications(
     request: Request,
     include_read: bool = False,
     as_of: datetime | None = Query(default=None),
+    limit: int = Query(default=100, ge=1, le=200),
     current_user: UserContext = Depends(get_current_user_context),
 ):
     if as_of is not None:
@@ -1016,7 +1401,7 @@ def list_notifications(
             statement = statement.where(NotificationReadModel.created_at <= as_of)
         records = session.scalars(statement.order_by(
             NotificationReadModel.created_at.desc(), NotificationReadModel.id.desc(),
-        )).all()
+        ).limit(limit)).all()
         from app.services.resident_portal import resident as is_pure_resident
         if is_pure_resident(current_user):
             from app.api.resident_notifications import FOLLOWUP_CODES, _visible_followup_request_ids
@@ -1028,6 +1413,7 @@ def list_notifications(
             ]
         utility = visible_utility_notices(session, current_user, records)
         active = (active_technical_notifications(session, current_user, records)
+                  | active_repair_appointment_notifications(session, current_user, records)
                   | active_billing_review_notifications(session, current_user, records)
                   | active_finance_command_notifications(session, current_user, records))
         return NotificationListResponse(items=[

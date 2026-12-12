@@ -230,11 +230,11 @@ async function openAs(browser, role) {
     check('technical lead creates Asset through the scoped API with a generated code', asset?.building_id === buildingId && asset?.code === 'AST-PUMP-0001');
     await lead.page.getByLabel('Mã kế hoạch').fill('PUMP-MONTHLY');
     await lead.page.getByLabel('Tên kế hoạch').fill('Kiểm tra bơm nước');
-    await lead.page.getByRole('button', { name: 'Tạo Maintenance Plan' }).click();
-    await lead.page.getByText('Đã tạo Maintenance Plan.', { exact: true }).waitFor();
+    await lead.page.getByRole('button', { name: 'Tạo kế hoạch bảo trì' }).click();
+    await lead.page.getByText('Đã tạo kế hoạch bảo trì.', { exact: true }).waitFor();
     check('Maintenance Plan is saved with checklist and next due date', plan?.asset_id === assetId && plan.checklist_template.length === 3);
-    await lead.page.getByRole('button', { name: 'Chạy scheduler' }).click();
-    await lead.page.getByText('Đã chạy scheduler; occurrence và phiếu giao việc đã được đọc lại từ máy chủ.', { exact: true }).waitFor();
+    await lead.page.getByRole('button', { name: 'Tạo lịch bảo trì tự động' }).click();
+    await lead.page.getByText('Đã tạo lịch bảo trì tự động và cập nhật lại danh sách phiếu giao việc.', { exact: true }).waitFor();
     check('scheduler creates one occurrence linked to a Work Order', occurrence?.work_order_id === workOrderId);
     workOrder.maintenance_deferred_until = '2099-01-01T04:00:00Z';
     await lead.page.getByRole('button', { name: 'Mở phiếu giao việc' }).click();

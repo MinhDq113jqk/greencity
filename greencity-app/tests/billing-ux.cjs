@@ -399,6 +399,7 @@ function invoiceFor(run) {
     await financeNav.getByRole('button', { name: 'Hóa đơn và công nợ', exact: true }).click();
     await lookup.getByRole('heading', { name: `Biên lai ${lookupReceipt.receipt_number}` }).waitFor();
     await page.setViewportSize({ width: 390, height: 844 });
+    assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), true);
     check('the retained lookup results fit a narrow viewport', await lookup.evaluate(element => element.scrollWidth <= element.clientWidth));
     await page.setViewportSize({ width: 1440, height: 900 });
     await lookup.scrollIntoViewIfNeeded();

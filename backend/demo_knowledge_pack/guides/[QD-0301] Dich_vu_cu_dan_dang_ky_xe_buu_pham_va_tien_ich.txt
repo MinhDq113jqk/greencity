@@ -1,0 +1,13 @@
+# [QD-0301] Quy định dịch vụ cư dân, gửi xe, bưu phẩm và đặt tiện ích
+Điều 1 Đăng ký tài khoản cư dân và liên kết căn hộ
+Cư dân mới mở chức năng Đăng ký cư dân, điền khu đô thị, tòa nhà, căn hộ cùng họ tên, ngày sinh, giấy tờ định danh và số điện thoại hoặc dùng mã liên kết căn hộ do chủ sở hữu cấp. Tài khoản chỉ đăng nhập được sau khi hồ sơ được duyệt và kích hoạt thành công; nếu đã có tài khoản GreenCity thì gửi yêu cầu Liên kết căn hộ thay vì tạo tài khoản mới.
+Điều 2 Ủy quyền cư trú và phạm vi hiệu lực
+Hồ sơ ủy quyền phải ghi rõ căn hộ, người nhận ủy quyền, nhóm quyền được phép thực hiện và thời hạn hiệu lực. Khi ủy quyền hết hạn hoặc bị chủ sở hữu thu hồi, quyền thao tác thay mặt căn hộ chấm dứt ngay tại thời điểm kiểm tra trên hệ thống.
+Điều 3 Biểu phí gửi xe tháng và cấp lại thẻ xe
+Biểu giá trông giữ xe ô tô định kỳ là 1.200.000 đồng mỗi tháng cho một xe và phí gửi xe máy là 80.000 đồng mỗi tháng cho một xe. Khi mất thẻ gửi xe, cư dân phải báo khóa thẻ ngay với bộ phận an ninh bãi xe và nộp lệ phí cấp lại thẻ mới là 50.000 đồng mỗi thẻ.
+Điều 4 Nhận bưu phẩm tại quầy và ủy quyền nhận hộ
+Khi nhận bưu phẩm tại quầy lễ tân, cư dân chỉ cung cấp mã nhận hàng tại bước xác minh chính thức; người nhận hộ bắt buộc có hồ sơ ủy quyền còn hiệu lực. Bưu phẩm lưu quá 14 ngày chưa nhận sẽ được chuyển sang danh sách bưu phẩm tồn quá hạn để thông báo nhắc lần cuối.
+Điều 5 Đặt tiện ích chung, tiền cọc và hoàn cọc khi hủy lịch
+Cư dân đặt sân thể thao hoặc phòng sinh hoạt chung trên Cổng Cư dân và hoàn tất khoản tiền cọc giữ chỗ 300.000 đồng trước thời hạn giữ suất. Nếu cư dân hủy lịch trước tối thiểu 24 giờ so với giờ bắt đầu hoặc Ban Quản lý tạm đóng tiện ích để bảo trì đột xuất, khoản tiền cọc 300.000 đồng được đối chiếu hoàn trả đầy đủ.
+Điều 6 Đăng ký vận chuyển đồ cồng kềnh bằng thang hàng
+Khi vận chuyển đồ nội thất lớn như tủ lạnh, máy giặt hoặc sofa, cư dân phải đăng ký trước tối thiểu 12 giờ để được bố trí thang hàng chuyên dụng và lót bảo vệ sảnh trong khung giờ từ 08:30 đến 11:30 hoặc từ 13:30 đến 16:30.

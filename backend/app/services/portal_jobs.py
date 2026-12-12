@@ -26,7 +26,11 @@ def tick(session, context, request, *, limit=100, cutoff=None, target=None):
     if cutoff:
         business_date = lambda: now.astimezone(timezone(timedelta(hours=7))).date()
     lifecycle_date = business_date if cutoff else date.today
-    counts = {'asset_outages': 0, 'profiles': 0, 'content': 0, 'credentials': 0, 'vehicles': 0, 'bookings': 0, 'enrollments': 0, 'payments': 0}
+    counts = {
+        'asset_outages': 0, 'profiles': 0, 'content': 0, 'credentials': 0,
+        'vehicles': 0, 'bookings': 0, 'enrollments': 0, 'payments': 0,
+        'appointment_reminders': 0,
+    }
     lock_key = int.from_bytes(hashlib.sha256(f'portal-jobs:{context.tenant_id}:{context.assert_active_site()}'.encode()).digest()[:8], 'big', signed=True)
     session.execute(select(func.pg_advisory_xact_lock(lock_key)))
     def rows(model, *conditions, order=()):
@@ -153,5 +157,17 @@ def tick(session, context, request, *, limit=100, cutoff=None, target=None):
         if not eligible(row, 'finance'):
             row.status = 'ENDED'; row.version += 1; counts['enrollments'] += 1
             end_fee_source(session, 'SERVICE', row.id); notify(row, 'Kết thúc dịch vụ', 'Tư cách đăng ký đã kết thúc.')
+    if target is None:
+        from app.services.repair_appointments import dispatch_due_appointment_reminders
+        settings = getattr(getattr(request, 'app', None), 'state', None)
+        lead_minutes = getattr(getattr(settings, 'settings', None), 'appointment_reminder_lead_minutes', 60)
+        counts['appointment_reminders'] = dispatch_due_appointment_reminders(
+            session,
+            now=now,
+            lead_minutes=lead_minutes,
+            context=context,
+            request=request,
+            limit=limit,
+        )
     session.flush()
     return counts

@@ -1,0 +1,9 @@
+# [SOP-0601] Quy trình bảo trì, sửa chữa căn hộ, nghiệm thu hoàn cọc và xử lý sự cố khẩn
+Điều 1 Đăng ký thi công sửa chữa căn hộ và khung giờ gây tiếng ồn
+Các hạng mục cải tạo hoặc sửa chữa căn hộ có phát sinh tiếng ồn như khoan tường, đục gạch, cắt kim loại hoặc lắp đặt hệ thống cơ điện phải đăng ký hồ sơ trước tối thiểu 03 ngày làm việc để Trưởng kỹ thuật thẩm định. Việc thi công có tiếng ồn chỉ được phép thực hiện từ thứ Hai đến thứ Sáu trong hai khung giờ sáng từ 08:00 đến 11:30 và chiều từ 13:30 đến 17:00; nghiêm cấm khoan đục vào thứ Bảy, Chủ nhật và ngày lễ.
+Điều 2 Tiền cọc thi công căn hộ và điều kiện nghiệm thu hoàn cọc
+Chủ căn hộ thực hiện cải tạo nội thất phải ký quỹ khoản tiền cọc thi công căn hộ là 5.000.000 đồng trước khi nhận giấy phép ra vào cho nhà thầu. Sau khi hoàn thành, bộ phận Kỹ thuật kiểm tra hiện trạng hành lang, thang hàng và hệ thống PCCC; khi biên bản nghiệm thu xác nhận không còn hư hại tồn đọng và nhà thầu đã hoàn trả đủ thẻ ra vào, Kế toán thực hiện hoàn trả tiền cọc trong vòng 05 ngày làm việc.
+Điều 3 Tiếp nhận phản ánh kỹ thuật và đề nghị kiểm tra lại kết quả
+Cư dân gửi phản ánh sự cố kỹ thuật hoặc vệ sinh trên Cổng Cư dân kèm mô tả vị trí và hình ảnh hiện trường; thời hạn SLA đối với sự cố khẩn cấp rò rỉ nước lớn hoặc chập điện căn hộ là 120 phút. Nếu phiếu yêu cầu đã đóng nhưng sự cố cũ vẫn tái diễn tại đúng vị trí đó, cư dân mở lại hồ sơ gốc và bấm chọn Vẫn còn sự cố kèm ảnh chụp mới để bộ phận Chăm sóc khách hàng điều phối kiểm tra lại.
+Điều 4 Ứng phó sự cố khẩn cấp cháy nổ, rò khí gas và kẹt thang máy
+Khi phát hiện khói lửa, mùi khí gas nồng nặc hoặc người mắc kẹt trong thang máy, cư dân phải nhấn nút cảnh báo gần nhất và gọi ngay đường dây trực khẩn cấp 24/7 của Trung tâm An ninh tòa nhà, tuyệt đối không sử dụng thang máy khi có báo động cháy.

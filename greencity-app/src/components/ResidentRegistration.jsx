@@ -38,17 +38,8 @@ const nextSteps = {
   LINKED: 'Mở cổng cư dân và chọn căn hộ vừa liên kết. Đăng nhập lại nếu căn hộ chưa xuất hiện.',
 };
 
-export function initialApartmentLink() {
-  const fragment = globalThis.location?.hash || '';
-  return fragment.startsWith(apartmentLinkPrefix)
-    ? new URLSearchParams(fragment.slice(apartmentLinkPrefix.length)).get('code') || null : null;
-}
-
-export function clearApartmentLink() {
-  if (window.location.hash.startsWith(apartmentLinkPrefix)) {
-    window.history.replaceState(window.history.state, '', window.location.pathname + window.location.search);
-  }
-}
+import { clearApartmentLink, initialApartmentLink, initialRegistrationActivation } from '../data/activationLinks';
+export { clearApartmentLink, initialApartmentLink, initialRegistrationActivation };
 
 function useRegistrationAction(client) {
   const [state, setState] = useState({});
@@ -243,18 +234,6 @@ export function ResidentRegistrationTracking({ client, onActivate }) {
       <button type="submit" className="button-secondary" disabled={action.state.loading}>{copyText('Gửi bổ sung')}</button>
     </form>}
   </div>;
-}
-
-export function initialRegistrationActivation() {
-  const fragment = globalThis.location?.hash || '';
-  if (!fragment.startsWith('#/resident-activation?')) return null;
-  const params = new URLSearchParams(fragment.split('?')[1]);
-  const identifier = params.get('registration') || '';
-  const token = params.get('token') || '';
-  return {
-    identifier: new RegExp('^' + uuidPattern + '$').test(identifier) ? identifier.toLowerCase() : '',
-    token: new RegExp('^' + tokenPattern + '$').test(token) ? token : '',
-  };
 }
 
 export function ResidentRegistrationActivation({ client, initial }) {

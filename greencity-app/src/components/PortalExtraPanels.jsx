@@ -2,14 +2,16 @@ import { message as copyText, phrase } from "../preferences/messages.js";
 import { ContentExecution } from './SadCompletionPanels';
 import { AccountProfilePanel } from './AccountControlPanels';
 import { DisplaySettings } from '../preferences/Preferences.jsx';
-import React, { useEffect, useRef, useState } from 'react';
-import { Banknote, ClipboardCopy, CreditCard, Download, QrCode, RefreshCw } from 'lucide-react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
+import { ArrowLeft, Banknote, ClipboardCopy, CreditCard, Download, QrCode, RefreshCw, Search } from 'lucide-react';
+import { normalizeSearch } from '../data/searchUtils';
 import { PortalAdjustmentPanel } from './PortalAdjustmentPanel';
 import { ParameterAction, CommunityParticipation, NotificationPreferences, ResidentOperationalDossiers } from './OperationalWorkspacePanel';
 import { FeeCalculationDetails } from './FeeCalculationDetails';
 import { ServiceInvoiceDetails } from './ServiceInvoiceDetails';
 import { Action, Badge, Field, Page, Records, State, money, usePortalCommand, usePortalData, when } from './PortalPanels';
 import { TranslatedRecord } from './TranslationControls';
+import { PortalContentCover } from './PortalContentCover';
 
 export function ServicesPanel({ client, unitId, manager = false }) {
   const state = usePortalData(client, '/enrollments', { unit_id: unitId });
@@ -38,7 +40,11 @@ function FeeSourcePreview({ client, row, periodId, command }) {
 function PeriodSelector({ client, value, onChange, buildingId }) {
   const [state, setState] = useState({ items: [], loading: true, error: null });
   useEffect(() => { const c = new AbortController(); client.listAccountingPeriods({ signal: c.signal }).then(r => setState({ items: r.items, loading: false })).catch(error => { if (error.name !== 'AbortError') setState({ items: [], error, loading: false }); }); return () => c.abort(); }, [client]);
-  return <><State state={state} /><Field label={copyText("Kỳ kế toán đang mở")}><select value={value} onChange={e => onChange(e.target.value)} required><option value="">{copyText("Chọn kỳ")}</option>{state.items?.filter(r => (!buildingId || r.building_id === buildingId) && ['OPEN', 'CLOSING'].includes(r.status)).map(r => <option key={r.id} value={r.id}>{r.period_start} → {r.period_end}</option>)}</select></Field></>;
+  const matching = (state.items || []).filter(r => (!buildingId || !r.building_id || r.building_id === buildingId) && ['OPEN', 'CLOSING'].includes(r.status));
+  useEffect(() => {
+    if (value && state.items?.length > 0 && !matching.some(r => r.id === value)) onChange('');
+  }, [buildingId, value, state.items]);
+  return <><State state={state} /><Field label={copyText("Kỳ kế toán đang mở")}><select value={value} onChange={e => onChange(e.target.value)} required><option value="">{copyText("Chọn kỳ")}</option>{matching.map(r => <option key={r.id} value={r.id}>{r.period_start} → {r.period_end}</option>)}</select></Field></>;
 }
 
 function CounterPaymentReference({ invoiceNumber, primary = false }) {
@@ -135,7 +141,7 @@ function VietQrCheckout({ client, checkout, invoice, invoiceLabel = '', onShowCo
           ? 'Số dư hóa đơn đã thay đổi. Nếu đã chuyển tiền, vui lòng đợi hệ thống xác nhận.'
           : 'Đang chờ ngân hàng xác nhận tiền vào. Kết quả sẽ tự cập nhật.')}</p>
         : status.status === 'PAID' ? <p><strong>{copyText('Đã nhận tiền')}</strong> · {money(status.provider_amount_vnd || checkout.amount_vnd)}</p>
-        : status.status === 'RECONCILIATION' ? <p>{copyText('Giao dịch cần kế toán đối soát. Vui lòng đợi kết quả.')}</p>
+        : status.status === 'RECONCILIATION' ? <p>{copyText('Khoản chuyển khoản đang chờ Ban quản lý kiểm tra lại. Bạn chưa cần chuyển thêm.')}</p>
         : <p>{copyText('Mã đã hết hiệu lực. Nếu đã chuyển tiền, hãy kiểm tra kết quả trước khi tạo mã mới.')}</p>}
     </div>
     <div className="portal-actions">
@@ -177,18 +183,69 @@ function TimoDemoCheckout({ client, unitId, invoiceId, onClose }) {
   </section>;
 }
 
+const PAYMENT_INTENT_FILTERS = [
+  ['ALL', 'Tất cả'],
+  ['RECONCILIATION', 'Chờ đối soát'],
+  ['PENDING', 'Chờ xử lý'],
+  ['PAID', 'Đã thanh toán'],
+  ['OTHER', 'Hết hạn / Lỗi'],
+];
+
+const DEFAULT_PAYMENT_INTENT_FILTER = { status: 'ALL', query: '' };
+
+function matchesPaymentIntentFilter(row, statusFilter) {
+  if (statusFilter === 'RECONCILIATION') return row.status === 'RECONCILIATION';
+  if (statusFilter === 'PENDING') return row.status === 'PENDING';
+  if (statusFilter === 'PAID') return row.status === 'PAID';
+  if (statusFilter === 'OTHER') return ['EXPIRED', 'FAILED'].includes(row.status);
+  return true;
+}
+
 function isPayable(invoice) {
   return ['ISSUED', 'PARTIALLY_PAID'].includes(invoice.status) && invoice.outstanding_vnd > 0;
 }
 
-export function PaymentsPanel({ client, unitId, manager = false, paymentOnly = false,
-  focusedInvoiceId = '', trackedPaymentId, onTrackPayment, onDebtChange }) {
+export function PaymentsPanel({ client, unitId, units = [], buildings = [], manager = false, paymentOnly = false,
+  focusedInvoiceId = '', focusedIntentId = '', intentFilter, onIntentFilterChange, onSelectIntent, onBackToOverview,
+  onIntentUpdated, trackedPaymentId, onTrackPayment, onDebtChange }) {
   const invoices = usePortalData(client, paymentOnly ? '/payable-invoices' : '/invoices', { unit_id: unitId }, !!unitId);
   const intents = usePortalData(client, '/payment-intents', { unit_id: unitId });
-  const sources = usePortalData(client, '/fee-sources', { unit_id: unitId }, !paymentOnly);
-  const refresh = () => { invoices.refresh(); intents.refresh(); if (!paymentOnly) sources.refresh(); };
-  const command = usePortalCommand(client, refresh);
+  const sources = usePortalData(client, '/fee-sources', { unit_id: unitId }, !paymentOnly && !(manager && focusedIntentId));
+  const focusedIntentDetail = usePortalData(
+    client,
+    focusedIntentId ? `/payment-intents/${focusedIntentId}` : '/payment-intents',
+    {},
+    Boolean(manager && focusedIntentId),
+  );
+  const intentRows = intents.data?.items || [];
+  const focusedIntentFromList = focusedIntentId ? intentRows.find(row => row.id === focusedIntentId) : null;
+  const focusedIntent = focusedIntentDetail.data || focusedIntentFromList || null;
+  const focusedUnitId = manager && focusedIntentId ? (focusedIntent?.unit_id || '') : '';
+  const focusedInvoices = usePortalData(
+    client,
+    '/invoices',
+    { unit_id: focusedUnitId },
+    Boolean(manager && focusedUnitId && focusedUnitId !== unitId),
+  );
+  const refresh = () => {
+    invoices.refresh();
+    intents.refresh();
+    if (!paymentOnly && !(manager && focusedIntentId)) sources.refresh();
+    if (manager && focusedIntentId) focusedIntentDetail.refresh();
+    if (manager && focusedUnitId && focusedUnitId !== unitId) focusedInvoices.refresh();
+  };
+  const command = usePortalCommand(client, result => {
+    refresh();
+    onIntentUpdated?.(result);
+  });
   const onlineCommand = usePortalCommand(client, intents.refresh);
+  const [localIntentFilter, setLocalIntentFilter] = useState(DEFAULT_PAYMENT_INTENT_FILTER);
+  const activeIntentFilter = onIntentFilterChange ? (intentFilter || DEFAULT_PAYMENT_INTENT_FILTER) : localIntentFilter;
+  const updateIntentFilter = patch => {
+    const next = { ...activeIntentFilter, ...patch };
+    if (onIntentFilterChange) onIntentFilterChange(next);
+    else setLocalIntentFilter(next);
+  };
   const [periodId, setPeriodId] = useState('');
   const [paymentIssue, setPaymentIssue] = useState('');
   const [vietqrCheckout, setVietqrCheckout] = useState(null);
@@ -197,12 +254,33 @@ export function PaymentsPanel({ client, unitId, manager = false, paymentOnly = f
   const [partialAmount, setPartialAmount] = useState('');
   const [flexOpen, setFlexOpen] = useState(false);
   const demoTrigger = useRef(null);
+  const focusedIntentHeading = useRef(null);
+  const lastFocusedIntent = useRef('');
   const vietqrConfigured = Boolean(intents.data?.vietqr_configured);
   const timoDemo = !manager && !vietqrConfigured && !intents.data?.configured && !!intents.data?.timo_demo_configured;
   const invoiceRows = invoices.data?.items || [];
-  const intentRows = intents.data?.items || [];
+  const focusedInvoiceRows = focusedUnitId && focusedUnitId !== unitId ? (focusedInvoices.data?.items || []) : invoiceRows;
   const payableInvoices = invoiceRows.filter(isPayable);
   const multiplePayable = payableInvoices.length > 1;
+  const selectedUnitRecord = units.find(item => item.id === unitId);
+  const activePeriodBuildingId = (manager && focusedIntentId ? focusedIntent?.building_id : '') || selectedUnitRecord?.building_id || '';
+  const unitLabelFor = targetUnitId => {
+    if (!targetUnitId) return '';
+    const unit = units.find(item => item.id === targetUnitId);
+    if (!unit) return '';
+    const building = buildings.find(item => item.id === unit.building_id);
+    return building ? `${unit.unit_number} · ${building.name}` : unit.unit_number;
+  };
+  const hasFocusedIntent = Boolean(manager && focusedIntentId && focusedIntent);
+  useEffect(() => {
+    if (hasFocusedIntent && lastFocusedIntent.current !== focusedIntentId) {
+      focusedIntentHeading.current?.focus({ preventScroll: true });
+      focusedIntentHeading.current?.scrollIntoView({ block: 'start' });
+      lastFocusedIntent.current = focusedIntentId;
+    } else if (!focusedIntentId) {
+      lastFocusedIntent.current = '';
+    }
+  }, [focusedIntentId, hasFocusedIntent]);
   useEffect(() => {
     setSelectedIds(null);
     setPartialAmount('');
@@ -378,31 +456,114 @@ export function PaymentsPanel({ client, unitId, manager = false, paymentOnly = f
     </>;
   }
 
-  const history = <Records items={intentRows}>{r => {
+  const intentStatusFilter = activeIntentFilter.status || 'ALL';
+  const intentQueryFilter = activeIntentFilter.query || '';
+  const normalizedIntentQuery = normalizeSearch(intentQueryFilter);
+  const hasIntentFilter = intentStatusFilter !== 'ALL' || Boolean(normalizedIntentQuery);
+  const intentFilterCounts = useMemo(() => {
+    const counts = { ALL: intentRows.length, RECONCILIATION: 0, PENDING: 0, PAID: 0, OTHER: 0 };
+    for (const row of intentRows) {
+      if (row.status === 'RECONCILIATION') counts.RECONCILIATION += 1;
+      else if (row.status === 'PENDING') counts.PENDING += 1;
+      else if (row.status === 'PAID') counts.PAID += 1;
+      else counts.OTHER += 1;
+    }
+    return counts;
+  }, [intentRows]);
+  const visibleIntentRows = useMemo(() => {
+    if (!manager) return intentRows;
+    return intentRows.filter(row => {
+      if (!matchesPaymentIntentFilter(row, intentStatusFilter)) return false;
+      if (!normalizedIntentQuery) return true;
+      return normalizeSearch(`${row.reference || ''} ${row.provider_transaction || ''} ${row.provider || ''} ${unitLabelFor(row.unit_id)}`).includes(normalizedIntentQuery);
+    });
+  }, [manager, intentRows, intentStatusFilter, normalizedIntentQuery, units, buildings]);
+  const focusedCoveredCodes = focusedIntent
+    ? focusedInvoiceRows.filter(inv => intentCovers(focusedIntent, inv.id)).map(inv => inv.invoice_number).filter(Boolean).join(', ')
+    : '';
+  const focusedUnitLabel = focusedIntent ? unitLabelFor(focusedIntent.unit_id) : '';
+  const showingFocusedIntent = Boolean(manager && focusedIntentId);
+
+  const history = <Records items={visibleIntentRows}>{r => {
       const coveredCodes = invoiceRows.filter(inv => intentCovers(r, inv.id)).map(inv => inv.invoice_number).filter(Boolean).join(', ');
+      const rowUnitLabel = manager && !unitId ? unitLabelFor(r.unit_id) : '';
       return <>
       <div className="portal-record-head"><h3>{money(r.amount_vnd)}</h3><Badge status={r.status} /></div>
+      {rowUnitLabel && <p>{phrase('Căn hộ: {0}', rowUnitLabel)}</p>}
       {coveredCodes && <p><strong>{phrase('Hóa đơn: {0}', coveredCodes)}</strong>{r.allow_partial ? copyText(' · Thanh toán một phần') : ''}</p>}
-      <p>{r.provider === 'VIETQR' ? 'VietQR' : 'VNPay'} · {phrase("Mã đối chiếu {0} · ", r.reference)}{when(r.created_at)}
+      <p>{r.provider === 'VIETQR' ? 'VietQR' : 'VNPay'} · {phrase(manager ? "Mã đối chiếu {0} · " : "Mã giao dịch {0} · ", r.reference)}{when(r.created_at)}
         {r.provider_transaction ? phrase(" · Giao dịch {0}", r.provider_transaction) : ''}</p>
       {r.provider === 'VIETQR' && !manager && ['PENDING', 'EXPIRED', 'RECONCILIATION'].includes(r.status)
         && r.id !== vietqrCheckout?.id && <button type="button" className="button-secondary"
           onClick={() => setVietqrCheckout({ ...r, focus: true })}>{copyText('Theo dõi giao dịch')}</button>}
-      {!r.payment_id && r.provider !== 'VIETQR' && ['PENDING', 'EXPIRED', 'FAILED', 'RECONCILIATION'].includes(r.status) && intents.data?.configured &&
-        <Action row={r} action="QUERY" label={copyText("Truy vấn kết quả VNPay")} command={command} path={`/payment-intents/${r.id}/query`} />}
       {r.payment_id && <p>{phrase("Biên nhận: {0} · Nhận tiền ", r.payment_id)}{when(r.provider_received_at)}</p>}
-      {manager && r.status === 'RECONCILIATION' && <Action row={r} action="RECONCILE" label={copyText("Đối soát vào kỳ đã chọn")} command={command}
-        data={{ period_id: periodId }} path={`/payment-intents/${r.id}/reconcile`} />}
+      <div className="portal-actions">
+        {manager && onSelectIntent && <button type="button" className="button-secondary" onClick={() => onSelectIntent(r.id)}>{copyText('Mở giao dịch')}</button>}
+        {!r.payment_id && r.provider !== 'VIETQR' && ['PENDING', 'EXPIRED', 'FAILED', 'RECONCILIATION'].includes(r.status) && intents.data?.configured &&
+          <Action row={r} action="QUERY" label={copyText("Truy vấn kết quả VNPay")} command={command} path={`/payment-intents/${r.id}/query`} />}
+        {manager && r.status === 'RECONCILIATION' && <Action row={r} action="RECONCILE" label={copyText("Đối soát vào kỳ đã chọn")} command={command}
+          data={{ period_id: periodId }} path={`/payment-intents/${r.id}/reconcile`} />}
+      </div>
     </>;
     }}</Records>;
 
   return <Page className="resident-payment-page" heading={manager ? 'h2' : 'h1'} title={manager ? copyText("Phí và đối soát thanh toán") : copyText("Thanh toán")}
     description={copyText(manager ? 'Đối soát khoản thu trực tuyến theo hóa đơn.'
-      : paymentOnly ? 'Các khoản còn phải trả của căn hộ bạn được ủy quyền.' : 'Chọn cách thanh toán cho từng hóa đơn.')}
-    onRefresh={() => { setPaymentIssue(''); refresh(); onDebtChange?.(); }}><State state={command} /><State state={invoices} /><State state={intents} />
+      : paymentOnly ? 'Các hóa đơn cần thanh toán của căn hộ bạn được ủy quyền.' : 'Chọn cách thanh toán phù hợp cho từng hóa đơn.')}
+    onRefresh={() => { setPaymentIssue(''); refresh(); onDebtChange?.(); }}><State state={command} />
+    {!showingFocusedIntent && <><State state={invoices} /><State state={intents} /></>}
     <State state={{ error: onlineCommand.error }} />
     {paymentIssue && <p role="alert" className="portal-error">{copyText(paymentIssue)}</p>}
-    {vietqrCheckout && <VietQrCheckout key={vietqrCheckout.id} client={client} checkout={vietqrCheckout} invoice={checkoutInvoice}
+    {manager && (onBackToOverview || (showingFocusedIntent && onSelectIntent)) && <div className="portal-actions">
+      {onBackToOverview && <button type="button" className="button-secondary" onClick={onBackToOverview}><ArrowLeft size={16} aria-hidden="true" />{copyText('Quay lại Tổng quan')}</button>}
+      {showingFocusedIntent && onSelectIntent && <button type="button" className="button-secondary" onClick={() => onSelectIntent('')}>{copyText('Quay lại danh sách giao dịch')}</button>}
+    </div>}
+    {showingFocusedIntent && <>
+      {!focusedIntent && (focusedIntentDetail.loading || focusedIntentDetail.error) && <State state={focusedIntentDetail} />}
+      {!focusedIntent && !focusedIntentDetail.loading && !focusedIntentDetail.error && !intents.loading && (
+        <p role="status" className="surface portal-empty">{copyText('Không tìm thấy giao dịch trong phạm vi được cấp quyền.')}</p>
+      )}
+      {focusedIntent && <section className="surface portal-record portal-focused-record" aria-label={copyText('Giao dịch thanh toán đang chọn')}>
+        <div className="portal-record-head">
+          <div>
+            <p className="resident-eyebrow">{copyText('Giao dịch thanh toán trực tuyến')}</p>
+            <h3 ref={focusedIntentHeading} tabIndex={-1}>{phrase('Giao dịch đối soát · {0}', focusedIntent.reference)}</h3>
+          </div>
+          <Badge status={focusedIntent.status} />
+        </div>
+        <dl className="portal-facts">
+          <div><dt>{copyText('Số tiền')}</dt><dd>{money(focusedIntent.amount_vnd)}</dd></div>
+          <div><dt>{copyText('Phương thức')}</dt><dd>{focusedIntent.provider === 'VIETQR' ? 'VietQR' : 'VNPay'}</dd></div>
+          {focusedUnitLabel && <div><dt>{copyText('Căn hộ')}</dt><dd>{focusedUnitLabel}</dd></div>}
+          {focusedCoveredCodes && <div><dt>{copyText('Hóa đơn')}</dt><dd>{focusedCoveredCodes}{focusedIntent.allow_partial ? copyText(' · Thanh toán một phần') : ''}</dd></div>}
+          <div><dt>{copyText('Mã đối chiếu')}</dt><dd>{focusedIntent.reference}</dd></div>
+          <div><dt>{copyText('Thời điểm tạo')}</dt><dd>{when(focusedIntent.created_at)}</dd></div>
+          {focusedIntent.provider_transaction && <div><dt>{copyText('Mã giao dịch cổng')}</dt><dd>{focusedIntent.provider_transaction}</dd></div>}
+          {focusedIntent.provider_amount_vnd != null && <div><dt>{copyText('Số tiền cổng ghi nhận')}</dt><dd>{money(focusedIntent.provider_amount_vnd)}</dd></div>}
+          {focusedIntent.provider_received_at && <div><dt>{copyText('Thời điểm nhận tiền')}</dt><dd>{when(focusedIntent.provider_received_at)}</dd></div>}
+          {focusedIntent.payment_id && <div><dt>{copyText('Biên nhận')}</dt><dd>{focusedIntent.payment_id}</dd></div>}
+        </dl>
+        {focusedIntent.status === 'RECONCILIATION' && <>
+          <PeriodSelector client={client} value={periodId} onChange={setPeriodId} buildingId={activePeriodBuildingId} />
+          <div className="portal-actions">
+            <Action row={focusedIntent} action="RECONCILE" label={copyText("Đối soát vào kỳ đã chọn")} command={command}
+              data={{ period_id: periodId }} path={`/payment-intents/${focusedIntent.id}/reconcile`} />
+            {!focusedIntent.payment_id && focusedIntent.provider !== 'VIETQR' && intents.data?.configured &&
+              <Action row={focusedIntent} action="QUERY" label={copyText("Truy vấn kết quả VNPay")} command={command} path={`/payment-intents/${focusedIntent.id}/query`} />}
+          </div>
+        </>}
+        {focusedIntent.status !== 'RECONCILIATION' && !focusedIntent.payment_id && focusedIntent.provider !== 'VIETQR'
+          && ['PENDING', 'EXPIRED', 'FAILED'].includes(focusedIntent.status) && intents.data?.configured && (
+          <div className="portal-actions">
+            <Action row={focusedIntent} action="QUERY" label={copyText("Truy vấn kết quả VNPay")} command={command} path={`/payment-intents/${focusedIntent.id}/query`} />
+          </div>
+        )}
+        {focusedIntent.status === 'PAID' && (
+          <p role="status" className="portal-notice">{copyText('Giao dịch đã được đối soát và ghi nhận khoản thu.')}</p>
+        )}
+      </section>}
+    </>}
+    {!showingFocusedIntent && vietqrCheckout && <VietQrCheckout key={vietqrCheckout.id} client={client} checkout={vietqrCheckout} invoice={checkoutInvoice}
       invoiceLabel={checkoutInvoiceLabel}
       busy={onlineCommand.busy} onShowCode={canReplayCheckout ? (_inv, current) => {
         if (current?.allow_partial || (current?.invoice_ids && current.invoice_ids.length > 1)) {
@@ -418,7 +579,7 @@ export function PaymentsPanel({ client, unitId, manager = false, paymentOnly = f
         refresh();
         if (result.status === 'PAID') onDebtChange?.();
       }} />}
-    {!manager && gatewayConfigured && payableInvoices.length > 0 && <details className="surface portal-payment-history portal-flexible-payment" open={flexOpen}
+    {!showingFocusedIntent && !manager && gatewayConfigured && payableInvoices.length > 0 && <details className="surface portal-payment-history portal-flexible-payment" open={flexOpen}
       onToggle={event => setFlexOpen(event.currentTarget.open)}>
       <summary>{copyText(payableInvoices.length > 1 ? 'Thanh toán gộp nhiều hóa đơn hoặc trả một phần' : 'Tùy chọn thanh toán một phần hóa đơn')}</summary>
       <div className="portal-form">
@@ -442,25 +603,58 @@ export function PaymentsPanel({ client, unitId, manager = false, paymentOnly = f
         </button>
       </div>
     </details>}
-    {manager && <PeriodSelector client={client} value={periodId} onChange={setPeriodId} />}
-    {!invoices.loading && !invoices.error && (manager
+    {!showingFocusedIntent && manager && <PeriodSelector client={client} value={periodId} onChange={setPeriodId} buildingId={activePeriodBuildingId} />}
+    {!showingFocusedIntent && !invoices.loading && !invoices.error && (manager
       ? <Records items={invoiceRows} empty={copyText(!unitId ? 'Chọn căn hộ để xem hóa đơn.' : 'Chưa có hóa đơn được phát hành.')}>{renderInvoice}</Records>
       : <>
         {focusedInvoice && <Records items={[focusedInvoice]}>{renderInvoice}</Records>}
         {openInvoices.length > 0 && <Records items={openInvoices}>{renderInvoice}</Records>}
-        {!focusedInvoice && openInvoices.length === 0 && <p className="surface portal-empty">{copyText('Căn hộ không còn khoản phải trả.')}</p>}
+        {!focusedInvoice && openInvoices.length === 0 && <p className="surface portal-empty">{copyText('Căn hộ hiện không còn hóa đơn nào cần thanh toán.')}</p>}
         {closedInvoices.length > 0 && <details className="portal-payment-history">
           <summary>{phrase('Hóa đơn đã kết thúc ({0})', closedInvoices.length)}</summary>
           <Records items={closedInvoices}>{renderInvoice}</Records>
         </details>}
       </>)}
-    {!intents.loading && !intents.error && (manager
-      ? <><h2>{copyText('Lịch sử lệnh thanh toán')}</h2>{history}</>
+    {!showingFocusedIntent && !intents.loading && !intents.error && (manager
+      ? <>
+        <h2>{copyText('Lịch sử lệnh thanh toán')}</h2>
+        {(intentRows.length > 0 || hasIntentFilter) && <div className="surface portal-intent-filters">
+          <div className="resident-filter-chips" role="group" aria-label={copyText('Lọc trạng thái giao dịch thanh toán')}>
+            {PAYMENT_INTENT_FILTERS.map(([key, label]) => (
+              <button
+                key={key}
+                type="button"
+                className={`capabilities-filter-chip${intentStatusFilter === key ? ' is-selected' : ''}`}
+                aria-pressed={intentStatusFilter === key}
+                onClick={() => updateIntentFilter({ status: key })}
+              >
+                {copyText(label)} ({intentFilterCounts[key] ?? 0})
+              </button>
+            ))}
+          </div>
+          <div className="resident-filter-search-row">
+            <label className="resident-filter-search">
+              <Search size={15} aria-hidden="true" />
+              <input
+                type="search"
+                aria-label={copyText('Tìm giao dịch theo mã đối chiếu hoặc mã giao dịch')}
+                placeholder={copyText('Tìm mã đối chiếu, mã giao dịch…')}
+                value={intentQueryFilter}
+                onChange={event => updateIntentFilter({ query: event.target.value })}
+              />
+            </label>
+            {hasIntentFilter && <button type="button" className="button-text" onClick={() => updateIntentFilter(DEFAULT_PAYMENT_INTENT_FILTER)}>{copyText('Xóa bộ lọc')}</button>}
+          </div>
+        </div>}
+        {intentRows.length > 0 && visibleIntentRows.length === 0
+          ? <div className="surface portal-empty"><p>{copyText(intentStatusFilter === 'RECONCILIATION' ? 'Không còn giao dịch cần đối soát trong phạm vi đang lọc.' : 'Không có giao dịch phù hợp bộ lọc đang chọn.')}</p><button type="button" className="button-secondary" onClick={() => updateIntentFilter(DEFAULT_PAYMENT_INTENT_FILTER)}>{copyText('Xem tất cả giao dịch')}</button></div>
+          : history}
+      </>
       : intentRows.length > 0 && <details className="portal-payment-history">
-        <summary>{phrase('Lịch sử lệnh thanh toán ({0})', intentRows.length)}</summary>
+        <summary>{phrase('Lịch sử giao dịch trực tuyến ({0})', intentRows.length)}</summary>
         {history}
       </details>)}
-    {!paymentOnly && <><h2>{copyText("Nguồn phí đã đăng ký")}</h2><State state={sources} />{!sources.loading && !sources.error && <Records items={sources.data?.items}>{r => <><h3>{copyText(r.description)}</h3><Badge status={r.status} /><p>{money(r.amount_vnd)}{r.recurring ? copyText("/kỳ") : copyText("/lượt")}{copyText(" · Hiệu lực ")}{r.valid_from}{r.valid_to ? ` → ${r.valid_to}` : ''}</p><p>{copyText("Đã lập ")}{r.postings?.length || 0}{copyText(" hóa đơn.")}</p>{r.recurring && <ul>{r.intervals?.map(interval => <li key={interval.id}>{copyText("Thu phí từ ")}{interval.starts_on}{interval.ends_on ? phrase(" đến trước {0}", interval.ends_on) : copyText(" đến khi có thay đổi")} · {money(interval.amount_vnd)}{copyText("/kỳ.")}</li>)}</ul>}{manager && <FeeSourcePreview key={`${r.id}:${r.version}:${periodId}`} client={client} row={r} periodId={periodId} command={command} />}</>}</Records>}
+    {!showingFocusedIntent && !paymentOnly && <><h2>{copyText(manager ? "Nguồn phí đã đăng ký" : "Các khoản phí định kỳ của căn hộ")}</h2><State state={sources} />{!sources.loading && !sources.error && <Records items={sources.data?.items}>{r => <><h3>{copyText(r.description)}</h3><Badge status={r.status} /><p>{money(r.amount_vnd)}{r.recurring ? copyText("/kỳ") : copyText("/lượt")}{copyText(" · Hiệu lực ")}{r.valid_from}{r.valid_to ? ` → ${r.valid_to}` : ''}</p><p>{copyText(manager ? "Đã lập " : "Đã xuất ")}{r.postings?.length || 0}{copyText(" hóa đơn.")}</p>{r.recurring && <ul>{r.intervals?.map(interval => <li key={interval.id}>{copyText("Thu phí từ ")}{interval.starts_on}{interval.ends_on ? phrase(" đến trước {0}", interval.ends_on) : copyText(" đến khi có thay đổi")} · {money(interval.amount_vnd)}{copyText("/kỳ.")}</li>)}</ul>}{manager && <FeeSourcePreview key={`${r.id}:${r.version}:${periodId}`} client={client} row={r} periodId={periodId} command={command} />}</>}</Records>}
       <PortalAdjustmentPanel client={client} unitId={unitId} invoices={invoices.data?.items} intents={intents.data?.items} periodId={periodId} manager={manager} />
     </>}
   </Page>;
@@ -470,7 +664,7 @@ export function DepositsPanel({ client, unitId, manager = false }) {
   const state = usePortalData(client, '/deposits', { unit_id: unitId }); const command = usePortalCommand(client, state.refresh);
   const dossiers = usePortalData(client, '/dossiers', { unit_id: unitId }, manager);
   const [setup, setSetup] = useState({ dossier_id: '', required_vnd: '', reason: '' }); const [move, setMove] = useState({ action: 'RECEIVE', amount_vnd: '', reference: '', reason: '' });
-  return <Page title={copyText("Hồ sơ cọc")} description={copyText("Theo dõi tiền thực nhận, khấu trừ, giải tỏa và hoàn trả theo chứng từ.")} onRefresh={state.refresh}><State state={state} /><State state={command} />
+  return <Page title={copyText("Hồ sơ cọc")} description={copyText(manager ? "Tiền đặt cọc được giữ bảo đảm cho hợp đồng thuê, cải tạo hoặc đặt tiện ích. Theo dõi tiền thực nhận, khấu trừ, giải tỏa và hoàn trả theo chứng từ." : "Tiền đặt cọc được giữ bảo đảm khi thuê căn hộ, cải tạo hoặc đặt tiện ích và hoàn lại sau khi nghiệm thu. Theo dõi số tiền đã nộp, khấu trừ và phần được hoàn.")} onRefresh={state.refresh}><State state={state} /><State state={command} />
     {manager && <form className="surface portal-form" onSubmit={async e => { e.preventDefault(); const row = dossiers.data?.items?.find(r => r.id === setup.dossier_id); if (row) await command.run(`/dossiers/${row.id}/deposit`, { action: 'CONFIGURE', expected_version: row.version, reason: setup.reason, data: { required_vnd: Number(setup.required_vnd) } }); }}><h2>{copyText("Thiết lập cọc cải tạo")}</h2><State state={dossiers} /><div className="portal-grid"><Field label={copyText("Hồ sơ cải tạo")}><select value={setup.dossier_id} onChange={e => setSetup(v => ({ ...v, dossier_id: e.target.value }))} required><option value="">{copyText("Chọn hồ sơ")}</option>{dossiers.data?.items?.filter(r => r.kind === 'RENOVATION' && ['SUBMITTED', 'WAITING_INFO'].includes(r.status)).map(r => <option key={r.id} value={r.id}>{r.title}</option>)}</select></Field><Field label={copyText("Số tiền cọc yêu cầu (VND)")} type="number" min="0" max="9999999999" value={setup.required_vnd} onChange={e => setSetup(v => ({ ...v, required_vnd: e.target.value }))} required /><Field label={copyText("Căn cứ áp dụng")} minLength={3} value={setup.reason} onChange={e => setSetup(v => ({ ...v, reason: e.target.value }))} required /></div><button className="resident-primary" disabled={command.busy}>{copyText("Thiết lập cọc")}</button></form>}
     {!state.loading && !state.error && <Records items={state.data?.items}>{r => <><div className="portal-record-head"><h2>{({ LEASE: 'Cọc hợp đồng thuê', RENOVATION: 'Cọc cải tạo', BOOKING: 'Cọc tiện ích', SERVICE: 'Cọc dịch vụ' })[r.source_kind] || copyText("Hồ sơ cọc")}</h2><Badge status={r.status} /></div><p>{copyText("Yêu cầu ")}{money(r.required_vnd)}{copyText(" · Đang giữ ")}{money(r.balance_vnd)}{copyText(" · Được hoàn ")}{money(r.refundable_vnd)}</p><ol className="portal-history">{r.movements?.map(m => <li key={m.id}><strong>{when(m.created_at)} · {m.reference}</strong><span>{{ RECEIVE: 'Nhận cọc', DEDUCT: 'Khấu trừ', RELEASE: 'Giải tỏa', REFUND: 'Hoàn trả' }[m.kind]} {money(m.amount_vnd)} · {m.reason}</span></li>)}</ol>{manager && r.status !== 'CLOSED' && <form className="portal-action-form" onSubmit={async e => { e.preventDefault(); await command.run(`/deposits/${r.id}/actions`, { ...move, amount_vnd: Number(move.amount_vnd), expected_version: r.version }); }}><div className="portal-grid"><Field label={copyText("Nghiệp vụ")}><select value={move.action} onChange={e => setMove(v => ({ ...v, action: e.target.value }))}>{[['RECEIVE', 'Nhận cọc']].map(([key, title]) => <option key={key} value={key}>{copyText(title)}</option>)}</select></Field><Field label={copyText("Số tiền (VND)")} type="number" min="1" value={move.amount_vnd} onChange={e => setMove(v => ({ ...v, amount_vnd: e.target.value }))} required /><Field label={copyText("Mã chứng từ")} minLength={3} maxLength={150} value={move.reference} onChange={e => setMove(v => ({ ...v, reference: e.target.value }))} required /><Field label={copyText("Lý do / căn cứ")} minLength={3} value={move.reason} onChange={e => setMove(v => ({ ...v, reason: e.target.value }))} required /></div><button className="resident-primary" disabled={command.busy}>{copyText("Ghi nhận nghiệp vụ")}</button></form>}</>}</Records>}
   </Page>;
@@ -549,26 +743,174 @@ export function DocumentsPanel({ client, unitId, buildingId, manager = false }) 
     catch (error) { if (!controller.signal.aborted && error.name !== 'AbortError') setDownloadError(error); }
     finally { if (pendingDownload.current === controller) { pendingDownload.current = null; if (!controller.signal.aborted) setDownloadBusy(false); } }
   };
-  return <Page title={copyText("Tài liệu")} description={copyText("Tài liệu riêng theo căn hộ, có lịch sử phiên bản và quyền tải xuống.")} onRefresh={state.refresh}><State state={state} /><State state={command} /><State state={{ error: downloadError }} /><State state={{ error: fileError }} /><button className="button-secondary" disabled={downloadBusy || !selected.length} onClick={() => download(signal => client.downloadDocumentBundle(selected, unitId, { signal }))}>{copyText("Xuất bộ hồ sơ đã chọn")}</button>
-    <form className="surface portal-form" onSubmit={async e => { e.preventDefault(); if (file && await command.run('/documents', { title, unit_id: unitId, building_id: unitId ? undefined : buildingId, replaces_id: replaces || undefined }, file)) { setFile(null); if (fileInput.current) fileInput.current.value = ''; setTitle(''); setReplaces(''); } }}><div className="portal-grid"><Field label={copyText("Tên tài liệu")} value={title} onChange={e => setTitle(e.target.value)} minLength={3} maxLength={200} required /><Field label={copyText("Tệp PDF / PNG / JPEG (tối đa 10 MB)")}><input ref={fileInput} type="file" accept="application/pdf,image/png,image/jpeg" onChange={selectFile} required /></Field><Field label={copyText("Thay phiên bản của")}><select value={replaces} onChange={e => setReplaces(e.target.value)}><option value="">{copyText("Tài liệu mới")}</option>{state.data?.items?.map(r => <option key={r.id} value={r.id}>{phrase("{0} · phiên bản {1}", r.title, r.content_version)}</option>)}</select></Field></div><button className="resident-primary" disabled={command.busy || !file || (!unitId && !buildingId)}>{copyText("Tải tài liệu")}</button></form>
-    {!state.loading && !state.error && <Records items={state.data?.items}>{r => <><div className="portal-record-head"><h2>{r.title}</h2><label><input type="checkbox" checked={selected.includes(r.id)} onChange={e => setSelected(v => e.target.checked ? [...v, r.id] : v.filter(id => id !== r.id))} />{copyText(" Chọn xuất hồ sơ")}</label><Badge status={r.revoked_at ? 'REVOKED' : r.published ? 'PUBLISHED' : 'DRAFT'} /></div><p>{phrase("Phiên bản {0} · ", r.content_version)}{Math.ceil(r.size_bytes / 1024)} KB · {when(r.created_at)}</p><div className="portal-actions"><button type="button" className="button-secondary" disabled={downloadBusy} onClick={() => download(signal => client.downloadPortalDocument(r.id, unitId, { signal }))}>{copyText("Tải xuống")}</button>{manager && !r.revoked_at && <><Action row={r} action={r.published ? 'WITHDRAW' : 'PUBLISH'} label={r.published ? copyText("Ngừng công bố") : copyText("Công bố")} path={`/documents/${r.id}/actions`} command={command} /><Action row={r} action="REVOKE" label={copyText("Thu hồi tài liệu")} path={`/documents/${r.id}/actions`} command={command} /><ParameterAction row={r} verb="VERIFY" label={copyText("Xác minh & thời hạn")} path={`/documents/${r.id}/actions`} command={command} fields={[["expires_on", "date", false], ["retain_until", "date", false]]} /><Action row={r} action="INCOMPLETE" label={copyText("Yêu cầu bổ sung")} path={`/documents/${r.id}/actions`} command={command} /><Action row={r} action="ARCHIVE" label={copyText("Kết thúc lưu giữ")} path={`/documents/${r.id}/actions`} command={command} /></>}</div></>}</Records>}
+  return <Page title={copyText("Tài liệu")} description={copyText(manager ? "Tài liệu riêng theo căn hộ, có lịch sử phiên bản và quyền tải xuống." : "Lưu trữ giấy tờ của căn hộ và tải xuống bất cứ lúc nào.")} onRefresh={state.refresh}><State state={state} /><State state={command} /><State state={{ error: downloadError }} /><State state={{ error: fileError }} /><button className="button-secondary" disabled={downloadBusy || !selected.length} onClick={() => download(signal => client.downloadDocumentBundle(selected, unitId, { signal }))}>{copyText("Xuất bộ hồ sơ đã chọn")}</button>
+    <form className="surface portal-form" onSubmit={async e => { e.preventDefault(); if (file && await command.run('/documents', { title, unit_id: unitId, building_id: unitId ? undefined : buildingId, replaces_id: replaces || undefined }, file)) { setFile(null); if (fileInput.current) fileInput.current.value = ''; setTitle(''); setReplaces(''); } }}><div className="portal-grid"><Field label={copyText("Tên tài liệu")} value={title} onChange={e => setTitle(e.target.value)} minLength={3} maxLength={200} required /><Field label={copyText("Tệp PDF / PNG / JPEG (tối đa 10 MB)")}><input ref={fileInput} type="file" accept="application/pdf,image/png,image/jpeg" onChange={selectFile} required /></Field><Field label={copyText(manager ? "Thay phiên bản của" : "Cập nhật thay cho tài liệu cũ")}><select value={replaces} onChange={e => setReplaces(e.target.value)}><option value="">{copyText("Tài liệu mới")}</option>{state.data?.items?.map(r => <option key={r.id} value={r.id}>{phrase(manager ? "{0} · phiên bản {1}" : "{0} (bản cập nhật {1})", r.title, r.content_version)}</option>)}</select></Field></div><button className="resident-primary" disabled={command.busy || !file || (!unitId && !buildingId)}>{copyText("Tải tài liệu")}</button></form>
+    {!state.loading && !state.error && <Records items={state.data?.items}>{r => <><div className="portal-record-head"><h2>{r.title}</h2><label><input type="checkbox" checked={selected.includes(r.id)} onChange={e => setSelected(v => e.target.checked ? [...v, r.id] : v.filter(id => id !== r.id))} />{copyText(" Chọn xuất hồ sơ")}</label><Badge status={r.revoked_at ? 'REVOKED' : r.published ? 'PUBLISHED' : 'DRAFT'} /></div><p>{phrase(manager ? "Phiên bản {0} · " : "Bản cập nhật {0} · ", r.content_version)}{Math.ceil(r.size_bytes / 1024)} KB · {when(r.created_at)}</p><div className="portal-actions"><button type="button" className="button-secondary" disabled={downloadBusy} onClick={() => download(signal => client.downloadPortalDocument(r.id, unitId, { signal }))}>{copyText("Tải xuống")}</button>{manager && !r.revoked_at && <><Action row={r} action={r.published ? 'WITHDRAW' : 'PUBLISH'} label={r.published ? copyText("Ngừng công bố") : copyText("Công bố")} path={`/documents/${r.id}/actions`} command={command} /><Action row={r} action="REVOKE" label={copyText("Thu hồi tài liệu")} path={`/documents/${r.id}/actions`} command={command} /><ParameterAction row={r} verb="VERIFY" label={copyText("Xác minh & thời hạn")} path={`/documents/${r.id}/actions`} command={command} fields={[["expires_on", "date", false], ["retain_until", "date", false]]} /><Action row={r} action="INCOMPLETE" label={copyText("Yêu cầu bổ sung")} path={`/documents/${r.id}/actions`} command={command} /><Action row={r} action="ARCHIVE" label={copyText("Kết thúc lưu giữ")} path={`/documents/${r.id}/actions`} command={command} /></>}</div></>}</Records>}
   </Page>;
 }
 
-export function ContentPanel({ client, unitId, buildingId, manager = false, canApprove = manager }) {
-  const state = usePortalData(client, '/content', { unit_id: unitId }); const command = usePortalCommand(client, state.refresh);
-  const [form, setForm] = useState({ kind: 'GUIDE', title: '', body: '', publish_at: '', starts_at: '', ends_at: '', document_id: '', options: '', confirmed_rule_reference: '', capacity: '', assistant_knowledge: false });
-  const docs = usePortalData(client, '/documents', { unit_id: unitId }, manager); const set = field => e => setForm(v => ({ ...v, [field]: e.target.value }));
+const initialContentForm = {
+  kind: 'NOTICE', title: '', body: '', publish_at: '', starts_at: '', ends_at: '', document_id: '',
+  options: '', confirmed_rule_reference: '', capacity: '', assistant_knowledge: false,
+};
+
+const contentKinds = [
+  ['NOTICE', 'Thông báo'], ['OUTAGE', 'Mất điện / nước'], ['MAINTENANCE', 'Bảo trì'],
+  ['EVENT', 'Hoạt động cộng đồng'], ['SURVEY', 'Khảo sát'], ['VOTE', 'Biểu quyết'],
+  ['MEETING', 'Biên bản & quyết định họp'], ['GUIDE', 'Cẩm nang'],
+];
+
+function ContentCoverEditor({ row, command, actionPath }) {
+  const [file, setFile] = useState(null);
+  const [alt, setAlt] = useState(row.image_alt || '');
+  const valid = file && ['image/jpeg', 'image/png'].includes(file.type) && file.size > 0 && file.size <= 5 * 1024 * 1024;
+  return <div className="content-cover-editor">
+    <form className="portal-action-form" onSubmit={event => {
+      event.preventDefault();
+      if (valid) void command.run('/content/image', { contentId: row.id, expected_version: row.version, alt }, file);
+    }}>
+      <Field label={copyText('Ảnh bìa bản tin')}><input type="file" accept="image/png,image/jpeg" disabled={command.busy}
+        onChange={event => { setFile(event.target.files?.[0] || null); command.clearFeedback(); }} /></Field>
+      <p className="portal-help">{copyText('Chọn một ảnh PNG hoặc JPEG tối đa 5 MB.')}</p>
+      {file && !valid && <p className="portal-error" role="alert">{copyText('Hãy chọn ảnh PNG hoặc JPEG hợp lệ, tối đa 5 MB.')}</p>}
+      <Field label={copyText('Mô tả ảnh')} value={alt} maxLength={200} disabled={command.busy}
+        onChange={event => setAlt(event.target.value)} />
+      <button type="submit" className="button-secondary" disabled={!valid || command.busy}>{copyText('Lưu ảnh bìa')}</button>
+    </form>
+    {row.image_mime_type && <Action row={row} action="REMOVE_IMAGE" label={copyText('Gỡ ảnh bìa')} command={command} path={actionPath} />}
+  </div>;
+}
+
+export function ContentPanel({ client, unitId, buildingId, manager = false, canApprove = false, accountId }) {
+  const state = usePortalData(client, '/content', { unit_id: unitId, building_id: manager ? buildingId : undefined });
+  const command = usePortalCommand(client, state.refresh, (file, { contentId, ...params }, options) =>
+    client.uploadPortalContentImage(contentId, file, params, options));
+  const docs = usePortalData(client, '/documents', { unit_id: unitId }, manager);
+  const [form, setForm] = useState(initialContentForm);
+  const [onlyPending, setOnlyPending] = useState(false);
+  const [draftId, setDraftId] = useState(null);
+  const draftHeading = useRef(null);
+  const set = field => event => setForm(values => ({ ...values, [field]: event.target.value }));
   const requiresBuildingScope = manager && !canApprove && !buildingId && !unitId;
-  return <Page title={copyText("Cẩm nang & lịch")} description={copyText("Thông báo, lịch hoạt động, lịch mất điện/nước và bảo trì trong phạm vi căn hộ.")} onRefresh={state.refresh}><State state={state} /><State state={command} />{!manager && <ResidentOperationalDossiers client={client} unitId={unitId} />}
-    {manager && <form className="surface portal-form" onSubmit={async e => { e.preventDefault(); await command.run('/content', { kind: form.kind, title: form.title, body: form.body, policy: { ...(['SURVEY', 'VOTE'].includes(form.kind) ? { options: form.options.split('\n').map(v => v.trim()).filter(Boolean) } : {}), ...(form.confirmed_rule_reference ? { confirmed_rule_reference: form.confirmed_rule_reference } : {}), ...(form.capacity ? { capacity: Number(form.capacity) } : {}), ...(form.kind === 'GUIDE' && !unitId && form.assistant_knowledge ? { assistant_knowledge: true } : {}) }, unit_id: unitId || null, building_id: buildingId || null, document_id: form.document_id || null, publish_at: new Date(form.publish_at).toISOString(), starts_at: form.starts_at ? new Date(form.starts_at).toISOString() : null, ends_at: form.ends_at ? new Date(form.ends_at).toISOString() : null }); }}><h2>{copyText("Soạn nội dung")}</h2><div className="portal-grid"><Field label={copyText("Loại nội dung")}><select value={form.kind} onChange={set('kind')}>{[['GUIDE', 'Cẩm nang'], ['NOTICE', 'Thông báo'], ['OUTAGE', 'Mất điện / nước'], ['MAINTENANCE', 'Bảo trì'], ['EVENT', 'Hoạt động cộng đồng'], ['SURVEY', 'Khảo sát'], ['VOTE', 'Biểu quyết'], ['MEETING', 'Biên bản & quyết định họp']].map(([key, label]) => <option key={key} value={key}>{copyText(label)}</option>)}</select></Field><Field label={copyText("Tiêu đề")} value={form.title} onChange={set('title')} minLength={3} maxLength={200} required /><Field label={copyText("Công bố từ")} type="datetime-local" value={form.publish_at} onChange={set('publish_at')} required /><Field label={copyText("Lịch bắt đầu")} type="datetime-local" value={form.starts_at} onChange={set('starts_at')} /><Field label={copyText("Lịch kết thúc")} type="datetime-local" value={form.ends_at} onChange={set('ends_at')} /><Field label={copyText("Tài liệu đính kèm")}><select value={form.document_id} onChange={set('document_id')}><option value="">{copyText("Không đính kèm")}</option>{docs.data?.items?.filter(r => r.published).map(r => <option key={r.id} value={r.id}>{r.title}</option>)}</select></Field></div>{form.kind === 'GUIDE' && !unitId && <label><input type="checkbox" checked={form.assistant_knowledge} onChange={e => setForm(value => ({ ...value, assistant_knowledge: e.target.checked }))} /> {copyText("Dùng làm nguồn cho GreenAssistant")}</label>}{['SURVEY', 'VOTE'].includes(form.kind) && <Field label={copyText("Lựa chọn (mỗi dòng một lựa chọn)")}><textarea value={form.options} onChange={set('options')} required /></Field>}{form.kind === 'VOTE' && <Field label={copyText("Căn cứ quy trình biểu quyết đã xác nhận")} value={form.confirmed_rule_reference} onChange={set('confirmed_rule_reference')} minLength={3} maxLength={300} required />}{form.kind === 'EVENT' && <Field label={copyText("Số người tối đa")} type="number" min="1" value={form.capacity} onChange={set('capacity')} />}<Field label={copyText("Nội dung")}><textarea rows={5} minLength={3} maxLength={20000} value={form.body} onChange={set('body')} required /></Field>{requiresBuildingScope && <p className="portal-help">{copyText("Chọn tòa nhà hoặc căn hộ trong phạm vi trước khi lưu nội dung.")}</p>}<button className="resident-primary" disabled={command.busy || requiresBuildingScope}>{copyText("Lưu bản nháp")}</button></form>}
-    {!state.loading && !state.error && <Records items={state.data?.items}>{r => <TranslatedRecord client={client} resourceType="PORTAL_CONTENT" resourceId={r.id} version={r.version || 1} unitId={unitId} original={{ title: r.title, body: r.body }}>{({ values, controls }) => <><div className="portal-record-head"><h2>{values.title}</h2>{manager && <Badge status={r.status} />}</div><p>{when(r.publish_at)}{r.starts_at ? phrase(" · Lịch: {0} → {1}", when(r.starts_at), when(r.ends_at)) : ''}</p>{controls}<p className="portal-content-body">{values.body}</p>{r.document_id && <p>{copyText("Xem tài liệu đính kèm trong mục Tài liệu.")}</p>}{manager && <div className="portal-actions">{['DRAFT', 'REJECTED'].includes(r.status) && <Action row={r} action="SUBMIT" label={copyText("Trình duyệt")} command={command} path={`/content/${r.id}/actions`} />}{canApprove && r.status === 'SUBMITTED' && <><Action row={r} action="APPROVE" label={copyText("Duyệt độc lập")} command={command} path={`/content/${r.id}/actions`} /><Action row={r} action="REJECT" label={copyText("Từ chối")} command={command} path={`/content/${r.id}/actions`} /></>}{r.status === 'APPROVED' && <Action row={r} action="PUBLISH" label={copyText("Công bố")} command={command} path={`/content/${r.id}/actions`} />}{r.status === 'PUBLISHED' && <><Action row={r} action="WITHDRAW" label={copyText("Ngừng công bố")} command={command} path={`/content/${r.id}/actions`} /><Action row={r} action="CLOSE" label={copyText("Kết thúc tiếp nhận")} command={command} path={`/content/${r.id}/actions`} /></>}</div>}{<ContentExecution key={`${r.id}:${r.version}`} client={client} row={r} unitId={unitId} manager={manager} canApprove={canApprove} onDone={state.refresh} />}{['EVENT', 'SURVEY', 'VOTE'].includes(r.kind) && <CommunityParticipation client={client} row={r} unitId={unitId} buildingId={buildingId} manager={manager} />}</>}</TranslatedRecord>}</Records>}
+  const pendingCount = state.data?.items?.filter(row => row.status === 'SUBMITTED').length || 0;
+  const items = state.data?.items?.filter(row => !onlyPending || row.status === 'SUBMITTED');
+
+  useEffect(() => {
+    if (draftId && draftHeading.current) {
+      draftHeading.current.focus();
+      setDraftId(null);
+    }
+  }, [draftId, state.data]);
+
+  async function saveDraft(event) {
+    event.preventDefault();
+    const policy = {
+      ...(['SURVEY', 'VOTE'].includes(form.kind) ? { options: form.options.split('\n').map(value => value.trim()).filter(Boolean) } : {}),
+      ...(form.confirmed_rule_reference ? { confirmed_rule_reference: form.confirmed_rule_reference } : {}),
+      ...(form.capacity ? { capacity: Number(form.capacity) } : {}),
+      ...(form.kind === 'GUIDE' && !unitId && form.assistant_knowledge ? { assistant_knowledge: true } : {}),
+    };
+    const row = await command.run('/content', {
+      kind: form.kind, title: form.title, body: form.body, policy, unit_id: unitId || null,
+      building_id: buildingId || null, document_id: form.document_id || null,
+      publish_at: new Date(form.publish_at).toISOString(),
+      starts_at: form.starts_at ? new Date(form.starts_at).toISOString() : null,
+      ends_at: form.ends_at ? new Date(form.ends_at).toISOString() : null,
+    });
+    if (row?.id) {
+      setOnlyPending(false);
+      setDraftId(row.id);
+      setForm(initialContentForm);
+    }
+  }
+
+  return <Page title={copyText(manager ? 'Nội dung cư dân' : 'Cẩm nang & lịch')}
+    description={copyText(manager
+      ? 'Soạn thông báo, bản tin và lịch hoạt động trong phạm vi được giao.'
+      : 'Sổ tay cư dân, lịch sinh hoạt cộng đồng và thông báo bảo trì, tạm ngưng điện nước.')}
+    onRefresh={state.refresh}>
+    <State state={state} /><State state={command} />
+    {!manager && <ResidentOperationalDossiers client={client} unitId={unitId} />}
+    {manager && <form className="surface portal-form" onSubmit={saveDraft}>
+      <h2>{copyText('Soạn bản tin')}</h2>
+      <div className="portal-grid">
+        <Field label={copyText('Loại nội dung')}><select value={form.kind} onChange={set('kind')}>
+          {contentKinds.map(([value, label]) => <option key={value} value={value}>{copyText(label)}</option>)}
+        </select></Field>
+        <Field label={copyText('Tiêu đề')} value={form.title} onChange={set('title')} minLength={3} maxLength={200} required />
+        <Field label={copyText('Công bố từ')} type="datetime-local" value={form.publish_at} onChange={set('publish_at')} required />
+        <Field label={copyText('Lịch bắt đầu')} type="datetime-local" value={form.starts_at} onChange={set('starts_at')} />
+        <Field label={copyText('Lịch kết thúc')} type="datetime-local" value={form.ends_at} onChange={set('ends_at')} />
+        <Field label={copyText('Tài liệu đính kèm')}><select value={form.document_id} onChange={set('document_id')}>
+          <option value="">{copyText('Không đính kèm')}</option>
+          {docs.data?.items?.filter(row => row.published).map(row => <option key={row.id} value={row.id}>{row.title}</option>)}
+        </select></Field>
+      </div>
+      {form.kind === 'GUIDE' && !unitId && <label>
+        <input type="checkbox" checked={form.assistant_knowledge}
+          onChange={event => setForm(values => ({ ...values, assistant_knowledge: event.target.checked }))} /> {copyText('Dùng làm nguồn cho GreenAssistant')}
+      </label>}
+      {['SURVEY', 'VOTE'].includes(form.kind) && <Field label={copyText('Lựa chọn (mỗi dòng một lựa chọn)')}>
+        <textarea value={form.options} onChange={set('options')} required />
+      </Field>}
+      {form.kind === 'VOTE' && <Field label={copyText('Căn cứ quy trình biểu quyết đã xác nhận')} value={form.confirmed_rule_reference} onChange={set('confirmed_rule_reference')} minLength={3} maxLength={300} required />}
+      {form.kind === 'EVENT' && <Field label={copyText('Số người tối đa')} type="number" min="1" value={form.capacity} onChange={set('capacity')} />}
+      <Field label={copyText('Nội dung')}><textarea rows={5} minLength={3} maxLength={20000} value={form.body} onChange={set('body')} required /></Field>
+      <p className="portal-help">{copyText(requiresBuildingScope
+        ? 'Chọn tòa nhà hoặc căn hộ trong phạm vi trước khi lưu nội dung.'
+        : 'Sau khi lưu bản nháp, bạn có thể thêm ảnh bìa trước khi trình Giám đốc duyệt.')}</p>
+      <button className="resident-primary" disabled={command.busy || requiresBuildingScope}>{copyText('Lưu bản nháp')}</button>
+    </form>}
+    {manager && canApprove && <div className="portal-actions" role="group" aria-label={copyText('Lọc bản tin theo trạng thái')}>
+      <button type="button" className="button-secondary" aria-pressed={!onlyPending} onClick={() => setOnlyPending(false)}>{copyText('Tất cả nội dung')}</button>
+      <button type="button" className="button-secondary" aria-pressed={onlyPending} onClick={() => setOnlyPending(true)}>
+        {phrase('Chờ Giám đốc duyệt ({0})', pendingCount)}
+      </button>
+    </div>}
+    {!state.loading && !state.error && <Records items={items}>{row => {
+      const actionPath = '/content/' + row.id + '/actions';
+      const recordVersion = row.id + ':' + row.version;
+      const editable = ['DRAFT', 'REJECTED'].includes(row.status);
+      const independentReviewer = canApprove && row.account_id !== accountId;
+      return <TranslatedRecord client={client} resourceType="PORTAL_CONTENT" resourceId={row.id} version={row.version || 1}
+        unitId={unitId} original={{ title: row.title, body: row.body }}>
+        {({ values, controls }) => <>
+          <div className="portal-record-head">
+            <h2 ref={draftId === row.id ? draftHeading : null} tabIndex={draftId === row.id ? -1 : undefined}>{values.title}</h2>
+            {manager && <Badge status={row.status} />}
+          </div>
+          <p>{when(row.publish_at)}{row.starts_at ? phrase(' · Lịch: {0} → {1}', when(row.starts_at), when(row.ends_at)) : ''}</p>
+          {controls}
+          {row.image_mime_type && (manager || row.status !== 'WITHDRAWN') && <PortalContentCover
+            key={'cover:' + recordVersion} client={client} row={row} unitId={unitId} />}
+          <p className="portal-content-body">{values.body}</p>
+          {manager && row.status === 'REJECTED' && row.change_reason && <p className="portal-help">{phrase('Lý do trả lại: {0}', row.change_reason)}</p>}
+          {row.document_id && <p>{copyText('Xem tài liệu đính kèm trong mục Tài liệu.')}</p>}
+          {manager && editable && <ContentCoverEditor key={'editor:' + recordVersion} row={row} command={command} actionPath={actionPath} />}
+          {manager && <div className="portal-actions">
+            {editable && <Action row={row} action="SUBMIT" label={copyText('Trình Giám đốc duyệt')} command={command} path={actionPath} />}
+            {independentReviewer && row.status === 'SUBMITTED' && <>
+              <Action row={row} action="APPROVE" label={copyText('Duyệt bản tin')} command={command} path={actionPath} />
+              <Action row={row} action="REJECT" label={copyText('Trả lại để chỉnh sửa')} command={command} path={actionPath} />
+            </>}
+            {row.status === 'APPROVED' && <Action row={row} action="PUBLISH" label={copyText('Công bố')} command={command} path={actionPath} />}
+            {independentReviewer && row.status === 'APPROVED' && <Action row={row} action="APPROVE" label={copyText('Duyệt lại')} command={command} path={actionPath} />}
+            {row.status === 'PUBLISHED' && <>
+              <Action row={row} action="WITHDRAW" label={copyText('Ngừng công bố')} command={command} path={actionPath} />
+              <Action row={row} action="CLOSE" label={copyText('Kết thúc tiếp nhận')} command={command} path={actionPath} />
+            </>}
+          </div>}
+          <ContentExecution key={recordVersion} client={client} row={row} unitId={unitId} manager={manager} canApprove={canApprove} onDone={state.refresh} />
+          {['EVENT', 'SURVEY', 'VOTE'].includes(row.kind) && <CommunityParticipation client={client} row={row} unitId={unitId} buildingId={buildingId} manager={manager} />}
+        </>}
+      </TranslatedRecord>;
+    }}</Records>}
   </Page>;
 }
 
-export function SettingsPanel({ client, onChangePassword, onLogoutAll }) {
+export function SettingsPanel({ client, onChangePassword, onLogoutAll, children }) {
   const [form, setForm] = useState({ currentPassword: '', newPassword: '', confirm: '' }); const [state, setState] = useState({});
-  return <Page title={copyText("Tài khoản")} description={copyText("Quản lý thông tin đăng nhập, ngôn ngữ và chế độ hiển thị.")}><DisplaySettings /><State state={state} /><AccountProfilePanel client={client} onSessionEnded={onLogoutAll} /><NotificationPreferences client={client} /><form className="surface portal-form" onSubmit={async e => { e.preventDefault(); if (form.newPassword !== form.confirm) { setState({ error: new Error('Mật khẩu nhập lại chưa khớp.') }); return; } setState({ loading: true }); try { await onChangePassword(form); setState({}); } catch (error) { setState({ error }); } }}><div className="portal-grid"><Field label={copyText("Mật khẩu hiện tại")} type="password" autoComplete="current-password" value={form.currentPassword} onChange={e => setForm(v => ({ ...v, currentPassword: e.target.value }))} required /><Field label={copyText("Mật khẩu mới (ít nhất 12 ký tự)")} type="password" autoComplete="new-password" minLength={12} maxLength={128} value={form.newPassword} onChange={e => setForm(v => ({ ...v, newPassword: e.target.value }))} required /><Field label={copyText("Nhập lại mật khẩu mới")} type="password" autoComplete="new-password" value={form.confirm} onChange={e => setForm(v => ({ ...v, confirm: e.target.value }))} required /></div><button className="resident-primary" aria-busy={state.loading} disabled={state.loading}>{copyText(state.loading ? "Đang lưu…" : "Đổi mật khẩu")}</button></form><button className="button-secondary" disabled={state.loading} onClick={async () => { setState({ loading: true }); try { await client.logoutAllSessions(); onLogoutAll(); } catch (error) { setState({ error }); } }}>{copyText("Đăng xuất tất cả thiết bị")}</button></Page>;
+  return <Page title={copyText("Tài khoản")} description={copyText("Quản lý thông tin đăng nhập, ngôn ngữ và chế độ hiển thị.")}>{children}<DisplaySettings /><State state={state} /><AccountProfilePanel client={client} onSessionEnded={onLogoutAll} /><NotificationPreferences client={client} /><form className="surface portal-form" onSubmit={async e => { e.preventDefault(); if (form.newPassword !== form.confirm) { setState({ error: new Error('Mật khẩu nhập lại chưa khớp.') }); return; } setState({ loading: true }); try { await onChangePassword(form); setState({}); } catch (error) { setState({ error }); } }}><div className="portal-grid"><Field label={copyText("Mật khẩu hiện tại")} type="password" autoComplete="current-password" value={form.currentPassword} onChange={e => setForm(v => ({ ...v, currentPassword: e.target.value }))} required /><Field label={copyText("Mật khẩu mới (ít nhất 12 ký tự)")} type="password" autoComplete="new-password" minLength={12} maxLength={128} value={form.newPassword} onChange={e => setForm(v => ({ ...v, newPassword: e.target.value }))} required /><Field label={copyText("Nhập lại mật khẩu mới")} type="password" autoComplete="new-password" value={form.confirm} onChange={e => setForm(v => ({ ...v, confirm: e.target.value }))} required /></div><button className="resident-primary" aria-busy={state.loading} disabled={state.loading}>{copyText(state.loading ? "Đang lưu…" : "Đổi mật khẩu")}</button></form><button className="button-secondary" disabled={state.loading} onClick={async () => { setState({ loading: true }); try { await client.logoutAllSessions(); onLogoutAll(); } catch (error) { setState({ error }); } }}>{copyText("Đăng xuất tất cả thiết bị")}</button></Page>;
 }
 
 export function RecoveryForm({ client }) {

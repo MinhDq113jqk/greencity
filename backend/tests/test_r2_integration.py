@@ -686,7 +686,8 @@ def test_service_request_list_contract_scope_filter_and_pagination(
         "sla_paused", "created_at", "category_code", "category_name", "owner_name", "work_order_count",
         "active_work_order_status", "active_work_order_assignment_pending", "active_work_order_needs_redispatch",
         "active_work_order_has_rework", "routing_department", "routing_status", "routing_assignee_name",
-        "is_routing_assignee", "routing_note", "routing_result_summary", "routing_rework_reason", "version",
+        "is_routing_assignee", "routing_note", "routing_result_summary", "routing_rework_reason",
+        "repair_appointment_status", "repair_appointment_starts_at", "repair_appointment_ends_at", "version",
     }
     assert first.json()["items"][0]["unit_number"] == case["units"][0].unit_number
     assert first.json()["items"][0]["building_name"] == case["buildings"][0].name

@@ -14,6 +14,7 @@ const survey = {
 const surveyResponsePath = `/portal/control/content/${survey.id}/responses`;
 const summaryPath = `/ai/community/${survey.id}/summarize-responses`;
 const comment = 'Vệ sinh sảnh sạch sẽ.';
+const cover = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+aPwoAAAAASUVORK5CYII=', 'base64');
 const checks = [];
 const check = (label, condition = true) => {
   assert.ok(condition, label);
@@ -26,9 +27,10 @@ async function main() {
   const errors = [];
   const summaryCalls = [];
   let submission;
+  let bulletin;
 
   async function signIn(role) {
-    const isManager = role === 'director';
+    const isManager = ['director', 'cskh'].includes(role);
     const accountId = randomUUID();
     const page = await browser.newPage({ locale: 'vi-VN' });
     page.on('pageerror', error => errors.push(error.message));
@@ -45,7 +47,33 @@ async function main() {
       if (path === '/portal/profile') return respond({ selected_unit_id: unitId,
         units: [{ id: unitId, unit_number: 'A-101', building_id: buildings[0].id, permissions: ['documents'] }],
         relationships: [] });
-      if (path === '/portal/content') return respond({ items: [survey] });
+      if (path === '/portal/content' && post) {
+        assert.equal(role, 'cskh');
+        const fields = request.postDataJSON();
+        assert.equal(fields.building_id, buildings[0].id);
+        bulletin = { ...fields, id: randomUUID(), account_id: accountId, status: 'DRAFT', version: 1 };
+        return respond(bulletin, 201);
+      }
+      if (path === '/portal/content') return respond({ items: bulletin ? [bulletin, survey] : [survey] });
+      if (bulletin && path === `/portal/content/${bulletin.id}/image`) {
+        if (!post) return route.fulfill({ status: 200, contentType: 'image/png', body: cover });
+        assert.equal(role, 'cskh');
+        assert.equal(url.searchParams.get('expected_version'), String(bulletin.version));
+        assert.equal(request.headers()['content-type'], 'image/png');
+        assert.ok(request.headers()['idempotency-key']);
+        assert.deepEqual(request.postDataBuffer(), cover);
+        bulletin = { ...bulletin, image_mime_type: 'image/png', image_alt: url.searchParams.get('alt'), version: bulletin.version + 1 };
+        return respond(bulletin);
+      }
+      if (bulletin && path === `/portal/content/${bulletin.id}/actions`) {
+        const { action, expected_version } = request.postDataJSON();
+        assert.equal(expected_version, bulletin.version);
+        assert.equal(role, action === 'APPROVE' ? 'director' : 'cskh');
+        const status = { SUBMIT: 'SUBMITTED', APPROVE: 'APPROVED', PUBLISH: 'PUBLISHED' }[action];
+        assert.ok(status);
+        bulletin = { ...bulletin, status, version: bulletin.version + 1 };
+        return respond(bulletin);
+      }
       if (path === surveyResponsePath) {
         if (post) {
           assert.ok(!isManager && request.headers()['idempotency-key']);
@@ -54,10 +82,10 @@ async function main() {
         }
         if (!isManager) assert.equal(url.searchParams.get('unit_id'), unitId);
         return respond({ items: submission ? [{ id: survey.id, answer: submission.answer, quantity: 1 }] : [],
-          totals: submission ? { [submission.answer]: 1 } : {}, can_summarize: isManager });
+          totals: submission ? { [submission.answer]: 1 } : {}, can_summarize: role === 'director' });
       }
       if (path === summaryPath) {
-        assert.ok(isManager && post);
+        assert.ok(role === 'director' && post);
         const buildingId = url.searchParams.get('building_id');
         summaryCalls.push(buildingId);
         if (buildingId === buildings[1].id) return respond({ mode: 'INSUFFICIENT', responses: 1, comments: 0,
@@ -117,6 +145,41 @@ async function main() {
     assert.deepEqual(summaryCalls, buildings.map(item => item.id));
     check('A survey with too few comments still displays option totals in the selected building',
       await manager.getByText('Hài lòng · 1 · 100%', { exact: true }).isVisible());
+    const staff = await signIn('cskh');
+    const staffMenu = staff.getByRole('navigation', { name: 'Điều hướng chính' });
+    await staffMenu.getByRole('button', { name: 'Dịch vụ cư dân', exact: true }).click();
+    await staff.getByRole('navigation', { name: 'Phân hệ dịch vụ cư dân' }).getByRole('button', { name: 'Nội dung', exact: true }).click();
+    await staff.getByLabel('Tòa nhà', { exact: true }).selectOption(buildings[0].id);
+    const draftForm = staff.locator('form').filter({ has: staff.getByRole('heading', { name: 'Soạn bản tin' }) });
+    const title = 'Lịch sinh hoạt tại sảnh';
+    await draftForm.getByLabel('Tiêu đề', { exact: true }).fill(title);
+    await draftForm.getByLabel('Công bố từ').fill('2026-09-16T09:00');
+    await draftForm.getByLabel('Nội dung', { exact: true }).fill('Chuẩn bị ghế tại sảnh tòa A.');
+    await draftForm.getByRole('button', { name: 'Lưu bản nháp' }).click();
+    const staffNews = staff.locator('.portal-records > .portal-record').filter({ has: staff.getByRole('heading', { name: title, exact: true }) });
+    await staffNews.getByLabel('Ảnh bìa bản tin').setInputFiles({ name: 'anh-bia.png', mimeType: 'image/png', buffer: cover });
+    await staffNews.getByLabel('Mô tả ảnh').fill('Sơ đồ sảnh tòa A');
+    await staffNews.getByRole('button', { name: 'Lưu ảnh bìa' }).click();
+    await staffNews.locator('.portal-content-cover').scrollIntoViewIfNeeded();
+    await staffNews.getByRole('img', { name: 'Sơ đồ sảnh tòa A' }).waitFor();
+    check('Resident services can save and preview a cover on a draft', bulletin.version === 2);
+
+    async function applyAction(article, label) {
+      await article.getByRole('button', { name: label, exact: true }).click();
+      await article.getByLabel(/Lý do/).fill('Nội dung đã được kiểm tra.');
+      await article.getByRole('button', { name: 'Xác nhận', exact: true }).click();
+    }
+    await applyAction(staffNews, 'Trình Giám đốc duyệt');
+    await staffNews.getByLabel('Ảnh bìa bản tin').waitFor({ state: 'hidden' });
+    check('A submitted publication is locked, with review controls absent for resident services', await staffNews.getByRole('button', { name: 'Duyệt bản tin', exact: true }).count() === 0);
+    await building.selectOption(buildings[0].id);
+    await manager.getByRole('button', { name: 'Chờ Giám đốc duyệt (1)', exact: true }).click();
+    const reviewNews = manager.locator('.portal-records > .portal-record').filter({ has: manager.getByRole('heading', { name: title, exact: true }) });
+    await reviewNews.locator('.portal-content-cover').scrollIntoViewIfNeeded();
+    await reviewNews.getByRole('img', { name: 'Sơ đồ sảnh tòa A' }).waitFor();
+    await applyAction(reviewNews, 'Duyệt bản tin');
+    await reviewNews.waitFor({ state: 'hidden' });
+    check('The director can preview the cover and approve the submitted bulletin', bulletin.status === 'APPROVED');
     check('The survey flow does not produce unhandled browser errors', !errors.length);
     console.log(`COMMUNITY SUMMARY UX: ${checks.length} checks passed.`);
   } finally {

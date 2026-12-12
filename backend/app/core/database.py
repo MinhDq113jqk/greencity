@@ -16,8 +16,13 @@ class Database:
         if search_path not in {"greencity", "public"}:
             raise ValueError("Unsupported PostgreSQL search_path")
         self.engine = create_engine(
-            settings.sqlalchemy_url(), pool_size=5, max_overflow=10,
-            pool_pre_ping=True, pool_timeout=10, echo=False, hide_parameters=True,
+            settings.sqlalchemy_url(),
+            pool_size=settings.database_pool_size,
+            max_overflow=settings.database_max_overflow,
+            pool_pre_ping=True,
+            pool_timeout=settings.database_pool_timeout,
+            echo=False,
+            hide_parameters=True,
             connect_args={
                 "options": (
                     "-c timezone=UTC -c statement_timeout=10000 "

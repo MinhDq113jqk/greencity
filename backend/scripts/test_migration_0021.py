@@ -5,7 +5,7 @@ from sqlalchemy import inspect, text
 from sqlalchemy.engine import make_url
 from app.core.config import Settings
 from app.core.database import Database
-from app.models.account import Account
+from scripts.migration_fixtures import add_legacy_account
 from app.models.tenant import Tenant
 from app.models.financial_control import FinanceEvent
 from scripts.test_migration_0018 import _assert_isolated, _migrate
@@ -30,8 +30,8 @@ def main():
         _migrate('upgrade','0021')
         with database.get_session() as s:
             tenant=Tenant(name='Synthetic guard '+uuid4().hex);s.add(tenant);s.flush()
-            actor=Account(tenant_id=tenant.id,username=uuid4().hex,full_name='Synthetic',hashed_password='token-only-test-account')
-            s.add(actor);s.flush();s.add(FinanceEvent(resource_type='FinanceCommand',resource_id=uuid4(),actor_id=actor.id,action='CREATE',reason='Synthetic guard',snapshot={}));s.commit()
+            actor_id = add_legacy_account(s, tenant_id=tenant.id, username=uuid4().hex, full_name='Synthetic')
+            s.add(FinanceEvent(resource_type='FinanceCommand',resource_id=uuid4(),actor_id=actor_id,action='CREATE',reason='Synthetic guard',snapshot={}));s.commit()
         refused=False
         try:_migrate('downgrade','0020')
         except Exception:refused=True

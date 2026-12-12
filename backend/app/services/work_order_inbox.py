@@ -113,6 +113,28 @@ def work_order_offer_fields(session, order, now):
             "maintenance_deferred_until": row[2]}
 
 
+def work_order_offer_fields_batch(session, orders, now) -> dict[UUID, dict]:
+    candidate_ids = [o.id for o in orders if o.status in ("DRAFT", "ASSIGNED")]
+    if not candidate_ids:
+        return {}
+    issued = select(OperationsRecord.id).where(
+        *issued_work_order_offer(OperationsRecord)).correlate(WorkOrder).exists()
+    rows = session.execute(select(
+        WorkOrder.id,
+        issued,
+        work_order_assignment_pending(now),
+        maintenance_deferral(WorkOrder, now).scalar_subquery(),
+    ).select_from(WorkOrder).where(WorkOrder.id.in_(candidate_ids))).all()
+    return {
+        wo_id: {
+            "assignment_pending": bool(pending),
+            "assignment_needs_redispatch": bool(has_issued and not pending and deferred_until is None),
+            "maintenance_deferred_until": deferred_until,
+        }
+        for wo_id, has_issued, pending, deferred_until in rows
+    }
+
+
 def own_technical_offer_ids(context, now):
     site_wide = any(grant.role == "technician" and grant.building_id is None for grant in context.role_grants)
     buildings = None if site_wide else [grant.building_id for grant in context.role_grants

@@ -1,10 +1,14 @@
 import hashlib
+from io import BytesIO
 from pathlib import Path
 from uuid import UUID, uuid4
 
-from fastapi import APIRouter, Depends, Header, Request
-from fastapi.responses import FileResponse
+from fastapi import APIRouter, Depends, Header, Query, Request
+from fastapi.responses import FileResponse, Response
+from PIL import Image, ImageOps, UnidentifiedImageError
 from sqlalchemy import and_, or_, select
+from sqlalchemy.orm import undefer
+from starlette.concurrency import run_in_threadpool
 
 from app.core.exceptions import AppError
 from app.core.policy import UserContext, get_current_user_context, scope_not_found
@@ -13,11 +17,14 @@ from app.models.resident_portal import PortalDossier, ResidentDocument, PortalCo
 from app.schemas.resident_portal import ContentInput, PortalAction
 from app.services.r2 import MAX_EVIDENCE_BYTES, validate_image_evidence, ImageEvidenceError, require_version, utc_now
 from app.services.private_storage import verified_private_path, write_private_bytes
+from app.services.operational_control import building_scope
 from app.services.resident_portal import (
-    MANAGERS, command, resident, retire_content_predecessor, scope_values, scoped, staff_conditions, unit_for, view,
+    CONTENT_EDITORS, CONTENT_REVIEWERS, MANAGERS, command, content_command, resident,
+    retire_content_predecessor, scope_values, scoped, staff_conditions, unit_for, view,
 )
 
 router = APIRouter(prefix="/portal", tags=["Resident documents and content"])
+MAX_COVER_BYTES = 5 * 1024 * 1024
 
 
 def _document_conditions(context, unit_id=None):
@@ -219,7 +226,8 @@ def document_action(identifier: UUID, body: PortalAction, request: Request,
 
 
 @router.get("/content")
-def content_list(request: Request, unit_id: UUID | None = None, context: UserContext = Depends(get_current_user_context)):
+def content_list(request: Request, unit_id: UUID | None = None, building_id: UUID | None = None,
+                 context: UserContext = Depends(get_current_user_context)):
     with request.app.state.database.get_session() as session:
         conditions = list(context.scope_conditions(PortalContent))
         if resident(context):
@@ -230,9 +238,13 @@ def content_list(request: Request, unit_id: UUID | None = None, context: UserCon
                 or_(PortalContent.building_id.is_(None), PortalContent.building_id == unit.building_id),
                 or_(PortalContent.unit_id.is_(None), PortalContent.unit_id == unit.id)))
         else:
-            conditions.extend(staff_conditions(context, PortalContent))
+            conditions.extend(staff_conditions(context, PortalContent, CONTENT_EDITORS))
+            if building_id:
+                conditions.append(PortalContent.building_id == building_id)
+            if unit_id:
+                conditions.append(PortalContent.unit_id == unit_id)
         from app.services.grounded_assistant import _row_allowed_for_actor
-        is_manager = not resident(context) and any(r in MANAGERS for r in context.roles)
+        is_manager = not resident(context)
         rows = session.scalars(select(PortalContent).where(*conditions).order_by(PortalContent.publish_at.desc()).limit(200)).all()
         return {"items": [view(row) for row in rows if is_manager or _row_allowed_for_actor(row, context)]}
 
@@ -241,13 +253,12 @@ def content_list(request: Request, unit_id: UUID | None = None, context: UserCon
 def create_content(body: ContentInput, request: Request, context: UserContext = Depends(get_current_user_context),
                    key: str = Header(..., alias="Idempotency-Key")):
     def execute(session):
-        unit = unit_for(session, context, body.unit_id, lock=True) if body.unit_id else None
-        context.assert_role(*MANAGERS)
+        unit = unit_for(session, context, body.unit_id, roles=CONTENT_EDITORS, lock=True) if body.unit_id else None
         if unit is None:
             if body.building_id:
-                context.assert_building_role(body.building_id, *MANAGERS)
+                building_scope(session, context, body.building_id, CONTENT_EDITORS)
             else:
-                context.assert_role("admin", "director")
+                context.assert_site_wide_role(*CONTENT_REVIEWERS)
         if unit and body.building_id and unit.building_id != body.building_id:
             raise scope_not_found()
         if body.document_id:
@@ -260,25 +271,107 @@ def create_content(body: ContentInput, request: Request, context: UserContext = 
                             **body.model_dump(exclude={"unit_id", "building_id"}))
         session.add(row)
         return row, "documents"
-    return command(request, context, key, "content.create", body.model_dump(mode="json"), execute)
+    return content_command(request, context, key, "content.create", body.model_dump(mode="json"), execute)
+
+
+def encode_content_cover(content, mime):
+    try:
+        validate_image_evidence(content, mime)
+        with Image.open(BytesIO(content), formats=("PNG", "JPEG")) as original:
+            if original.width * original.height > 12_000_000 or getattr(original, "is_animated", False):
+                raise ValueError("Unsupported image dimensions or animation")
+            oriented = ImageOps.exif_transpose(original)
+            image = oriented.convert("RGBA" if mime == "image/png" else "RGB")
+        image.info.clear()
+        image.thumbnail((1600, 1600))
+        output = BytesIO()
+        image.save(output, format="PNG" if mime == "image/png" else "JPEG", optimize=True)
+    except (ImageEvidenceError, Image.DecompressionBombError, UnidentifiedImageError, OSError, ValueError):
+        raise AppError("ERR-FILE-TYPE", "Chọn ảnh tĩnh PNG hoặc JPEG hợp lệ, tối đa 12 triệu điểm ảnh.", 422) from None
+    if output.tell() > MAX_COVER_BYTES:
+        raise AppError("ERR-FILE-SIZE", "Ảnh sau khi xử lý vượt 5 MB. Hãy chọn ảnh nhỏ hơn.", 413)
+    return output.getvalue()
+
+
+@router.post("/content/{identifier}/image")
+async def upload_content_cover(identifier: UUID, request: Request, expected_version: int = Query(ge=1),
+                               alt: str = Query(default="", max_length=200),
+                               context: UserContext = Depends(get_current_user_context),
+                               key: str = Header(..., alias="Idempotency-Key")):
+    context.assert_role(*CONTENT_EDITORS)
+    content = bytearray()
+    async for chunk in request.stream():
+        if len(content) + len(chunk) > MAX_COVER_BYTES:
+            raise AppError("ERR-FILE-SIZE", "Ảnh bìa vượt giới hạn 5 MB.", 413)
+        content.extend(chunk)
+    mime = request.headers.get("content-type", "").partition(";")[0]
+    image = await run_in_threadpool(encode_content_cover, bytes(content), mime)
+    description = alt.strip()
+
+    def execute(session):
+        row = scoped(session, context, PortalContent, identifier, lock=True, roles=CONTENT_EDITORS)
+        require_version(row.version, expected_version)
+        if row.status not in ("DRAFT", "REJECTED"):
+            raise AppError("ERR-STATE-TRANSITION", "Chỉ sửa ảnh bìa khi nội dung ở bản nháp hoặc bị trả lại.", 409)
+        row.image_bytes = image
+        row.image_mime_type = mime
+        row.image_alt = description or None
+        row.version += 1
+        return row, "documents"
+
+    payload = {"id": str(identifier), "version": expected_version, "sha256": hashlib.sha256(content).hexdigest(),
+               "mime": mime, "alt": description}
+    return await run_in_threadpool(content_command, request, context, key, "content.image", payload, execute)
+
+
+@router.get("/content/{identifier}/image", response_class=Response)
+def content_cover(identifier: UUID, request: Request, unit_id: UUID | None = None,
+                  context: UserContext = Depends(get_current_user_context)):
+    with request.app.state.database.get_session() as session:
+        if resident(context):
+            if unit_id is None:
+                raise scope_not_found()
+            unit = unit_for(session, context, unit_id, "documents")
+            from app.services.grounded_assistant import _row_allowed_for_actor
+            row = session.scalar(select(PortalContent).options(undefer(PortalContent.image_bytes)).where(
+                PortalContent.id == identifier, *context.scope_conditions(PortalContent),
+                PortalContent.status.in_(("PUBLISHED", "CLOSED")), PortalContent.publish_at <= utc_now(),
+                or_(PortalContent.building_id.is_(None), PortalContent.building_id == unit.building_id),
+                or_(PortalContent.unit_id.is_(None), PortalContent.unit_id == unit.id),
+            ))
+            if row is None or not _row_allowed_for_actor(row, context):
+                raise scope_not_found()
+        else:
+            row = scoped(session, context, PortalContent, identifier, roles=CONTENT_EDITORS)
+        if not row.image_mime_type or not row.image_bytes:
+            raise scope_not_found()
+        return Response(row.image_bytes, media_type=row.image_mime_type, headers={
+            "Cache-Control": "private, no-store", "X-Content-Type-Options": "nosniff",
+        })
 
 
 @router.post("/content/{identifier}/actions")
 def content_action(identifier: UUID, body: PortalAction, request: Request,
                    context: UserContext = Depends(get_current_user_context), key: str = Header(..., alias="Idempotency-Key")):
+    roles = CONTENT_REVIEWERS if body.action in ("APPROVE", "REJECT") else CONTENT_EDITORS
+
     def execute(session):
-        context.assert_role(*MANAGERS)
-        row = scoped(session, context, PortalContent, identifier, lock=True)
+        row = scoped(session, context, PortalContent, identifier, lock=True, roles=roles)
         require_version(row.version, body.expected_version)
         if body.action == 'SUBMIT' and row.status in {'DRAFT', 'REJECTED'}:
+            if row.status == 'REJECTED':
+                row.change_reason = None
             row.status = 'SUBMITTED'
-        elif body.action in {'APPROVE', 'REJECT'} and row.status == 'SUBMITTED':
+        elif ((body.action in ('APPROVE', 'REJECT') and row.status == 'SUBMITTED')
+              or (body.action == 'APPROVE' and row.status == 'APPROVED')):
             from app.services.operational_control import independent
-            independent(context, row)
+            independent(context, row, CONTENT_REVIEWERS)
             if row.kind == 'VOTE' and not row.policy.get('confirmed_rule_reference'):
                 raise AppError('ERR-POLICY-INCOMPLETE', 'Cần xác nhận quy trình biểu quyết trước khi duyệt.', 409)
             row.status = 'APPROVED' if body.action == 'APPROVE' else 'REJECTED'
             row.approved_by_id = context.account_id if body.action == 'APPROVE' else None
+            if body.action == 'REJECT':
+                row.change_reason = body.reason
         elif body.action == "PUBLISH" and row.status == "APPROVED":
             from app.models.account import Account
             from app.core.policy import context_for_account
@@ -286,7 +379,10 @@ def content_action(identifier: UUID, body: PortalAction, request: Request,
             checker = session.get(Account, row.approved_by_id)
             if not checker or not checker.is_active:
                 raise AppError('ERR-APPROVAL-STALE', 'Người duyệt không còn hoạt động.', 409)
-            independent(context_for_account(session, checker, row.site_id), row)
+            checker_context = context_for_account(session, checker, row.site_id)
+            if not checker_context.matching_grants(frozenset(CONTENT_REVIEWERS), row.building_id):
+                raise AppError('ERR-APPROVAL-STALE', 'Cần Giám đốc duyệt lại trước khi công bố.', 409)
+            independent(checker_context, row, CONTENT_REVIEWERS)
             now = utc_now()
             if row.kind == 'GUIDE' and row.ends_at is not None and row.ends_at <= max(now, row.publish_at):
                 raise AppError('ERR-CONTENT-EFFECTIVE-PERIOD', 'Cẩm nang cần còn hiệu lực sau thời điểm công bố.', 409)
@@ -295,6 +391,8 @@ def content_action(identifier: UUID, body: PortalAction, request: Request,
                 row.kind != 'GUIDE' or row.starts_at is None or row.starts_at <= now
             ):
                 retire_content_predecessor(session, context, row)
+        elif body.action == "REMOVE_IMAGE" and row.status in ("DRAFT", "REJECTED") and row.image_mime_type:
+            row.image_bytes = row.image_mime_type = row.image_alt = None
         elif body.action == 'CLOSE' and row.status == 'PUBLISHED':
             if row.kind == 'MEETING':
                 from app.models.sad_completion import CommunityTask
@@ -316,4 +414,5 @@ def content_action(identifier: UUID, body: PortalAction, request: Request,
         from app.services.operational_control import event
         event(session, context, row, body.action, body.reason)
         return row, "documents"
-    return command(request, context, key, f"content.{body.action.lower()}", {"id": str(identifier), **body.model_dump(mode="json")}, execute)
+    return content_command(request, context, key, f"content.{body.action.lower()}",
+                           {"id": str(identifier), **body.model_dump(mode="json")}, execute, roles=roles)

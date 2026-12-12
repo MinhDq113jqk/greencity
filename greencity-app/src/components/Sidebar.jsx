@@ -1,13 +1,13 @@
 import { errorMessage, roleLabels, message as copyText, phrase } from "../preferences/messages.js";
 import React, { useState } from 'react';
-import { LayoutDashboard, CalendarDays, CheckSquare, Wrench, Sparkles, ShieldCheck, Package, Users, BadgePercent, Upload, Bell, PanelLeftClose, PanelLeftOpen, Building, LogOut, ChevronRight, Store } from 'lucide-react';
+import { LayoutDashboard, CalendarDays, CheckSquare, Wrench, Sparkles, ShieldCheck, Package, Users, BadgePercent, Upload, Bell, PanelLeftClose, PanelLeftOpen, Building, LogOut, ChevronRight, Store, Headset } from 'lucide-react';
 import { GreenCityLogo } from './GreenCityLogo';
 import { GreenPet } from './assistant/GreenPet';
 
-const icons = { LayoutDashboard, CalendarDays, CheckSquare, Wrench, Sparkles, ShieldCheck, Package, Users, BadgePercent, Upload, Bell, Store };
+const icons = { LayoutDashboard, CalendarDays, CheckSquare, Wrench, Sparkles, ShieldCheck, Package, Users, BadgePercent, Upload, Bell, Store, Headset };
 const groups = [
   { label: 'Không gian làm việc', ids: ['overview', 'schedule', 'workforce', 'assistant'] },
-  { label: 'Vận hành khu đô thị', ids: ['tasks', 'maintenance', 'cleaning', 'security', 'parcels', 'residents', 'commercial', 'portal', 'finance', 'imports'] },
+  { label: 'Vận hành khu đô thị', ids: ['tasks', 'maintenance', 'cleaning', 'security', 'parcels', 'residents', 'commercial', 'portal', 'support-chat', 'finance', 'imports'] },
   { label: 'Thông báo', ids: ['notifications'] },
 ];
 
@@ -32,7 +32,7 @@ function SidebarAccount({ account, settings, currentTab, setCurrentTab }) {
 }
 
 export const Sidebar = ({ currentTab, setCurrentTab, navItems, collapsed, setCollapsed, activeSite, activeSiteId,
-  allowedSites = [], onSwitchSite, isSwitchingSite = false, siteSwitchError, taskCount, unreadCount, account, onLogout }) => {
+  allowedSites = [], onSwitchSite, isSwitchingSite = false, siteSwitchError, taskCount, unreadCount, supportCount = 0, account, onLogout }) => {
   const [assistantNavHover, setAssistantNavHover] = useState(0);
   return <aside className={`desktop-sidebar ${collapsed ? 'is-collapsed' : ''}`} aria-label={copyText("Thanh bên GreenCity")}>
     <div className="sidebar-brand"><GreenCityLogo collapsed={collapsed} /></div>
@@ -56,7 +56,7 @@ export const Sidebar = ({ currentTab, setCurrentTab, navItems, collapsed, setCol
           const item = navItems.find(entry => entry.id === id);
           if (!item) return null;
           const Icon = icons[item.icon];
-          const count = id === 'tasks' ? taskCount : id === 'notifications' ? unreadCount : null;
+          const count = id === 'tasks' ? taskCount : id === 'notifications' ? unreadCount : id === 'support-chat' ? supportCount : null;
           return <button key={id} type="button" data-nav={id} onClick={() => setCurrentTab(id)} onPointerEnter={id === 'assistant' ? () => setAssistantNavHover(value => value + 1) : undefined} aria-current={currentTab === id ? 'page' : undefined}
             aria-label={copyText(item.label)} title={copyText(item.label)} className={`nav-item ${currentTab === id ? 'is-active' : ''}`}>
             {id === 'assistant' ? <GreenPet className="nav-assistant-logo" hoverSignal={assistantNavHover} /> : <Icon size={19} aria-hidden="true" />}<span className="sidebar-copy nav-label">{copyText(item.label)}</span>

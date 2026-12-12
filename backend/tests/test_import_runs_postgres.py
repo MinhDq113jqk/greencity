@@ -1,5 +1,6 @@
 """PostgreSQL acceptance evidence for durable, scoped Unit CSV ImportRun."""
 
+from contextlib import ExitStack
 import csv
 import io
 import os
@@ -548,26 +549,27 @@ def test_concurrent_upload_replay_and_apply_are_serialized(import_run_case):
             gate = Barrier(len(specifications) + 1)
             results, failures = {}, []
 
-            def worker(label, path, params, headers, content):
-                worker_database = Database(settings)
+            def worker(client, label, path, params, headers, content):
                 try:
-                    with TestClient(create_app(settings, worker_database)) as client:
-                        gate.wait(timeout=5)
-                        response = client.post(path, params=params, headers=headers, content=content)
-                        results[label] = (response.status_code, response.json())
-                except BaseException as exc:  # Report worker failures in the assertion below.
+                    gate.wait(timeout=5)
+                    response = client.post(path, params=params, headers=headers, content=content)
+                    results[label] = (response.status_code, response.json())
+                except BaseException as exc:
                     failures.append(exc)
-                finally:
-                    worker_database.close()
 
-            workers = [Thread(target=worker, args=specification, daemon=True)
-                       for specification in specifications]
-            for worker_thread in workers:
-                worker_thread.start()
-            gate.wait(timeout=5)
-            for worker_thread in workers:
-                worker_thread.join(timeout=10)
-            assert not any(worker_thread.is_alive() for worker_thread in workers)
+            with ExitStack() as resources:
+                workers = []
+                for specification in specifications:
+                    worker_database = Database(settings)
+                    resources.callback(worker_database.close)
+                    client = resources.enter_context(TestClient(create_app(settings, worker_database)))
+                    workers.append(Thread(target=worker, args=(client, *specification), daemon=True))
+                for worker_thread in workers:
+                    worker_thread.start()
+                gate.wait(timeout=5)
+                for worker_thread in workers:
+                    worker_thread.join(timeout=10)
+                assert not any(worker_thread.is_alive() for worker_thread in workers)
             assert not failures
             return results
 

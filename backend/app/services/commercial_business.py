@@ -331,24 +331,12 @@ def is_license_currently_valid(
     return True
 
 
-def business_compliance_breakdown(
-    session,
+def _compliance_breakdown_from_pairs(
     business: CommercialBusiness,
-    *,
-    today: date | None = None,
+    pairs: list[tuple[CommercialBusinessLicense, CommercialDocument | None]],
+    d: date,
 ) -> dict[str, Any]:
-    d = today or business_date()
     required = list(business.required_permits_snapshot or ["BUSINESS_REGISTRATION"])
-    stmt = (
-        select(CommercialBusinessLicense, CommercialDocument)
-        .outerjoin(
-            CommercialDocument,
-            CommercialDocument.id == CommercialBusinessLicense.commercial_document_id,
-        )
-        .where(CommercialBusinessLicense.business_id == business.id)
-        .order_by(CommercialBusinessLicense.effective_from.desc(), CommercialBusinessLicense.created_at.desc())
-    )
-    pairs = session.execute(stmt).all()
     valid_by_type: dict[str, CommercialBusinessLicense] = {}
     pending_renewals: list[str] = []
     quarantined_hit = False
@@ -371,6 +359,57 @@ def business_compliance_breakdown(
         "has_quarantined_or_revoked_doc": quarantined_hit,
         "checked_on": d.isoformat(),
     }
+
+
+def _batch_compliance_breakdowns(
+    session,
+    businesses: list[CommercialBusiness],
+    *,
+    today: date,
+) -> dict[UUID, dict[str, Any]]:
+    if not businesses:
+        return {}
+    biz_ids = [b.id for b in businesses]
+    pairs_rows = session.execute(
+        select(CommercialBusinessLicense, CommercialDocument)
+        .outerjoin(
+            CommercialDocument,
+            CommercialDocument.id == CommercialBusinessLicense.commercial_document_id,
+        )
+        .where(CommercialBusinessLicense.business_id.in_(biz_ids))
+        .order_by(
+            CommercialBusinessLicense.business_id,
+            CommercialBusinessLicense.effective_from.desc(),
+            CommercialBusinessLicense.created_at.desc(),
+        )
+    ).all()
+    pairs_by_biz: dict[UUID, list[tuple[CommercialBusinessLicense, CommercialDocument | None]]] = {}
+    for lic, doc in pairs_rows:
+        pairs_by_biz.setdefault(lic.business_id, []).append((lic, doc))
+    return {
+        b.id: _compliance_breakdown_from_pairs(b, pairs_by_biz.get(b.id, []), today)
+        for b in businesses
+    }
+
+
+def business_compliance_breakdown(
+    session,
+    business: CommercialBusiness,
+    *,
+    today: date | None = None,
+) -> dict[str, Any]:
+    d = today or business_date()
+    stmt = (
+        select(CommercialBusinessLicense, CommercialDocument)
+        .outerjoin(
+            CommercialDocument,
+            CommercialDocument.id == CommercialBusinessLicense.commercial_document_id,
+        )
+        .where(CommercialBusinessLicense.business_id == business.id)
+        .order_by(CommercialBusinessLicense.effective_from.desc(), CommercialBusinessLicense.created_at.desc())
+    )
+    pairs = session.execute(stmt).all()
+    return _compliance_breakdown_from_pairs(business, pairs, d)
 
 
 def business_currently_compliant(
@@ -597,6 +636,70 @@ def load_business_for_actor(
     return row
 
 
+def preload_businesses_serialization_context(
+    session,
+    businesses: list[CommercialBusiness],
+    *,
+    today: date | None = None,
+    include_invitations: bool = False,
+    precomputed_compliance: dict[UUID, dict[str, Any]] | None = None,
+) -> dict[str, Any]:
+    d = today or business_date()
+    if not businesses:
+        return {
+            "compliance_by_biz_id": {},
+            "buildings_by_id": {},
+            "nodes_by_id": {},
+            "invitations_by_biz_id": {},
+        }
+
+    comp_map: dict[UUID, dict[str, Any]] = dict(precomputed_compliance or {})
+    missing_comp = [b for b in businesses if b.id not in comp_map]
+    if missing_comp:
+        comp_map.update(_batch_compliance_breakdowns(session, missing_comp, today=d))
+
+    bldg_ids = {b.building_id for b in businesses if b.building_id is not None}
+    buildings_by_id = (
+        {
+            bldg.id: bldg
+            for bldg in session.scalars(select(Building).where(Building.id.in_(bldg_ids))).all()
+        }
+        if bldg_ids
+        else {}
+    )
+
+    node_ids = {b.property_node_id for b in businesses if b.property_node_id is not None}
+    nodes_by_id = (
+        {
+            node.id: node
+            for node in session.scalars(select(PropertyNode).where(PropertyNode.id.in_(node_ids))).all()
+        }
+        if node_ids
+        else {}
+    )
+
+    invitations_by_biz_id: dict[UUID, AccountInvitation] = {}
+    if include_invitations:
+        biz_ids = [b.id for b in businesses]
+        inv_rows = session.scalars(
+            select(AccountInvitation)
+            .where(
+                AccountInvitation.business_id.in_(biz_ids),
+                AccountInvitation.status.in_(("PENDING", "SENT")),
+            )
+            .distinct(AccountInvitation.business_id)
+            .order_by(AccountInvitation.business_id, AccountInvitation.created_at.desc())
+        ).all()
+        invitations_by_biz_id = {inv.business_id: inv for inv in inv_rows if inv.business_id is not None}
+
+    return {
+        "compliance_by_biz_id": comp_map,
+        "buildings_by_id": buildings_by_id,
+        "nodes_by_id": nodes_by_id,
+        "invitations_by_biz_id": invitations_by_biz_id,
+    }
+
+
 def serialize_business_for_staff_or_merchant(
     session,
     business: CommercialBusiness,
@@ -604,26 +707,33 @@ def serialize_business_for_staff_or_merchant(
     today: date | None = None,
     include_sensitive: bool = True,
     include_invitation: bool = True,
+    preloaded: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     d = today or business_date()
     data = view(business)
     data.pop("identity_hash", None)
-    comp = business_compliance_breakdown(session, business, today=d)
-    bldg = session.get(Building, business.building_id)
-    node = session.get(PropertyNode, business.property_node_id)
-    active_inv = (
-        session.scalar(
-            select(AccountInvitation)
-            .where(
-                AccountInvitation.business_id == business.id,
-                AccountInvitation.status.in_(("PENDING", "SENT")),
+    if preloaded is not None:
+        comp = preloaded["compliance_by_biz_id"].get(business.id) or business_compliance_breakdown(session, business, today=d)
+        bldg = preloaded["buildings_by_id"].get(business.building_id)
+        node = preloaded["nodes_by_id"].get(business.property_node_id)
+        active_inv = preloaded["invitations_by_biz_id"].get(business.id) if include_invitation else None
+    else:
+        comp = business_compliance_breakdown(session, business, today=d)
+        bldg = session.get(Building, business.building_id)
+        node = session.get(PropertyNode, business.property_node_id)
+        active_inv = (
+            session.scalar(
+                select(AccountInvitation)
+                .where(
+                    AccountInvitation.business_id == business.id,
+                    AccountInvitation.status.in_(("PENDING", "SENT")),
+                )
+                .order_by(AccountInvitation.created_at.desc())
+                .limit(1)
             )
-            .order_by(AccountInvitation.created_at.desc())
-            .limit(1)
+            if include_invitation
+            else None
         )
-        if include_invitation
-        else None
-    )
     if not include_sensitive:
         for hidden_field in (
             "tax_code",
@@ -678,12 +788,18 @@ def serialize_business_for_resident(
     *,
     today: date | None = None,
     now: datetime | None = None,
+    preloaded: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     """Resident-safe public directory payload (never exposes tax_code, lease, ledger, or raw documents)."""
     d = today or business_date(now)
-    comp = business_compliance_breakdown(session, business, today=d)
-    bldg = session.get(Building, business.building_id)
-    node = session.get(PropertyNode, business.property_node_id)
+    if preloaded is not None:
+        comp = preloaded["compliance_by_biz_id"].get(business.id) or business_compliance_breakdown(session, business, today=d)
+        bldg = preloaded["buildings_by_id"].get(business.building_id)
+        node = preloaded["nodes_by_id"].get(business.property_node_id)
+    else:
+        comp = business_compliance_breakdown(session, business, today=d)
+        bldg = session.get(Building, business.building_id)
+        node = session.get(PropertyNode, business.property_node_id)
     open_info = live_open_state(business.operating_hours, now=now)
     return {
         "id": str(business.id),
@@ -710,7 +826,7 @@ def serialize_business_for_resident(
     }
 
 
-def compliant_directory_businesses(
+def compliant_directory_businesses_with_context(
     session,
     *,
     tenant_id: UUID,
@@ -719,7 +835,7 @@ def compliant_directory_businesses(
     category: str | None = None,
     building_id: UUID | None = None,
     search: str | None = None,
-) -> list[CommercialBusiness]:
+) -> tuple[list[CommercialBusiness], dict[str, Any]]:
     d = today or business_date()
     stmt = select(CommercialBusiness).where(
         CommercialBusiness.tenant_id == tenant_id,
@@ -733,7 +849,7 @@ def compliant_directory_businesses(
         stmt = stmt.where(CommercialBusiness.building_id == building_id)
     candidates = session.scalars(stmt.order_by(CommercialBusiness.brand_name.asc())).all()
     q_norm = (search or "").strip().lower()
-    out: list[CommercialBusiness] = []
+    matched: list[CommercialBusiness] = []
     for biz in candidates:
         if q_norm:
             hay = " ".join(
@@ -747,8 +863,39 @@ def compliant_directory_businesses(
             ).lower()
             if q_norm not in hay:
                 continue
-        if business_currently_compliant(session, biz, today=d):
-            out.append(biz)
+        matched.append(biz)
+
+    comp_map = _batch_compliance_breakdowns(session, matched, today=d)
+    out = [biz for biz in matched if comp_map[biz.id]["is_compliant"]]
+    preloaded = preload_businesses_serialization_context(
+        session,
+        out,
+        today=d,
+        include_invitations=False,
+        precomputed_compliance=comp_map,
+    )
+    return out, preloaded
+
+
+def compliant_directory_businesses(
+    session,
+    *,
+    tenant_id: UUID,
+    site_id: UUID,
+    today: date | None = None,
+    category: str | None = None,
+    building_id: UUID | None = None,
+    search: str | None = None,
+) -> list[CommercialBusiness]:
+    out, _ = compliant_directory_businesses_with_context(
+        session,
+        tenant_id=tenant_id,
+        site_id=site_id,
+        today=today,
+        category=category,
+        building_id=building_id,
+        search=search,
+    )
     return out
 
 

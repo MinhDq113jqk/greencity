@@ -31,6 +31,12 @@ services:
       FORWARDED_ALLOW_IPS: ${GREENCITY_PROXY_IP:-172.30.240.2}
       PRIVATE_STORAGE_PATH: /srv/private-evidence
       ASSISTANT_ENABLED: "false"
+      TIMO_PAYMENT_DEMO_ENABLED: "false"
+      SUPPORT_CALLS_ENABLED: "${SUPPORT_CALLS_ENABLED:-false}"
+      SUPPORT_CALL_TURN_HOST: "${SUPPORT_CALL_TURN_HOST:-}"
+      SUPPORT_CALL_STUN_URLS: "${SUPPORT_CALL_STUN_URLS:-[]}"
+      SUPPORT_CALL_TURN_URLS: "${SUPPORT_CALL_TURN_URLS:-[]}"
+      SUPPORT_CALL_TURN_SECRET: "${SUPPORT_CALL_TURN_SECRET:-}"
       DATABASE_URL_SECRET_FILE: /run/secrets/runtime_database_url
     secrets:
       - runtime_database_url
@@ -146,6 +152,29 @@ services:
     depends_on:
       frontend:
         condition: service_started
+    restart: unless-stopped
+
+  coturn:
+    profiles: ["voice-turn"]
+    image: coturn/coturn:4.6.3-alpine
+    environment:
+      TURN_REALM: ${TURN_REALM:-${SUPPORT_CALL_TURN_HOST:-${PUBLIC_HOST:-localhost}}}
+      TURN_EXTERNAL_IP: ${TURN_EXTERNAL_IP:-}
+      SUPPORT_CALL_TURN_SECRET: ${SUPPORT_CALL_TURN_SECRET:-}
+    ports:
+      - "3478:3478/udp"
+      - "3478:3478/tcp"
+      - "5349:5349/tcp"
+      - "49152-49252:49152-49252/udp"
+    volumes:
+      - ./coturn/turnserver.conf:/etc/coturn/turnserver.conf:ro
+    read_only: true
+    security_opt:
+      - no-new-privileges:true
+    entrypoint:
+      - sh
+      - -c
+      - '[ -n "$$SUPPORT_CALL_TURN_SECRET" ] || { echo "SUPPORT_CALL_TURN_SECRET is required" >&2; exit 1; }; exec turnserver -c /etc/coturn/turnserver.conf --realm="$$TURN_REALM" --static-auth-secret="$$SUPPORT_CALL_TURN_SECRET" $${TURN_EXTERNAL_IP:+--external-ip="$$TURN_EXTERNAL_IP"}'
     restart: unless-stopped
 
 networks:

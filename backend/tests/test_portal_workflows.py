@@ -693,7 +693,7 @@ def test_closure_cancels_conflicts_and_worker_notifies_once(portal_case):
     with case['database'].get_session() as session:
         checker = Account(tenant_id=case['tenant'].id, username='content_'+uuid4().hex, full_name='Synthetic checker', hashed_password='token-only-test-account')
         session.add(checker); session.flush()
-        session.add(AccountRole(account_id=checker.id, role='admin', site_id=case['site'].id, building_id=None)); session.commit()
+        session.add(AccountRole(account_id=checker.id, role='director', site_id=case['site'].id, building_id=None)); session.commit()
     case['auth']['content_checker'] = {'Authorization': 'Bearer ' + mint_session_token(case['database'], checker.id, case['settings'].auth_secret(), claims={'active_site_id': str(case['site'].id)})}
     approved = action(case, f"/content/{draft['id']}/actions", submitted, 'APPROVE', 'content_checker')
     assert approved.status_code == 200, approved.text

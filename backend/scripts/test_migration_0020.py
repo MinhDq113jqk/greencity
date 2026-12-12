@@ -3,12 +3,12 @@ from datetime import date
 import os
 from uuid import uuid4
 
-from sqlalchemy import inspect, text, MetaData, Table
-from types import SimpleNamespace
+from sqlalchemy import inspect, text
 from sqlalchemy.engine import make_url
 
 from app.core.config import Settings
 from app.core.database import Database
+from scripts.migration_fixtures import add_legacy
 from app.models.account import Account
 from app.models.billing import AccountingPeriod, BillingAccount, BillingInvoice, BillingRun, FeePolicy, FeePolicyVersion
 from app.models.building import Building
@@ -16,16 +16,6 @@ from app.models.site import Site
 from app.models.tenant import Tenant
 from app.models.unit import Unit
 from scripts.test_migration_0018 import _assert_isolated, _migrate
-
-
-def add_legacy(session, model, **values):
-    table = Table(model.__tablename__, MetaData(), schema='greencity', autoload_with=session.get_bind())
-    for column in model.__table__.columns:
-        if column.name in table.c and column.name not in values and column.default is not None:
-            values[column.name] = column.default.arg(None) if column.default.is_callable else column.default.arg
-    values = {k: v for k, v in values.items() if k in table.c}
-    session.execute(table.insert().values(**values))
-    return SimpleNamespace(**values)
 
 
 def main():
@@ -45,23 +35,19 @@ def main():
             session.add(tenant); session.flush()
             site = Site(tenant_id=tenant.id, code='M20-' + uuid4().hex[:8], name='Synthetic', address='Synthetic')
             session.add(site); session.flush()
-            building = Building(site_id=site.id, code='B1', name='Synthetic')
-            session.add(building); session.flush()
-            unit = Unit(building_id=building.id, unit_number='0101', floor=1, area_m2=50, status='occupied')
-            actor = Account(tenant_id=tenant.id, username='migration20_' + uuid4().hex,
+            building = add_legacy(session, Building, site_id=site.id, code='B1', name='Synthetic')
+            unit = add_legacy(session, Unit, building_id=building.id, unit_number='0101', floor=1, area_m2=50, status='occupied')
+            actor = add_legacy(session, Account, tenant_id=tenant.id, username='migration20_' + uuid4().hex,
                 full_name='Synthetic', hashed_password='token-only-test-account')
-            session.add_all([unit, actor]); session.flush()
             scope = dict(tenant_id=tenant.id, site_id=site.id, building_id=building.id)
-            account = BillingAccount(**scope, unit_id=unit.id, account_number='M20-' + uuid4().hex[:8], opened_on=date(2026, 1, 1))
-            policy = FeePolicy(**scope, code='M20', name='Synthetic')
-            period = AccountingPeriod(**scope, period_key='2026-09', period_start=date(2026, 9, 1), period_end=date(2026, 9, 30))
-            session.add_all([account, policy, period]); session.flush()
+            account = add_legacy(session, BillingAccount, **scope, unit_id=unit.id, account_number='M20-' + uuid4().hex[:8], opened_on=date(2026, 1, 1))
+            policy = add_legacy(session, FeePolicy, **scope, code='M20', name='Synthetic')
+            period = add_legacy(session, AccountingPeriod, **scope, period_key='2026-09', period_start=date(2026, 9, 1), period_end=date(2026, 9, 30))
             version = add_legacy(session, FeePolicyVersion,**scope, fee_policy_id=policy.id, version_number=1,
                 effective_from=date(2026, 1, 1), unit_rate_vnd=52345, basis='SERVICE_UNIT', rounding_unit_vnd=1)
             session.flush()
-            run = BillingRun(**scope, accounting_period_id=period.id, fee_policy_version_id=version.id,
+            run = add_legacy(session, BillingRun, **scope, accounting_period_id=period.id, fee_policy_version_id=version.id,
                 run_key='M20', status='POSTED', initiated_by_id=actor.id)
-            session.add(run); session.flush()
             invoice = add_legacy(session, BillingInvoice,**scope, billing_account_id=account.id, billing_run_id=run.id,
                 accounting_period_id=period.id, invoice_number='M20', issued_on=date(2026, 9, 30),
                 total_vnd=52345, outstanding_vnd=52345, status='ISSUED')

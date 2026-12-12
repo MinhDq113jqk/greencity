@@ -1,6 +1,7 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { errorMessage, message as copyText, phrase } from '../preferences/messages.js';
 import { RequestPhoto } from './RequestPhoto';
+import { CameraCaptureButton } from './CameraCaptureButton';
 import { PhotoQualityCheck } from './WorkOrderPhotoCheck';
 
 const MAX_IMAGE_BYTES = 10 * 1024 * 1024;
@@ -52,20 +53,21 @@ function CleaningEvidenceContent({ task, client, disabled, setUploadBusy, method
   const checkPhoto = useCallback(signal => client[methods.check](task.id, selected, task.version, { signal }),
     [client, methods, task.id, selected, task.version]);
 
-  const selectFile = event => {
-    const file = event.target.files?.[0];
+  const applySelectedFile = (file, inputElement = null) => {
     setDraft(null);
     setUploadError('');
     setNotice('');
     if (!file) return;
     if (!['image/jpeg', 'image/png'].includes(file.type) || !file.size || file.size > MAX_IMAGE_BYTES) {
-      event.target.value = '';
+      if (inputElement) inputElement.value = '';
       setUploadError(copyText('Chọn ảnh bằng chứng JPEG hoặc PNG hợp lệ, tối đa 10 MB.'));
       return;
     }
     const key = globalThis.crypto?.randomUUID?.() || `cleaning-evidence-${Date.now()}-${Math.random().toString(16).slice(2)}`;
     setDraft({ file, key });
   };
+
+  const selectFile = event => applySelectedFile(event.target.files?.[0], event.target);
 
   const upload = async () => {
     if (disabled || pending.current || !draft || !state.data?.can_upload) return;
@@ -115,14 +117,16 @@ function CleaningEvidenceContent({ task, client, disabled, setUploadBusy, method
   const selectedPhoto = items.find(item => item.id === selected);
   return <>
     {methods === requestMethods && <p>{copyText('Ảnh dùng nội bộ. Chăm sóc khách hàng chọn ảnh khi công bố kết quả.')}</p>}
-    {canUpload && <div className="cleaning-evidence-upload">
+    {canUpload && <div className="cleaning-evidence-upload field-upload-controls">
       <label>{copyText('Chọn ảnh bằng chứng (tùy chọn)')}
         <input ref={fileInput} type="file" accept="image/jpeg,image/png" disabled={disabled || uploading} onChange={selectFile} />
       </label>
+      <CameraCaptureButton disabled={disabled || uploading} onCapture={file => applySelectedFile(file)} />
       <button className="button-secondary" type="button" disabled={disabled || uploading || !draft} onClick={upload}>
         {copyText(uploading ? 'Đang tải ảnh lên…' : 'Tải ảnh lên')}
       </button>
     </div>}
+    {draft?.file && <p className="field-selected-file" role="status">{phrase('Đã chọn ảnh: {0}', draft.file.name)}</p>}
     {uploadError && <p role="alert">{uploadError}</p>}
     {notice && <p role="status">{notice}</p>}
     {!items.length && <p>{copyText('Chưa có ảnh bằng chứng.')}</p>}

@@ -12,8 +12,9 @@ Usage examples (from `project/backend`):
 from __future__ import annotations
 
 import argparse
-from dataclasses import asdict, dataclass, field
-from datetime import UTC, datetime
+from dataclasses import asdict, dataclass, field, replace
+from datetime import UTC, date, datetime
+from hashlib import sha256
 import json
 from pathlib import Path
 import re
@@ -102,6 +103,11 @@ class PreparedGuide:
     doc_type: str | None = None
     audience: str | None = None
     allowed_roles: tuple[str, ...] = field(default_factory=lambda: ("resident", *ALL_STAFF_ROLES))
+    building_scope: str | None = None
+    effective_from: str | None = None
+    pack_id: str | None = None
+    pack_version: str | None = None
+    from_canonical_repository: bool = False
 
 
 def _fold_ascii(text: str) -> str:
@@ -518,14 +524,36 @@ def parse_docx_guide(path: Path, *, root_dir: Path | None = None) -> PreparedGui
     )
 
 
+def _parse_effective_from(value: str | None) -> datetime | None:
+    if value is None:
+        return None
+    raw = str(value).strip()
+    if not raw:
+        return None
+    if re.fullmatch(r"\d{4}-\d{2}-\d{2}", raw):
+        d = date.fromisoformat(raw)
+        return datetime(d.year, d.month, d.day, tzinfo=UTC)
+    m_dmy = re.fullmatch(r"(\d{2})/(\d{2})/(\d{4})", raw)
+    if m_dmy:
+        return datetime(int(m_dmy.group(3)), int(m_dmy.group(2)), int(m_dmy.group(1)), tzinfo=UTC)
+    dt = datetime.fromisoformat(raw.replace("Z", "+00:00"))
+    return dt.replace(tzinfo=UTC) if dt.tzinfo is None else dt.astimezone(UTC)
+
+
 def load_guides_from_source(source: Path, *, strip_draft_banner: bool) -> list[PreparedGuide]:
     guides: list[PreparedGuide] = []
     if source.is_file() and source.suffix.lower() == ".zip":
+        zip_pack_id = f"zip:{source.resolve().name}"
         with zipfile.ZipFile(source) as archive:
             for name in sorted(archive.namelist()):
                 if name.endswith(".txt") and ("Cam_nang" in name or "/" not in name):
                     raw = archive.read(name).decode("utf-8-sig")
-                    guides.append(parse_txt_guide(name, raw, strip_draft_banner=strip_draft_banner))
+                    guides.append(
+                        replace(
+                            parse_txt_guide(name, raw, strip_draft_banner=strip_draft_banner),
+                            pack_id=zip_pack_id,
+                        )
+                    )
         return guides
 
     if source.is_file():
@@ -533,17 +561,73 @@ def load_guides_from_source(source: Path, *, strip_draft_banner: bool) -> list[P
             return [parse_docx_guide(source)]
         return [parse_txt_guide(source.name, source.read_text(encoding="utf-8-sig"), strip_draft_banner=strip_draft_banner)]
 
+    if source.is_dir() and (source / "manifest.json").is_file():
+        manifest = json.loads((source / "manifest.json").read_text(encoding="utf-8-sig"))
+        if isinstance(manifest, dict) and isinstance(manifest.get("documents"), list):
+            manifest_pack_id = manifest.get("pack_id") or f"manifest:{source.resolve().name}"
+            for doc_entry in manifest["documents"]:
+                rel_file = str(doc_entry["file"])
+                file_path = source / rel_file
+                if not file_path.is_file():
+                    raise FileNotFoundError(f"Manifest guide file not found: {file_path}")
+                if file_path.suffix.lower() == ".docx":
+                    parsed = parse_docx_guide(file_path, root_dir=source)
+                else:
+                    parsed = parse_txt_guide(
+                        rel_file,
+                        file_path.read_text(encoding="utf-8-sig"),
+                        strip_draft_banner=strip_draft_banner,
+                    )
+                doc_code = doc_entry.get("doc_code") or parsed.doc_code
+                doc_type = doc_code.split("-", 1)[0] if doc_code and "-" in doc_code else parsed.doc_type
+                roles_raw = doc_entry.get("allowed_roles")
+                eff_raw = doc_entry.get("effective_from") or manifest.get("effective_from")
+                if eff_raw is not None:
+                    _parse_effective_from(str(eff_raw))
+                guides.append(
+                    replace(
+                        parsed,
+                        title=doc_entry.get("title") or parsed.title,
+                        doc_code=doc_code,
+                        domain_group=doc_entry.get("domain") or parsed.domain_group,
+                        doc_type=doc_type,
+                        allowed_roles=tuple(roles_raw) if isinstance(roles_raw, list) and roles_raw else parsed.allowed_roles,
+                        building_scope=doc_entry.get("building_scope"),
+                        effective_from=eff_raw,
+                        pack_id=manifest_pack_id,
+                        pack_version=manifest.get("pack_version"),
+                    )
+                )
+            return guides
+
+    resolved_source = source.resolve()
+    dir_pack_id = f"dir:{resolved_source.name}"
+    from_canonical_repository = any(resolved_source == candidate.resolve() for candidate in _MASTER_REPO_CANDIDATES)
     for file_path in sorted(source.rglob("*")):
         if file_path.name.startswith("~$") or not file_path.is_file():
             continue
         if file_path.suffix.lower() == ".docx":
-            guides.append(parse_docx_guide(file_path, root_dir=source))
+            guides.append(replace(
+                parse_docx_guide(file_path, root_dir=source),
+                pack_id=dir_pack_id,
+                from_canonical_repository=from_canonical_repository,
+            ))
         elif file_path.suffix.lower() in {".txt", ".md"}:
             rel = file_path.relative_to(source).as_posix()
             guides.append(
-                parse_txt_guide(rel, file_path.read_text(encoding="utf-8-sig"), strip_draft_banner=strip_draft_banner)
+                replace(
+                    parse_txt_guide(rel, file_path.read_text(encoding="utf-8-sig"), strip_draft_banner=strip_draft_banner),
+                    pack_id=dir_pack_id,
+                    from_canonical_repository=from_canonical_repository,
+                )
             )
     return guides
+
+
+def _pack_guide_key(pack_id: str, building_id, doc_code: str | None, title: str) -> tuple:
+    if doc_code:
+        return pack_id, building_id, "code", str(doc_code)
+    return pack_id, building_id, "title", title
 
 
 def publish_guides_to_db(
@@ -555,7 +639,7 @@ def publish_guides_to_db(
     building_code: str | None = None,
     replace_unlisted: bool = False,
 ) -> dict[str, int]:
-    from sqlalchemy import select
+    from sqlalchemy import func, select
 
     from app.core.config import Settings
     from app.core.database import Database
@@ -585,42 +669,73 @@ def publish_guides_to_db(
             if maker.id == approver.id:
                 raise RuntimeError("Maker and approver must be distinct accounts (maker-checker invariant)")
 
-            building_id = None
-            if building_code:
-                building = session.scalar(
-                    select(Building).where(Building.site_id == site.id, Building.code == building_code)
-                )
-                if building is None:
-                    raise RuntimeError(f"Building code '{building_code}' not found in site '{site_code}'")
-                building_id = building.id
+            site_buildings = list(session.scalars(select(Building).where(Building.site_id == site.id)).all())
+            buildings_by_code = {b.code: b.id for b in site_buildings}
 
-            published_rows = list(
-                session.scalars(
-                    select(PortalContent).where(
-                        PortalContent.tenant_id == site.tenant_id,
-                        PortalContent.site_id == site.id,
-                        PortalContent.building_id.is_not_distinct_from(building_id),
-                        PortalContent.unit_id.is_(None),
-                        PortalContent.kind == "GUIDE",
-                        PortalContent.status == "PUBLISHED",
-                    )
-                ).all()
+            def _resolve_building_id(code_value: str) -> object:
+                if code_value in buildings_by_code:
+                    return buildings_by_code[code_value]
+                suffix_matches = [b.id for b in site_buildings if b.code.upper().endswith(f"-{code_value.upper()}")]
+                if len(suffix_matches) == 1:
+                    return suffix_matches[0]
+                raise RuntimeError(f"Building code '{code_value}' not found in site '{site_code}'")
+
+            explicit_building_id = _resolve_building_id(building_code) if building_code else None
+
+            lock_material = f"assistant-knowledge:{site.id}".encode()
+            lock_key = int.from_bytes(sha256(lock_material).digest()[:8], "big", signed=True)
+            session.execute(select(func.pg_advisory_xact_lock(lock_key)))
+
+            pub_stmt = select(PortalContent).where(
+                PortalContent.tenant_id == site.tenant_id,
+                PortalContent.site_id == site.id,
+                PortalContent.unit_id.is_(None),
+                PortalContent.kind == "GUIDE",
+                PortalContent.status == "PUBLISHED",
             )
-            by_code: dict[str, PortalContent] = {}
-            by_title: dict[str, PortalContent] = {}
+            if building_code:
+                pub_stmt = pub_stmt.where(PortalContent.building_id.is_not_distinct_from(explicit_building_id))
+            published_rows = list(session.scalars(pub_stmt.order_by(PortalContent.created_at, PortalContent.id)).all())
+            by_pack_key: dict[tuple, PortalContent] = {}
+            legacy_by_source: dict[tuple, list[PortalContent]] = {}
             for row in published_rows:
                 pol = row.policy or {}
-                if pol.get("doc_code"):
-                    by_code[str(pol["doc_code"])] = row
-                by_title[row.title] = row
+                if not pol.get("assistant_knowledge"):
+                    continue
+                if pol.get("pack_id"):
+                    key = _pack_guide_key(str(pol["pack_id"]), row.building_id, pol.get("doc_code"), row.title)
+                    by_pack_key.setdefault(key, row)
+                elif pol.get("source_file"):
+                    source_key = (row.building_id, pol["source_file"])
+                    legacy_by_source.setdefault(source_key, []).append(row)
 
-            active_titles: set[str] = set()
-            active_codes: set[str] = set()
+            incoming_pack_ids = {str(item.pack_id) for item in guides if item.pack_id}
+            active_pack_keys: set[tuple] = set()
 
             for item in guides:
-                active_titles.add(item.title)
-                if item.doc_code:
-                    active_codes.add(item.doc_code)
+                if building_code:
+                    target_building_id = explicit_building_id
+                elif item.building_scope and item.building_scope != "SITE_WIDE":
+                    target_building_id = _resolve_building_id(item.building_scope)
+                else:
+                    target_building_id = None
+
+                pack_key = (
+                    _pack_guide_key(str(item.pack_id), target_building_id, item.doc_code, item.title)
+                    if item.pack_id else None
+                )
+                source_key = (target_building_id, item.source_name)
+                existing = by_pack_key.get(pack_key) if pack_key is not None else None
+                if existing is None and (pack_key is None or item.from_canonical_repository):
+                    source_matches = legacy_by_source.get(source_key, [])
+                    if len(source_matches) == 1:
+                        existing = source_matches[0]
+                        if pack_key is not None:
+                            legacy_by_source.pop(source_key)
+
+                effective_dt = _parse_effective_from(item.effective_from)
+                target_starts_at = effective_dt if effective_dt is not None else now
+                target_publish_at = target_starts_at
 
                 new_policy = {
                     "assistant_knowledge": True,
@@ -630,52 +745,86 @@ def publish_guides_to_db(
                     "doc_type": item.doc_type,
                     "allowed_roles": list(item.allowed_roles),
                 }
-                existing = (by_code.get(item.doc_code) if item.doc_code else None) or by_title.get(item.title)
+                if item.effective_from:
+                    new_policy["effective_from"] = item.effective_from
+                if item.pack_id:
+                    new_policy["pack_id"] = item.pack_id
+                if item.pack_version:
+                    new_policy["pack_version"] = item.pack_version
+
                 if existing is not None:
                     merged_policy = {**(existing.policy or {}), **new_policy}
+                    starts_changed = effective_dt is not None and existing.starts_at != target_starts_at
+                    publish_needs_adjust = effective_dt is not None and existing.publish_at != target_publish_at
                     if (
                         existing.title != item.title
                         or existing.body != item.body
+                        or existing.building_id != target_building_id
                         or existing.policy != merged_policy
+                        or starts_changed
+                        or publish_needs_adjust
                     ):
                         existing.title = item.title
                         existing.body = item.body
+                        existing.building_id = target_building_id
                         existing.policy = merged_policy
+                        if starts_changed:
+                            existing.starts_at = target_starts_at
+                        if publish_needs_adjust:
+                            existing.publish_at = target_publish_at
                         existing.approved_by_id = approver.id
                         existing.version += 1
                         updated += 1
                 else:
-                    session.add(
-                        PortalContent(
-                            tenant_id=site.tenant_id,
-                            site_id=site.id,
-                            building_id=building_id,
-                            unit_id=None,
-                            account_id=maker.id,
-                            approved_by_id=approver.id,
-                            kind="GUIDE",
-                            title=item.title,
-                            body=item.body,
-                            status="PUBLISHED",
-                            publish_at=now,
-                            starts_at=now,
-                            policy=new_policy,
-                        )
+                    existing = PortalContent(
+                        tenant_id=site.tenant_id,
+                        site_id=site.id,
+                        building_id=target_building_id,
+                        unit_id=None,
+                        account_id=maker.id,
+                        approved_by_id=approver.id,
+                        kind="GUIDE",
+                        title=item.title,
+                        body=item.body,
+                        status="PUBLISHED",
+                        publish_at=target_publish_at,
+                        starts_at=target_starts_at,
+                        policy=new_policy,
                     )
+                    session.add(existing)
                     created += 1
+                    if pack_key is None:
+                        legacy_by_source.setdefault(source_key, []).append(existing)
 
-            if replace_unlisted:
+                if pack_key is not None:
+                    by_pack_key[pack_key] = existing
+                    active_pack_keys.add(pack_key)
+
+            if replace_unlisted and incoming_pack_ids:
                 for row in published_rows:
                     pol = row.policy or {}
-                    rc = pol.get("doc_code")
-                    keep = (rc in active_codes) if rc else (row.title in active_titles)
-                    if not keep and pol.get("assistant_knowledge"):
-                        row.status = "CLOSED"
-                        row.ends_at = now
+                    row_pack_id = pol.get("pack_id")
+                    if not row_pack_id or str(row_pack_id) not in incoming_pack_ids:
+                        continue
+                    key = _pack_guide_key(str(row_pack_id), row.building_id, pol.get("doc_code"), row.title)
+                    if key not in active_pack_keys and pol.get("assistant_knowledge"):
+                        if row.starts_at is not None and row.starts_at >= now:
+                            row.status = "WITHDRAWN"
+                            row.ends_at = None
+                        else:
+                            row.status = "CLOSED"
+                            row.ends_at = now
                         row.version += 1
                         retired += 1
 
             session.commit()
+            try:
+                from app.services import assistant_knowledge_search, hybrid_rag
+
+                assistant_knowledge_search._PARSED_GUIDE_BODY_CACHE.clear()
+                hybrid_rag._CACHED_INDEXES.clear()
+            except Exception:
+                pass
     finally:
         database.close()
     return {"created": created, "updated": updated, "retired": retired}

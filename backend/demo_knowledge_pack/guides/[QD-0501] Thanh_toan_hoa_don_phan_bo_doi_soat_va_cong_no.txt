@@ -1,0 +1,11 @@
+# [QD-0501] Quy định thanh toán hóa đơn, phân bổ đối soát và quản lý công nợ
+Điều 1 Phát hành hóa đơn định kỳ và hạn thanh toán
+Hóa đơn phí quản lý và dịch vụ tiện ích được phát hành vào ngày 05 hằng tháng và có hạn thanh toán vào ngày 20 của cùng tháng. Cư dân có thể xem chi tiết từng dòng phí và tải chứng từ hóa đơn điện tử định dạng PDF hoặc XML ngay sau khi hóa đơn được đối soát tất toán.
+Điều 2 Thanh toán một phần và thanh toán gộp qua mã VietQR
+Hệ thống cho phép cư dân tạo yêu cầu thanh toán một phần cho một hóa đơn hoặc thanh toán gộp nhiều hóa đơn chưa tất toán của cùng một căn hộ trong một lệnh chuyển khoản VietQR. Khi ngân hàng xác nhận đúng mã tham chiếu và số tiền lệnh, hệ thống tự động ghi nhận một phiếu thu và phân bổ chính xác theo thứ tự ngày đến hạn của các hóa đơn đã chọn.
+Điều 3 Xử lý giao dịch lệch số tiền hoặc thiếu mã tham chiếu
+Trường hợp khoản chuyển khoản có số tiền khác với lệnh thanh toán hoặc nội dung chuyển khoản thiếu mã tham chiếu chuẩn, giao dịch được đưa vào hàng đợi đối soát của bộ phận Kế toán. Số dư còn phải trả của hóa đơn chỉ thay đổi sau khi Kế toán kiểm tra chứng từ và thực hiện lệnh đối soát hợp lệ.
+Điều 4 Thanh toán phần còn lại tại quầy và ghi nhận tiền trả thừa
+Sau khi đã thanh toán một phần qua chuyển khoản, cư dân có thể nộp phần dư nợ còn lại bằng tiền mặt tại quầy Kế toán để tất toán hóa đơn và nhận biên lai theo đúng kênh thu. Nếu phát sinh khoản chuyển khoản mới đến sau khi hóa đơn đã tất toán, khoản tiền thừa đủ điều kiện được ghi nhận vào số dư có của tài khoản phí căn hộ để cấn trừ cho kỳ hóa đơn tiếp theo hoặc hoàn trả theo thẩm quyền.
+Điều 5 Nguyên tắc điều chỉnh hóa đơn thuộc kỳ kế toán đã khóa sổ
+Đối với hóa đơn thuộc kỳ kế toán đã khóa sổ phát hiện sai lệch chỉ số, Kế toán tuyệt đối không sửa hoặc xóa trực tiếp hóa đơn gốc mà phải lập hồ sơ điều chỉnh công nợ có phê duyệt độc lập để hạch toán bù trừ vào kỳ kế toán đang mở.

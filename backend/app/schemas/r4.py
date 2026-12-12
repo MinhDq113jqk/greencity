@@ -82,6 +82,8 @@ class BillingPaymentView(ApiModel):
 
 class BillingPaymentListResponse(BaseModel):
     items: list[BillingPaymentView]
+    total: int = 0
+    has_more: bool = False
 
 
 class PaymentAllocationView(ApiModel):
@@ -103,8 +105,13 @@ class OverpaymentCreditView(ApiModel):
     version: int
 
 
+class OverpaymentCreditListItem(OverpaymentCreditView):
+    building_id: UUID
+    source_receipt_number: str | None = None
+
+
 class OverpaymentCreditListResponse(BaseModel):
-    items: list[OverpaymentCreditView]
+    items: list[OverpaymentCreditListItem]
 
 
 class PaymentAllocationResult(BaseModel):
@@ -129,6 +136,8 @@ class UnmatchedPaymentView(ApiModel):
 
 class UnmatchedPaymentListResponse(BaseModel):
     items: list[UnmatchedPaymentView]
+    total: int = 0
+    has_more: bool = False
 
 
 class UnmatchedPaymentMatch(InputModel):

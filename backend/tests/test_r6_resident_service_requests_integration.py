@@ -57,6 +57,15 @@ def _scope_error(response) -> None:
 
 @pytest.fixture(scope="module")
 def resident_request_case():
+    yield from _resident_request_case()
+
+
+@pytest.fixture
+def search_case():
+    yield from _resident_request_case()
+
+
+def _resident_request_case():
     """Own fixture keeps resident authorization tests independent of staff tests."""
     settings = Settings()
     assert settings.app_env == "test"
@@ -181,6 +190,46 @@ def _create(case, *, key="resident-create-0001", **overrides):
     response = case["client"].post("/api/v1/resident/service-requests",
                                     headers=_headers(case, "resident", key), json=body)
     return response, body
+
+
+def test_resident_search_and_department_priority_before_pagination(search_case):
+    case = search_case
+    client = case["client"]
+    first, _ = _create(case, key="resident-search-0001", title="Đèn sảnh 50%")
+    second, _ = _create(case, key="resident-search-0002", title="Ống thoát nước")
+    assert first.status_code == second.status_code == 201
+    first_id = first.json()["id"]
+    with case["database"].get_session() as session:
+        older = session.get(ServiceRequest, UUID(first_id))
+        newer = session.get(ServiceRequest, UUID(second.json()["id"]))
+        older.status = "IN_PROGRESS"
+        older.handoff = {"routing_department": "CLEANING", "routing_status": "REWORK"}
+        older.created_at = newer.created_at - timedelta(days=1)
+        newer.status = "TRIAGED"
+        newer.handoff = {"routing_department": "CLEANING", "routing_status": "ROUTED"}
+        session.commit()
+
+    path = "/api/v1/resident/service-requests"
+    query = {"q": "sảnh 50%", "status": "IN_PROGRESS", "page_size": 1}
+    found = client.get(path, headers=_headers(case, "resident"), params=query).json()
+    assert found["total"] == 1 and found["items"][0]["id"] == first_id
+    for user, params in [("housemate", query), ("resident", {**query, "status": "CLOSED"})]:
+        assert client.get(path, headers=_headers(case, user), params=params).json()["total"] == 0
+    for keyword in ("đèn sảnh", "ĐÈN SẢNH", "Đe\u0300n sa\u0309nh"):
+        matched = client.get(path, headers=_headers(case, "resident"), params={"q": keyword}).json()
+        assert matched["total"] == 1 and matched["items"][0]["id"] == first_id
+    assert client.get(path, headers=_headers(case, "resident"), params={"q": "_"}).json()["total"] == 0
+    literal = client.get(path, headers=_headers(case, "resident"), params={"q": "%"}).json()
+    assert literal["total"] == 1
+    params = {"department": "CLEANING", "page_size": 1}
+    staff = _headers(case, "cskh")
+    listing = "/api/v1/service-requests"
+    assert client.get(listing, headers=staff, params=params).json()["items"][0]["id"] == second.json()["id"]
+    params["work_first"] = True
+    queue = client.get(listing, headers=staff, params=params).json()
+    assert queue["items"][0]["id"] == first_id
+    assert queue["total"] == 2 and queue["status_counts"]["TRIAGED"] == 1
+    assert client.get(listing, headers=staff, params={**params, "page": 2}).json()["items"][0]["id"] == second.json()["id"]
 
 
 def test_resident_service_request_options_are_limited_to_effective_units(resident_request_case):

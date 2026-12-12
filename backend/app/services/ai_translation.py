@@ -32,7 +32,7 @@ from app.services.local_assistant_client import (
     MODEL as LOCAL_TEXT_MODEL,
     LocalAssistantError,
 )
-from app.services.resident_portal import MANAGERS, resident, scoped
+from app.services.resident_portal import CONTENT_EDITORS, resident, scoped
 from app.services.resident_request_followup import published_request_result
 
 DISCLAIMER = (
@@ -342,9 +342,9 @@ def load_authorized_source(
 
     if resource_type == "PORTAL_CONTENT":
         row = None
-        if not resident(context) and any(g.role in MANAGERS for g in context.role_grants):
+        if not resident(context) and any(g.role in CONTENT_EDITORS for g in context.role_grants):
             try:
-                row = scoped(session, context, PortalContent, resource_id, roles=MANAGERS)
+                row = scoped(session, context, PortalContent, resource_id, roles=CONTENT_EDITORS)
             except AppError:
                 row = None
         if row is None:

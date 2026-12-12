@@ -7,7 +7,17 @@ from sqlalchemy.orm import Session
 
 from app.core.exceptions import AppError
 from app.core.policy import UserContext, get_current_user_context, scope_not_found
-from app.models.billing import ArLedgerEntry, BillingAccount, BillingInvoice, BillingInvoiceItem, Payment
+from app.models.billing import (
+    ArLedgerEntry,
+    BillingAccount,
+    BillingInvoice,
+    BillingInvoiceItem,
+    IssuedElectronicInvoice,
+    OverpaymentCredit,
+    Payment,
+    PaymentAllocation,
+)
+from app.models.financial_control import AllocationReversal, CreditUseAllocation
 from app.schemas.resident_billing import (
     ResidentArBalanceView,
     ResidentBillingInvoiceItemView,
@@ -17,8 +27,8 @@ from app.schemas.resident_billing import (
     ResidentPaymentListResponse,
     ResidentPaymentView,
 )
-from app.services.invoice_export import confirmed_invoice_amount, invoice_download_available
-from app.services.issued_invoices import electronic_invoice_available
+from app.services.invoice_export import invoice_download_available
+from app.services.issued_invoices import PUBLISHED_BILLING_STATES
 
 
 router = APIRouter(tags=["R6 resident billing"])
@@ -116,24 +126,113 @@ def list_resident_billing_invoices(
     _assert_resident_scope(current_user)
     cutoff = _as_of_utc(as_of)
     with request.app.state.database.get_session() as session:
-        downloadable = invoice_download_available(confirmed_invoice_amount())
-        rows = session.execute(select(BillingInvoice, BillingAccount.unit_id, downloadable,
-                                      electronic_invoice_available(current_user)).join(
-            BillingAccount, and_(
-                BillingAccount.id == BillingInvoice.billing_account_id,
-                BillingAccount.building_id == BillingInvoice.building_id,
-            ),
-        ).where(
-            *current_user.scope_conditions(BillingInvoice),
-            *_resident_account_conditions(current_user, unit_id),
-            BillingInvoice.status.not_in(("DRAFT", "VOID")),
+        account_conditions = _resident_account_conditions(current_user, unit_id)
+        resident_account_ids_subq = select(BillingAccount.id).where(*account_conditions)
+        confirmed_statuses = ("PARTIALLY_ALLOCATED", "ALLOCATED", "OVERPAID")
+
+        direct_paid_subq = (
+            select(
+                PaymentAllocation.billing_invoice_id.label("invoice_id"),
+                Payment.billing_account_id.label("billing_account_id"),
+                func.sum(PaymentAllocation.amount_vnd).label("direct_paid_vnd"),
+            )
+            .join(Payment, Payment.id == PaymentAllocation.payment_id)
+            .outerjoin(AllocationReversal, AllocationReversal.allocation_id == PaymentAllocation.id)
+            .where(
+                Payment.billing_account_id.in_(resident_account_ids_subq),
+                Payment.status.in_(confirmed_statuses),
+                AllocationReversal.id.is_(None),
+            )
+            .group_by(PaymentAllocation.billing_invoice_id, Payment.billing_account_id)
+            .subquery()
+        )
+
+        prepaid_subq = (
+            select(
+                CreditUseAllocation.invoice_id.label("invoice_id"),
+                Payment.billing_account_id.label("billing_account_id"),
+                func.sum(CreditUseAllocation.amount_vnd).label("prepaid_vnd"),
+            )
+            .join(OverpaymentCredit, OverpaymentCredit.id == CreditUseAllocation.credit_id)
+            .join(Payment, Payment.id == OverpaymentCredit.payment_id)
+            .outerjoin(AllocationReversal, AllocationReversal.credit_allocation_id == CreditUseAllocation.id)
+            .where(
+                Payment.billing_account_id.in_(resident_account_ids_subq),
+                OverpaymentCredit.status != "VOID",
+                Payment.status.in_(confirmed_statuses),
+                AllocationReversal.id.is_(None),
+            )
+            .group_by(CreditUseAllocation.invoice_id, Payment.billing_account_id)
+            .subquery()
+        )
+
+        einv_subq = (
+            select(IssuedElectronicInvoice.billing_invoice_id.label("invoice_id"))
+            .where(
+                IssuedElectronicInvoice.withdrawn_at.is_(None),
+                IssuedElectronicInvoice.recipient_person_id == current_user.resident_person_id,
+            )
+            .group_by(IssuedElectronicInvoice.billing_invoice_id)
+            .subquery()
+        )
+
+        paid_total_expr = func.coalesce(direct_paid_subq.c.direct_paid_vnd, 0) + func.coalesce(
+            prepaid_subq.c.prepaid_vnd, 0
+        )
+        downloadable = invoice_download_available(paid_total_expr)
+        electronic_available = and_(
+            einv_subq.c.invoice_id.is_not(None),
+            BillingInvoice.status.in_(PUBLISHED_BILLING_STATES),
             BillingInvoice.issued_on.is_not(None),
-            # Invoices retain a Vietnam business date rather than an issuance timestamp.
-            # Cutoff day semantics therefore use Vietnam local calendar date; AR stays timestamp exact.
-            BillingInvoice.issued_on <= cutoff.astimezone(VN_TIMEZONE).date(),
-        ).order_by(
-            BillingInvoice.issued_on.desc(), BillingInvoice.invoice_number.desc(), BillingInvoice.id.desc(),
-        )).all()
+        )
+
+        rows = session.execute(
+            select(
+                BillingInvoice,
+                BillingAccount.unit_id,
+                downloadable,
+                electronic_available,
+            )
+            .join(
+                BillingAccount,
+                and_(
+                    BillingAccount.id == BillingInvoice.billing_account_id,
+                    BillingAccount.building_id == BillingInvoice.building_id,
+                ),
+            )
+            .outerjoin(
+                direct_paid_subq,
+                and_(
+                    direct_paid_subq.c.invoice_id == BillingInvoice.id,
+                    direct_paid_subq.c.billing_account_id == BillingInvoice.billing_account_id,
+                ),
+            )
+            .outerjoin(
+                prepaid_subq,
+                and_(
+                    prepaid_subq.c.invoice_id == BillingInvoice.id,
+                    prepaid_subq.c.billing_account_id == BillingInvoice.billing_account_id,
+                ),
+            )
+            .outerjoin(
+                einv_subq,
+                einv_subq.c.invoice_id == BillingInvoice.id,
+            )
+            .where(
+                *current_user.scope_conditions(BillingInvoice),
+                *account_conditions,
+                BillingInvoice.status.not_in(("DRAFT", "VOID")),
+                BillingInvoice.issued_on.is_not(None),
+                # Invoices retain a Vietnam business date rather than an issuance timestamp.
+                # Cutoff day semantics therefore use Vietnam local calendar date; AR stays timestamp exact.
+                BillingInvoice.issued_on <= cutoff.astimezone(VN_TIMEZONE).date(),
+            )
+            .order_by(
+                BillingInvoice.issued_on.desc(),
+                BillingInvoice.invoice_number.desc(),
+                BillingInvoice.id.desc(),
+            )
+        ).all()
         invoice_ids = [invoice.id for invoice, *_ in rows]
         items_by_invoice: dict = {invoice_id: [] for invoice_id in invoice_ids}
         if invoice_ids:
@@ -145,8 +244,8 @@ def list_resident_billing_invoices(
                 items_by_invoice[item.billing_invoice_id].append(item)
         return ResidentBillingInvoiceListResponse(
             as_of=cutoff,
-            items=[_resident_invoice_view(invoice, unit_id, items_by_invoice[invoice.id], available, electronic_available)
-                   for invoice, unit_id, available, electronic_available in rows],
+            items=[_resident_invoice_view(invoice, unit_id, items_by_invoice[invoice.id], bool(available), bool(elec_avail))
+                   for invoice, unit_id, available, elec_avail in rows],
         )
 
 

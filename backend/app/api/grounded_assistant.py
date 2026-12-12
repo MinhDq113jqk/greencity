@@ -109,6 +109,8 @@ async def ask_knowledge(body: KnowledgeQuestion, request: Request,
     database = request.app.state.database
     query = CONTACT_DETAILS.sub(CONTACT_REDACTION, body.query)
     detected_lang, _ = detect_language(query)
+    if agentic_workflows.CROSS_SCOPE_RE.search(body.query):
+        return knowledge.result(detected_language=detected_lang)
 
     use_hybrid = request.app.state.settings.ai_hybrid_rag_enabled
 
@@ -124,10 +126,18 @@ async def ask_knowledge(body: KnowledgeQuestion, request: Request,
     if not passages:
         return knowledge.result(detected_language=detected_lang)
 
+    provider = getattr(request.app.state, 'local_assistant_client', None)
+    if provider is None or (
+        type(provider).__name__ == 'LocalAssistantClient'
+        and hasattr(provider, 'is_known_offline_for_text')
+        and provider.is_known_offline_for_text()
+    ):
+        return knowledge.result(passages[:2], fallback=True, detected_language=detected_lang)
+
     fallback = False
     try:
         passages = await knowledge.select_answer_passages(
-            request.app.state.local_assistant_client, query, passages,
+            provider, query, passages,
             getattr(request.state, 'correlation_id', None),
         )
     except (LocalAssistantError, ValueError):
@@ -207,6 +217,7 @@ def source(source: str, identifier: UUID, request: Request, unit_id: UUID | None
 
 @router.post('/support')
 def support(body: AssistantRequest, request: Request, context: UserContext = Depends(get_current_user_context), key: str = Header(..., alias='Idempotency-Key')):
+    context.assert_role(*ASSISTANT_ACTORS)
     def execute(session):
         row = conversation_for(session, context, body.conversation_id, lock=True) if body.conversation_id else AssistantConversation(**scope_values(context), title=body.query[:200], messages=[])
         if body.conversation_id:
@@ -220,7 +231,7 @@ def support(body: AssistantRequest, request: Request, context: UserContext = Dep
         else: result = service.answer(session, context, body)
         row.messages = [*row.messages, {'query': body.query, 'at': utc_now().isoformat(), **result}]; row.version += 1
         return row, 'profile'
-    return command(request, context, key, 'assistant.support', body.model_dump(mode='json'), execute, roles=ROLES)
+    return command(request, context, key, 'assistant.support', body.model_dump(mode='json'), execute, roles=('merchant', *ROLES))
 
 
 @router.post('/workflow', response_model=WorkflowConverseResponse)

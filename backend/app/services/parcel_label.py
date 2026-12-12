@@ -12,7 +12,7 @@ from app.models.person import Person, UnitPersonRelationship, normalize_person_p
 from app.models.unit import Unit
 from app.schemas.parcel import ParcelLabelCandidate, ParcelLabelDraft
 from app.services.assistant_knowledge_search import fold
-from app.services.portal_finance import business_date
+from app.services import portal_finance
 
 
 LABEL_ROLES = ("cskh", "security")
@@ -97,7 +97,7 @@ def match_label(session, context, building_id: UUID, label: ParcelLabelDraft) ->
     if not units and not (full_phone or (suffix and label_name)):
         return []
 
-    today = business_date()
+    today = portal_finance.business_date()
     relation = UnitPersonRelationship
     statement = select(Unit.id, Unit.unit_number, Person.id, Person.full_name, Person.phone_normalized).select_from(
         relation

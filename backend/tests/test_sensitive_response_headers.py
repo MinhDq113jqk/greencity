@@ -26,7 +26,7 @@ def _assert_private_headers(response) -> None:
     assert response.headers["referrer-policy"] == "no-referrer"
 
 
-def test_auth_responses_are_private_and_uncacheable_but_health_is_unchanged():
+def test_auth_and_health_responses_are_private_and_uncacheable():
     database = MagicMock(spec=Database)
     session = MagicMock()
     session.scalars.return_value.all.return_value = []
@@ -49,7 +49,7 @@ def test_auth_responses_are_private_and_uncacheable_but_health_is_unchanged():
     assert me.status_code == 401
     _assert_private_headers(me)
     assert health.status_code == 200
-    assert "cache-control" not in health.headers
+    _assert_private_headers(health)
 
 
 def test_unhandled_sensitive_route_error_keeps_private_headers_and_safe_error_contract():

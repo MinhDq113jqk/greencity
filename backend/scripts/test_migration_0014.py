@@ -19,7 +19,7 @@ from app.models.person import Person
 from app.models.site import Site
 from app.models.tenant import Tenant
 from app.models.unit import Unit
-from scripts.migration_fixtures import add_legacy_account
+from scripts.migration_fixtures import add_legacy, add_legacy_account
 
 ROOT = Path(__file__).resolve().parents[1]
 SCHEMA = "greencity"
@@ -115,17 +115,15 @@ def main() -> int:
                                 name="Foreign parcel migration", address="Synthetic")
             session.add_all((site, foreign_site))
             session.flush()
-            building = Building(site_id=site.id, code="B1", name="Parcel migration")
-            foreign_building = Building(site_id=foreign_site.id, code="B1", name="Foreign parcel migration")
-            session.add_all((building, foreign_building))
-            session.flush()
-            unit = Unit(building_id=building.id, unit_number="P-0101", floor=1,
+            building = add_legacy(session, Building, site_id=site.id, code="B1", name="Parcel migration")
+            foreign_building = add_legacy(session, Building, site_id=foreign_site.id, code="B1", name="Foreign parcel migration")
+            unit = add_legacy(session, Unit, building_id=building.id, unit_number="P-0101", floor=1,
                         area_m2=50, status="occupied")
-            foreign_unit = Unit(building_id=foreign_building.id, unit_number="P-0101", floor=1,
+            foreign_unit = add_legacy(session, Unit, building_id=foreign_building.id, unit_number="P-0101", floor=1,
                                 area_m2=50, status="occupied")
-            person = Person(tenant_id=tenant.id, full_name="Parcel recipient",
+            person = add_legacy(session, Person, tenant_id=tenant.id, full_name="Parcel recipient",
                             phone_masked="***", email_masked="***@example.invalid")
-            foreign_person = Person(tenant_id=foreign_tenant.id, full_name="Foreign recipient",
+            foreign_person = add_legacy(session, Person, tenant_id=foreign_tenant.id, full_name="Foreign recipient",
                                     phone_masked="***", email_masked="***@example.invalid")
             account_id = add_legacy_account(
                 session, tenant_id=tenant.id, username=f"parcel_{uuid4().hex}",
@@ -135,8 +133,6 @@ def main() -> int:
                 session, tenant_id=foreign_tenant.id, username=f"foreign_{uuid4().hex}",
                 full_name="Foreign operator",
             )
-            session.add_all((unit, foreign_unit, person, foreign_person))
-            session.flush()
             valid = Parcel(
                 tenant_id=tenant.id, site_id=site.id, building_id=building.id, unit_id=unit.id,
                 recipient_person_id=person.id, parcel_code="P-001",

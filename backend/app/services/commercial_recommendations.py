@@ -31,7 +31,7 @@ from app.services.assistant_knowledge_search import fold, terms_in
 from app.services.commercial_business import (
     VN_TZ,
     business_date,
-    compliant_directory_businesses,
+    compliant_directory_businesses_with_context,
     serialize_amenity_proposals,
     serialize_business_for_resident,
 )
@@ -164,7 +164,7 @@ def recommend_businesses_for_resident(
             bldg = session.get(Building, unit.building_id)
             resident_building_code = bldg.code if bldg else None
 
-    compliant_rows = compliant_directory_businesses(
+    compliant_rows, preloaded = compliant_directory_businesses_with_context(
         session,
         tenant_id=context.tenant_id,
         site_id=context.assert_active_site(),
@@ -172,7 +172,13 @@ def recommend_businesses_for_resident(
     )
     ranked: list[tuple[float, dict[str, Any]]] = []
     for biz in compliant_rows:
-        view_item = serialize_business_for_resident(session, biz, today=today, now=ts)
+        view_item = serialize_business_for_resident(
+            session,
+            biz,
+            today=today,
+            now=ts,
+            preloaded=preloaded,
+        )
         sc, reasons = score_store_for_resident_context(
             view_item,
             resident_building_id=resident_building_id,
@@ -261,14 +267,38 @@ async def summarize_amenity_demand(
     *,
     target_building_id: UUID | None = None,
 ) -> dict[str, Any]:
+    from sqlalchemy import and_, false
+    from starlette.concurrency import run_in_threadpool
+    from app.api.assistant import consume_request_budget
+    from app.core.exceptions import AppError
+    from app.core.policy import reload_current_user_context
+    from app.services.commercial_business import COMMERCIAL_ADMIN_ROLES
+
     database = request.app.state.database
     settings = request.app.state.settings
+    allowed_bldg_ids = context.building_ids_for(*COMMERCIAL_ADMIN_ROLES)
+    if target_building_id is not None:
+        context.assert_building_role(target_building_id, *COMMERCIAL_ADMIN_ROLES)
+    client = getattr(request.app.state, "local_assistant_client", None)
+    can_use_model = bool(settings.ai_community_summary_enabled and client is not None)
 
     with database.get_session() as session:
         stmt = select(CommercialAmenityProposal).where(
             *context.scope_conditions(CommercialAmenityProposal),
             CommercialAmenityProposal.status.in_(("OPEN", "UNDER_STUDY", "LEASING_OPEN")),
         )
+        if allowed_bldg_ids is not None:
+            stmt = stmt.where(
+                or_(
+                    CommercialAmenityProposal.target_building_id.in_(allowed_bldg_ids),
+                    and_(
+                        CommercialAmenityProposal.target_building_id.is_(None),
+                        CommercialAmenityProposal.building_id.in_(allowed_bldg_ids),
+                    ),
+                )
+                if allowed_bldg_ids
+                else false()
+            )
         if target_building_id is not None:
             stmt = stmt.where(CommercialAmenityProposal.target_building_id == target_building_id)
         proposals = session.scalars(stmt.order_by(CommercialAmenityProposal.created_at.desc()).limit(200)).all()
@@ -294,7 +324,6 @@ async def summarize_amenity_demand(
             ).all()
         )
 
-        # Build anonymous signal buckets (never sending raw resident text to external output)
         signals = [
             {
                 "topics": classify_proposal_topic(p.category, p.title, p.description),
@@ -303,11 +332,17 @@ async def summarize_amenity_demand(
             }
             for p in proposals
         ]
+        if can_use_model:
+            try:
+                consume_request_budget(session, context.account_id)
+            except AppError as exc:
+                if exc.code != "ERR-ASSISTANT-THROTTLED":
+                    raise
+                can_use_model = False
 
     chosen_topics: list[DemandTopicCode] = [s["topics"][0] for s in signals]
     mode: Literal["MODEL", "RULES"] = "RULES"
-    client = getattr(request.app.state, "local_assistant_client", None)
-    if settings.ai_community_summary_enabled and client is not None:
+    if can_use_model:
         subset = signals[:20]
         payload = [{"index": i + 1, "candidate_topics": s["topics"]} for i, s in enumerate(subset)]
         try:
@@ -330,6 +365,15 @@ async def summarize_amenity_demand(
                 mode = "MODEL"
         except (LocalAssistantError, ValidationError, ValueError):
             mode = "RULES"
+        fresh_context = await run_in_threadpool(reload_current_user_context, request)
+        fresh_allowed = fresh_context.building_ids_for(*COMMERCIAL_ADMIN_ROLES)
+        if target_building_id is not None:
+            fresh_context.assert_building_role(target_building_id, *COMMERCIAL_ADMIN_ROLES)
+        elif fresh_allowed is not None and not fresh_allowed:
+            raise scope_not_found()
+        if fresh_allowed is not None:
+            if allowed_bldg_ids is None or not set(allowed_bldg_ids).issubset(set(fresh_allowed)):
+                raise scope_not_found()
 
     topic_prop_counts: Counter[DemandTopicCode] = Counter()
     topic_vote_sums: Counter[DemandTopicCode] = Counter()

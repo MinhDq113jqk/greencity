@@ -230,6 +230,8 @@ const paymentView = (body, { unmatchedPayment = false } = {}) => ({ id: randomUU
     await page.getByLabel('Khoản thu đã ghi nhận').getByRole('button', { name: 'Phân bổ', exact: true }).last().click();
     await page.getByRole('button', { name: 'Hồ sơ tài chính', exact: true }).click();
     const proposal = page.locator('form').filter({ has: page.getByRole('heading', { name: 'Lập đề nghị tài chính', exact: true }) });
+    await proposal.locator('.portal-context-hint').waitFor();
+    assert.ok((await proposal.locator('.portal-context-hint').innerText()).includes('Gắn biên lai thu tiền đã ghi nhận'));
     await proposal.getByLabel('Kỳ kế toán', { exact: true }).selectOption(periodId);
     await proposal.getByLabel('Đối tượng nguồn', { exact: true }).selectOption(payments[2].id);
     assert.equal(await proposal.getByLabel(/INV-PAY-01/).count(), 1, 'Matched payment lists the invoice for its account');

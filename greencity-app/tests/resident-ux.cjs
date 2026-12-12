@@ -23,12 +23,27 @@ let serviceRequests = [];
 let failNextCreate = true;
 let failBillingPaymentsOnce = true;
 let notificationRead = false;
+let failContentOnce = true;
 let followup;
 let followupQuestion;
 let followupNotice;
 const recheckPhotoId = randomUUID();
 const resultPhotoId = randomUUID();
 const resultPhoto = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+aPwoAAAAASUVORK5CYII=', 'base64');
+const relativeTime = hours => new Date(Date.now() + hours * 3600_000).toISOString();
+const publication = (kind, title, body, values = {}) => ({
+  id: randomUUID(), kind, title, body, status: 'PUBLISHED', publish_at: relativeTime(-3), ...values,
+});
+const publications = [
+  publication('NOTICE', 'Lịch thu gom rác cồng kềnh', 'Đăng ký với lễ tân trước chiều thứ Sáu.', {
+    image_mime_type: 'image/png', image_alt: 'Sơ đồ vị trí thu gom tại tòa W1',
+  }),
+  publication('EVENT', 'Cuối tuần xanh tại sân trung tâm', 'Cư dân có thể tham gia đổi giấy và chai nhựa lấy cây giống.', { starts_at: relativeTime(26) }),
+  publication('MAINTENANCE', 'Vệ sinh bể nước ngày mai', 'Thời gian thực hiện dự kiến trong hai giờ.', { starts_at: relativeTime(24), ends_at: relativeTime(26) }),
+  publication('OUTAGE', 'Tạm ngưng cấp nước tòa W1', 'Vui lòng chuẩn bị nước sinh hoạt trong thời gian xử lý sự cố.', { starts_at: relativeTime(-1), ends_at: relativeTime(2) }),
+  publication('MAINTENANCE', 'Bảo trì đã hoàn tất', 'Nội dung cũ', { ends_at: relativeTime(-1) }),
+  publication('NOTICE', 'Bản tin đã thu hồi', 'Nội dung đã gỡ', { status: 'WITHDRAWN' }),
+];
 
 const requestView = body => ({
   id: randomUUID(), code: `SR-R6-${String(serviceRequests.length + 1).padStart(3, '0')}`,
@@ -66,6 +81,19 @@ const requestView = body => ({
         { id: secondUnitId, unit_number: 'W1-0202', building_id: buildingId, building_name: 'Tòa W1', area_m2: 60, permissions: ['requests', 'profile'] }],
       relationships: [{ relationship_type: 'owner' }], relationship_history: [],
     });
+    if (url.pathname.endsWith('/portal/content')) {
+      assert.equal(url.searchParams.get('unit_id'), unitId);
+      if (failContentOnce) {
+        failContentOnce = false;
+        return respond({ error: { code: 'ERR-UNAVAILABLE', message: 'Nguồn bản tin tạm gián đoạn.' } }, 503);
+      }
+      return respond({ items: publications });
+    }
+    if (url.pathname.endsWith('/portal/content/' + publications[0].id + '/image')) {
+      assert.equal(url.searchParams.get('unit_id'), unitId);
+      assert.ok(request.headers().authorization);
+      return route.fulfill({ status: 200, contentType: 'image/png', body: resultPhoto });
+    }
     if (/\/portal\/requests\/[^/]+\/messages$/.test(url.pathname)) {
       if (!followup || !url.pathname.includes(followup.id)) return respond({ items: [] });
       if (request.method() === 'POST') {
@@ -144,12 +172,83 @@ const requestView = body => ({
     await page.locator('.resident-shell').waitFor();
     check('Resident shell is selected from server role', await page.getByText('Cổng cư dân', { exact: true }).isVisible());
     check('Resident scope shows active site', await page.getByLabel('Khu đô thị', { exact: true }).inputValue() === siteId);
-    check('Resident navigation exposes profile and core self-service surfaces', await page.getByRole('tab', { name: 'Hồ sơ và căn hộ', exact: true }).isVisible()
+    check('Resident navigation exposes overview and core self-service surfaces', await page.getByRole('tab', { name: 'Tổng quan', exact: true }).getAttribute('aria-selected') === 'true'
       && await page.getByRole('tab', { name: 'Yêu cầu dịch vụ', exact: true }).isVisible()
       && await page.getByRole('tab', { name: 'Công nợ và hóa đơn', exact: true }).isVisible());
-    await page.getByRole('region', { name: 'Việc cần chú ý của căn hộ' }).waitFor();
-    check('Resident home shows immediate action summary for requests, unread notifications, and billing',
-      await page.getByRole('region', { name: 'Việc cần chú ý của căn hộ' }).getByText('1 thông báo chưa đọc').isVisible());
+    check('Resident navigation organizes tabs into clear thematic groups without raw technical footer jargon',
+      await page.locator('.resident-nav-group-label', { hasText: 'Hằng ngày' }).isVisible()
+      && await page.locator('.resident-nav-group-label', { hasText: 'Tài chính' }).isVisible()
+      && await page.locator('.resident-nav-group-label', { hasText: 'Căn hộ và giấy tờ' }).isVisible()
+      && await page.locator('.resident-nav-group-label', { hasText: 'Hỗ trợ' }).isVisible()
+      && await page.locator('.resident-footer').getByText('GreenCity · Cổng cư dân', { exact: true }).isVisible()
+      && await page.locator('.resident-footer').getByText(/Scope:/i).count() === 0
+      && await page.locator('.resident-nav-note').getByText(/request/i).count() === 0);
+    const overview = page.locator('.resident-overview');
+    const bulletin = overview.getByRole('region', { name: 'Bản tin và thông báo chung' });
+    const alertBoard = overview.getByRole('region', { name: 'Cảnh báo và lịch gián đoạn' });
+    const inboxPreview = overview.getByRole('region', { name: 'Thông báo của bạn' });
+    await bulletin.getByRole('alert').waitFor();
+    await inboxPreview.getByText('Chào mừng cư dân', { exact: true }).waitFor();
+    check('Publication failure leaves the independent personal inbox available', await inboxPreview.getByText('1 thông báo chưa đọc').isVisible());
+    await bulletin.getByRole('button', { name: 'Thử lại' }).click();
+    await alertBoard.getByText('Tạm ngưng cấp nước tòa W1', { exact: true }).waitFor();
+    check('Current outages precede scheduled work and obsolete publications are hidden',
+      (await alertBoard.getByRole('button').first().innerText()).includes('Tạm ngưng cấp nước tòa W1')
+      && await overview.getByText('Bảo trì đã hoàn tất').count() === 0
+      && await overview.getByText('Bản tin đã thu hồi').count() === 0);
+    const firstAlert = alertBoard.getByRole('button').first();
+    await firstAlert.click();
+    const publicationDialog = page.getByRole('dialog', { name: 'Tạm ngưng cấp nước tòa W1' });
+    await publicationDialog.getByText(publications[3].body, { exact: true }).waitFor();
+    await page.keyboard.press('Escape');
+    check('The publication opens in place and restores keyboard focus', await firstAlert.evaluate(el => el === document.activeElement));
+    const newsWithCover = bulletin.getByRole('button', { name: /Lịch thu gom rác cồng kềnh/ });
+    await page.waitForFunction(() => document.querySelector('.resident-overview-row.has-thumbnail img')?.naturalWidth > 0);
+    await newsWithCover.click();
+    const coverDialog = page.getByRole('dialog', { name: publications[0].title });
+    await coverDialog.getByRole('img', { name: publications[0].image_alt }).waitFor();
+    await page.waitForFunction(() => document.querySelector('dialog[open] .portal-content-cover img')?.naturalWidth > 0);
+    check('A bulletin shows a scoped thumbnail and an accessible full-size cover', await coverDialog.getByRole('img').evaluate(image => image.naturalWidth > 0));
+    await page.keyboard.press('Escape');
+    check('The landing page leaves personal and apartment facts in Account', await overview.getByRole('heading', { name: 'Thông tin cá nhân' }).count() === 0);
+    await page.screenshot({ path: path.join(output, 'resident-overview-desktop.png'), fullPage: true });
+
+    await page.setViewportSize({ width: 390, height: 844 });
+    check('Overview stacks alerts, bulletins and the inbox without horizontal scrolling',
+      await overview.evaluate(el => {
+        const [alert, news, inbox] = el.querySelectorAll('.resident-overview-alerts, .resident-overview-panel');
+        return alert.getBoundingClientRect().top < news.getBoundingClientRect().top
+          && news.getBoundingClientRect().top < inbox.getBoundingClientRect().top
+          && document.documentElement.scrollWidth <= window.innerWidth + 1;
+      }));
+    await page.screenshot({ path: path.join(output, 'resident-overview-mobile.png'), fullPage: true });
+    await page.setViewportSize({ width: 320, height: 740 });
+    check('The account shortcut fits next to other header controls on narrow phones',
+      await page.locator('.resident-header-user').evaluate(el => {
+        const controls = [...el.children].map(child => child.getBoundingClientRect());
+        return Math.max(...controls.map(rect => rect.top)) - Math.min(...controls.map(rect => rect.top)) < 12
+          && document.documentElement.scrollWidth <= window.innerWidth + 1;
+      }));
+    await page.setViewportSize({ width: 390, height: 844 });
+    await page.getByRole('button', { name: 'Tài khoản', exact: true }).click();
+    await page.locator('.resident-account-profile').getByRole('heading', { name: 'Thông tin cá nhân', exact: true }).waitFor();
+    check('Account keeps the apartment and personal facts accessible on mobile',
+      await page.getByRole('heading', { name: 'W1-0101', exact: true }).isVisible()
+      && await page.getByText('Số điện thoại', { exact: true }).isVisible());
+    await page.setViewportSize({ width: 1440, height: 900 });
+    await page.getByRole('tab', { name: 'Tổng quan', exact: true }).click();
+    await inboxPreview.getByRole('button', { name: /Chào mừng cư dân/ }).click();
+    await page.getByRole('article', { name: 'Chào mừng cư dân' }).waitFor();
+    check('Notification preview focuses the matching inbox item', await page.getByRole('article', { name: 'Chào mừng cư dân' }).evaluate(el => el === document.activeElement));
+    await page.getByRole('tab', { name: 'Tổng quan', exact: true }).click();
+    const residentQuickstart = page.locator('.resident-quickstart');
+    check('Resident newcomer quickstart starts collapsed and expands to 4 steps with quick navigation',
+      await residentQuickstart.isVisible()
+      && await residentQuickstart.evaluate(el => !el.open));
+    await residentQuickstart.locator('summary').click();
+    check('Resident newcomer quickstart renders 4 actionable steps when expanded',
+      await residentQuickstart.locator('.resident-quickstart-step').count() === 4
+      && await residentQuickstart.getByRole('button', { name: 'Đi tới Yêu cầu dịch vụ', exact: true }).isVisible());
     check('Resident portal does NOT eagerly fetch billing endpoints before opening Công nợ và hóa đơn',
       !requests.some(r => /\/resident\/billing\/(summary|invoices|payments)$/.test(r.path)));
     await page.getByRole('tab', { name: 'Yêu cầu dịch vụ', exact: true }).click();
@@ -186,6 +285,9 @@ const requestView = body => ({
     check('Request detail includes a readable timeline event from the API',
       await page.locator('.resident-timeline').getByText('Đã gửi yêu cầu dịch vụ', { exact: true }).isVisible());
     check('Request detail includes evidence workspace', await page.getByText('Ảnh bằng chứng', { exact: true }).isVisible());
+    check('Request detail hides internal optimistic-locking version and raw SLA jargon from residents',
+      await page.locator('.resident-detail-facts').getByText('Phiên bản', { exact: true }).count() === 0
+      && await page.locator('.resident-request-page').getByText(/Hạn SLA|Tạm dừng SLA/).count() === 0);
     serviceRequests[0] = { ...serviceRequests[0], status: 'IN_PROGRESS', technical_stage: 'WAITING_ACCEPTANCE' };
     await progress.getByRole('button', { name: 'Cập nhật tiến độ' }).click();
     await progress.getByText('Đang chờ nghiệm thu', { exact: true }).waitFor();
@@ -193,6 +295,9 @@ const requestView = body => ({
 
     await page.getByRole('tab', { name: 'Công nợ và hóa đơn' }).click();
     await page.getByText('250.000 ₫', { exact: true }).first().waitFor();
+    check('Resident billing shows plain-Vietnamese contextual notes distinguishing invoices from recorded receipts',
+      await page.getByText('Các khoản phí định kỳ của căn hộ cần thanh toán theo từng tháng.', { exact: true }).isVisible()
+      && await page.getByText('Lịch sử số tiền bạn đã nộp tại quầy lễ tân hoặc chuyển khoản.', { exact: true }).isVisible());
     check('Billing panel displays integer VND from server even when payments sub-request fails independently',
       await page.getByText('250.000 ₫', { exact: true }).first().isVisible()
       && await page.getByText('INV-2026-09-0101', { exact: true }).isVisible()
@@ -209,9 +314,10 @@ const requestView = body => ({
     check('Billing reads share a cutoff within each refresh', billingReads.length >= 3
       && [...cutoffGroups].every(([cutoff, kinds]) => cutoff && ['summary', 'invoices', 'payments'].every(k => kinds.has(k))));
     check('Invoice snapshot is read-only in resident portal', await page.getByText('INV-2026-09-0101', { exact: true }).isVisible() && await page.getByText(/Phí quản lý tháng/).isVisible());
-    await page.getByText('Đã nhận tiền · Chờ phân bổ', { exact: true }).waitFor();
-    check('Counter receipt explains why debt remains after funds were received',
-      await page.getByText('Công nợ cập nhật khi khoản thu được phân bổ vào hóa đơn.', { exact: true }).isVisible());
+    await page.getByText('Đã nhận tiền · Chờ cập nhật vào hóa đơn', { exact: true }).waitFor();
+    check('Counter receipt explains in natural resident language why balance remains until applied',
+      await page.getByText('Số tiền cần đóng sẽ tự giảm sau khi Ban quản lý cập nhật khoản thu vào hóa đơn.', { exact: true }).isVisible()
+      && await page.getByText('Tổng số tiền cần thanh toán', { exact: true }).isVisible());
 
     await page.getByRole('tab', { name: 'Thông báo' }).click();
     await page.getByText('Chào mừng cư dân', { exact: true }).waitFor();
@@ -304,6 +410,11 @@ const requestView = body => ({
     await page.setViewportSize({ width: 390, height: 844 });
     check('Resident layout remains within mobile viewport', await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth + 1));
     await page.screenshot({ path: path.join(output, 'resident-portal-mobile.png'), fullPage: true });
+    const publicationReads = requests.filter(item => item.path.endsWith('/portal/content')).length;
+    await page.getByRole('tab', { name: 'Tổng quan', exact: true }).click();
+    await bulletin.getByText('Chưa có bản tin cho phạm vi đang xem.').waitFor();
+    check('Switching to an apartment without document access clears scoped publications',
+      await alertBoard.count() === 0 && requests.filter(item => item.path.endsWith('/portal/content')).length === publicationReads);
     check('No unhandled browser errors', errors.length === 0);
     fs.writeFileSync(path.join(output, 'test-results.json'), JSON.stringify({ passed: checks.length, checks, errors }, null, 2));
     console.log(`RESIDENT UX: ${checks.length} checks passed.`);

@@ -14,15 +14,19 @@ import {
   Copy,
   ExternalLink,
   GitBranch,
+  Headphones,
   History,
   Info,
   LoaderCircle,
   MapPin,
+  MessageSquare,
+  PhoneMissed,
   RefreshCw,
   Search,
   ShieldAlert,
   ShieldCheck,
   Sparkles,
+  Star,
   Wrench,
   WifiOff,
   X,
@@ -74,9 +78,9 @@ const TREND_SERIES = [
 
 const METRIC_CONFIG = {
   sla_overdue: {
-    title: 'Yêu cầu CSKH quá hạn SLA',
+    title: 'Phản ánh quá hạn xử lý',
     sourceStatus: 'Quá hạn xử lý',
-    shortTitle: 'Quá hạn SLA',
+    shortTitle: 'Quá hạn xử lý',
     description: 'Phản ánh cư dân đang mở đã vượt thời hạn cam kết xử lý.',
     formulaNote: 'Đếm yêu cầu dịch vụ đang mở tại mốc báo cáo có hạn xử lý cam kết (đã trừ thời gian tạm dừng hợp lệ) nhỏ hơn hoặc bằng mốc chọn.',
     icon: Clock,
@@ -189,7 +193,7 @@ export function ExecutiveDashboardView({ account, client, onToast, onNavigate, o
     setError(null);
     try {
       if (!isApiMode) {
-        throw new Error('Chế độ API chưa sẵn sàng hoặc phiên đăng nhập không tồn tại.');
+        throw new Error('Kết nối hệ thống chưa sẵn sàng hoặc phiên đăng nhập đã hết hạn.');
       }
       const data = await client.getDashboard({
         asOf: cutoffToUse,
@@ -509,7 +513,7 @@ export function ExecutiveDashboardView({ account, client, onToast, onNavigate, o
           <WifiOff size={24} aria-hidden="true" />
           <div>
             <strong>{copyText("Đang ngoại tuyến")}</strong>
-            <p>{copyText("Không thể xác nhận KPI mới từ máy chủ. Dữ liệu cũ không được hiển thị như một snapshot hiện tại.")}</p>
+            <p>{copyText("Chưa cập nhật được chỉ số mới từ máy chủ. Số liệu cũ được tạm ẩn để tránh nhầm lẫn.")}</p>
           </div>
           <button type="button" className="button-secondary" onClick={refreshDashboard} disabled={loading}>
             <RefreshCw size={14} aria-hidden="true" />{copyText("Kiểm tra lại ")}</button>
@@ -628,7 +632,7 @@ export function ExecutiveDashboardView({ account, client, onToast, onNavigate, o
                 className={`kpi-card surface ${config.colorClass} is-${stateLevel}`}
                 onClick={() => handleOpenDrillDown(key)}
                 aria-haspopup="dialog"
-                aria-label={phrase("{0}: {1}. Nhấn để xem bản ghi nguồn.", config.title, displayValue)}
+                aria-label={phrase("{0}: {1}. Nhấn để xem bản ghi nguồn.", copyText(config.title), displayValue)}
               >
                 <div className="kpi-card-header">
                   <div className="kpi-icon-box">
@@ -644,7 +648,7 @@ export function ExecutiveDashboardView({ account, client, onToast, onNavigate, o
                   {!isDebt && <span className="kpi-unit">{config.unit}</span>}
                 </div>
 
-                <h2 className="kpi-title">{config.title}</h2>
+                <h2 className="kpi-title">{copyText(config.title)}</h2>
                 <p className="kpi-desc">{copyText(config.description)}</p>
                 {(contextNote || deltaText) && (
                   <div className="kpi-context-meta">
@@ -663,6 +667,105 @@ export function ExecutiveDashboardView({ account, client, onToast, onNavigate, o
         </section>
       )}
 
+      {!loading && !error && dashboard?.support_care && (
+        <section
+          className="surface executive-support-panel"
+          aria-labelledby="executive-support-heading"
+        >
+          <div className="executive-trend-header">
+            <div>
+              <span className="dialog-eyebrow">
+                {phrase('Chất lượng hỗ trợ · {0} ngày gần nhất', dashboard.support_care.window_days)}
+              </span>
+              <h2 id="executive-support-heading">
+                <Headphones size={18} aria-hidden="true" />{' '}
+                {copyText('Chăm sóc khách hàng & Lịch hẹn sửa chữa')}
+              </h2>
+              <p className="executive-trend-subtitle">
+                {copyText('Theo dõi tốc độ phản hồi hội thoại trực tiếp, tỷ lệ chuyển thành yêu cầu dịch vụ, cuộc gọi nhỡ, mức độ hài lòng cư dân và lịch hẹn vào căn hộ.')}
+              </p>
+            </div>
+            {onNavigate && (
+              <button
+                type="button"
+                className="button-secondary btn-sm"
+                onClick={() => onNavigate('support-chat')}
+              >
+                {copyText('Mở Hỗ trợ trực tiếp')} <ArrowRight size={14} aria-hidden="true" />
+              </button>
+            )}
+          </div>
+          <div className="executive-support-grid">
+            <article className="executive-support-tile">
+              <div className="executive-support-tile-head">
+                <MessageSquare size={16} aria-hidden="true" />
+                <span>{copyText('Hội thoại hỗ trợ')}</span>
+              </div>
+              <strong className="executive-support-value">
+                {formatNumber(dashboard.support_care.total_chats)}
+              </strong>
+              <span className="executive-support-meta">
+                {phrase('{0} đang mở · {1} đã kết thúc', dashboard.support_care.open_chats, dashboard.support_care.closed_chats)}
+              </span>
+            </article>
+            <article className="executive-support-tile">
+              <div className="executive-support-tile-head">
+                <Clock size={16} aria-hidden="true" />
+                <span>{copyText('Phản hồi đầu tiên TB')}</span>
+              </div>
+              <strong className="executive-support-value">
+                {dashboard.support_care.avg_first_response_minutes !== null && dashboard.support_care.avg_first_response_minutes !== undefined
+                  ? phrase('{0} phút', dashboard.support_care.avg_first_response_minutes)
+                  : '—'}
+              </strong>
+              <span className="executive-support-meta">
+                {copyText('Từ lúc cư dân nhắn đến phản hồi đầu tiên')}
+              </span>
+            </article>
+            <article className="executive-support-tile">
+              <div className="executive-support-tile-head">
+                <CheckCircle2 size={16} aria-hidden="true" />
+                <span>{copyText('Chuyển thành yêu cầu')}</span>
+              </div>
+              <strong className="executive-support-value">
+                {formatNumber(dashboard.support_care.converted_request_count)}
+              </strong>
+              <span className="executive-support-meta">
+                {dashboard.support_care.conversion_rate_pct !== null && dashboard.support_care.conversion_rate_pct !== undefined
+                  ? phrase('Tỷ lệ chuyển đổi {0}%', dashboard.support_care.conversion_rate_pct)
+                  : copyText('Chưa phát sinh hội thoại')}
+              </span>
+            </article>
+            <article className={`executive-support-tile${dashboard.support_care.missed_calls > 0 ? ' is-warn' : ''}`}>
+              <div className="executive-support-tile-head">
+                <PhoneMissed size={16} aria-hidden="true" />
+                <span>{copyText('Cuộc gọi thoại nhỡ')}</span>
+              </div>
+              <strong className="executive-support-value">
+                {formatNumber(dashboard.support_care.missed_calls)}
+              </strong>
+              <span className="executive-support-meta">
+                {phrase('Trên tổng {0} cuộc gọi thoại', dashboard.support_care.total_calls)}
+              </span>
+            </article>
+            <article className="executive-support-tile">
+              <div className="executive-support-tile-head">
+                <Star size={16} aria-hidden="true" />
+                <span>{copyText('Hài lòng cư dân (CSAT)')}</span>
+              </div>
+              <strong className="executive-support-value">
+                {dashboard.support_care.avg_csat_score !== null && dashboard.support_care.avg_csat_score !== undefined
+                  ? phrase('{0}/5 sao', dashboard.support_care.avg_csat_score)
+                  : '—'}
+              </strong>
+              <span className="executive-support-meta">
+                {phrase('{0} lượt đánh giá · {1} lịch hẹn đã chốt ({2} chờ)', dashboard.support_care.csat_count, dashboard.support_care.confirmed_appointments_count, dashboard.support_care.pending_appointments_count)}
+              </span>
+            </article>
+          </div>
+        </section>
+      )}
+
       {!loading && !error && dashboard && trendSummary && (
         <section
           className="surface executive-trend-panel"
@@ -670,7 +773,7 @@ export function ExecutiveDashboardView({ account, client, onToast, onNavigate, o
         >
           <div className="executive-trend-header">
             <div>
-              <span className="dialog-eyebrow">{copyText('Tầng xu hướng · 7 ngày theo giờ VN (GMT+7)')}</span>
+              <span className="dialog-eyebrow">{copyText('Xu hướng 7 ngày gần nhất (giờ Việt Nam)')}</span>
               <h2 id="executive-trend-heading">{copyText('Xu hướng vận hành 7 ngày gần nhất')}</h2>
               <p className="executive-trend-subtitle">
                 {copyText('Đối chiếu nhịp phát sinh và xử lý thực tế từng ngày tính đến mốc báo cáo.')}
@@ -764,12 +867,11 @@ export function ExecutiveDashboardView({ account, client, onToast, onNavigate, o
         onOpenSource={handleOpenDrillDown} optionsRevision={briefOptionsRevision}
         externalBuildingId={selectedBuildingId} />}
 
-      {/* Quick Navigation Footer */}
       <div className="dashboard-quick-footer surface">
         <div className="audit-entry-callout">
           <History size={20} aria-hidden="true" />
           <div>
-            <strong>{copyText("Nhật ký kiểm toán (Audit Explorer)")}</strong>
+            <strong>{copyText("Nhật ký hoạt động hệ thống")}</strong>
             <p>{copyText("Tra cứu nguồn gốc, dòng thời gian và tài khoản thực hiện thay đổi dữ liệu.")}</p>
           </div>
         </div>
@@ -778,7 +880,7 @@ export function ExecutiveDashboardView({ account, client, onToast, onNavigate, o
           className="button-secondary"
           onClick={() => handleOpenAudit()}
         >
-          <Search size={14} aria-hidden="true" />{copyText("Mở Audit Explorer ")}</button>
+          <Search size={14} aria-hidden="true" />{copyText("Mở nhật ký hoạt động ")}</button>
       </div>
 
       {/* Drill-down Dialog Modal */}
@@ -1047,15 +1149,15 @@ export function ExecutiveDashboardView({ account, client, onToast, onNavigate, o
           <div ref={auditDialogRef} className="surface audit-dialog" tabIndex={-1}>
             <div className="audit-header">
               <div>
-                <span className="dialog-eyebrow">{copyText("DÒNG THỜI GIAN & ĐỐI SOÁT GIAO DỊCH")}</span>
-                <h2 id="audit-title">{copyText("Nhật ký kiểm toán (Audit Explorer)")}</h2>
-                <p className="dialog-cutoff-note">{copyText("Truy vết minh bạch từng thay đổi và lệnh nghiệp vụ theo dòng thời gian máy chủ.")}</p>
+                <span className="dialog-eyebrow">{copyText("DÒNG THỜI GIAN VÀ ĐỐI SOÁT GIAO DỊCH")}</span>
+                <h2 id="audit-title">{copyText("Nhật ký hoạt động hệ thống")}</h2>
+                <p className="dialog-cutoff-note">{copyText("Theo dõi từng thay đổi và thao tác nghiệp vụ theo dòng thời gian hệ thống.")}</p>
               </div>
               <button
                 type="button"
                 className="button-text dialog-close-btn"
                 onClick={handleCloseAudit}
-                aria-label={copyText("Đóng cửa sổ kiểm toán")}
+                aria-label={copyText("Đóng nhật ký hoạt động")}
               >
                 <X size={20} aria-hidden="true" />
               </button>
@@ -1064,11 +1166,11 @@ export function ExecutiveDashboardView({ account, client, onToast, onNavigate, o
             <div className="audit-filter-bar">
               <div className="search-input-wrap">
                 <Search size={16} aria-hidden="true" />
-                <label className="sr-only" htmlFor={auditSearchId}>{copyText("Lọc Audit Explorer theo Correlation ID")}</label>
+                <label className="sr-only" htmlFor={auditSearchId}>{copyText("Lọc nhật ký theo mã đối chiếu")}</label>
                 <input
                   id={auditSearchId}
                   type="text"
-                  placeholder={copyText("Lọc theo Correlation ID (UUID)…")}
+                  placeholder={copyText("Nhập mã đối chiếu…")}
                   value={auditCorrelationId}
                   onChange={e => setAuditCorrelationId(e.target.value)}
                   className="input-search"
@@ -1083,7 +1185,7 @@ export function ExecutiveDashboardView({ account, client, onToast, onNavigate, o
             </div>
 
             {auditResource && (
-              <p className="helper-text">{copyText("Đang truy vết tài nguyên: ")}<code>{auditResource.resourceType}</code> · <code>{auditResource.resourceId}</code>
+              <p className="helper-text">{copyText("Đang truy vết hồ sơ: ")}<code>{auditResource.resourceType}</code> · <code>{auditResource.resourceId}</code>
               </p>
             )}
 
@@ -1091,7 +1193,7 @@ export function ExecutiveDashboardView({ account, client, onToast, onNavigate, o
               {auditLoading && (
                 <div className="request-state request-loading" role="status" aria-busy="true">
                   <LoaderCircle size={24} className="request-spinner" aria-hidden="true" />
-                  <span>{copyText("Đang tải chuỗi sự kiện kiểm toán…")}</span>
+                  <span>{copyText("Đang tải nhật ký hoạt động…")}</span>
                 </div>
               )}
 
@@ -1099,7 +1201,7 @@ export function ExecutiveDashboardView({ account, client, onToast, onNavigate, o
                 <div className="surface request-state request-error" role="alert">
                   <AlertCircle size={24} aria-hidden="true" />
                   <div>
-                    <strong>{copyText("Không thể tải sự kiện audit")}</strong>
+                    <strong>{copyText("Không thể tải nhật ký hoạt động")}</strong>
                     <p>{copyText(auditError.message)}</p>
                     {auditError.correlationId && (
                       <span className="helper-text">{phrase("Mã đối chiếu: {0}", auditError.correlationId)}</span>
@@ -1127,23 +1229,23 @@ export function ExecutiveDashboardView({ account, client, onToast, onNavigate, o
 
                         <div className="timeline-meta-row">
                           <span>{copyText("Tài nguyên: ")}<code>{event.resource_type}</code></span>
-                          <span>{copyText("ID: ")}<code>{event.resource_id?.slice?.(0, 8)}…</code></span>
+                          <span>{copyText("Mã hồ sơ: ")}<code>{event.resource_id?.slice?.(0, 8)}…</code></span>
                           {event.actor_account_id && (
-                            <span>{copyText("Actor: ")}<code>{event.actor_account_id?.slice?.(0, 8)}…</code></span>
+                            <span>{copyText("Người thực hiện: ")}<code>{event.actor_account_id?.slice?.(0, 8)}…</code></span>
                           )}
                         </div>
 
                         <div className="timeline-corr-row">
-                          <span className="corr-label">{copyText("Correlation ID:")}</span>
+                          <span className="corr-label">{copyText("Mã đối chiếu:")}</span>
                           <code>{event.correlation_id}</code>
                           <button
                             type="button"
                             className="button-text btn-copy"
                             onClick={() => {
                               navigator.clipboard?.writeText?.(event.correlation_id);
-                              onToast?.('Đã sao chép Correlation ID.');
+                              onToast?.('Đã sao chép mã đối chiếu.');
                             }}
-                            title={copyText("Sao chép Correlation ID")}
+                            title={copyText("Sao chép mã đối chiếu")}
                           >
                             <Copy size={12} aria-hidden="true" />
                           </button>
@@ -1161,8 +1263,8 @@ export function ExecutiveDashboardView({ account, client, onToast, onNavigate, o
                   {auditEvents.length === 0 && (
                     <div className="empty-state">
                       <History size={36} aria-hidden="true" />
-                      <h3>{copyText("Không tìm thấy sự kiện kiểm toán")}</h3>
-                      <p>{copyText("Chưa có sự kiện nào phù hợp với bộ lọc Correlation ID hiện tại.")}</p>
+                      <h3>{copyText("Chưa có hoạt động phù hợp")}</h3>
+                      <p>{copyText("Chưa có hoạt động nào khớp với mã đối chiếu đang tìm.")}</p>
                     </div>
                   )}
                 </div>
