@@ -18,6 +18,7 @@ from app.schemas.portal_control import (SlotInput, VisitorParkingInput, BlankInp
 from app.schemas.resident_portal import PortalAction, VehicleInput
 from app.schemas.portal_control import AccessCardInput
 from app.services.r2 import require_version, utc_now
+from app.services.field_lookup import FieldLookup, field_query, normalized_identifier
 from app.services.resident_portal import command, scoped, scope_values, staff_conditions, unit_for, view, resident
 from app.services.operational_control import building_scope, load, event, state, data_model, as_uuid, MANAGEMENT, SECURITY, TECHNICAL
 from app.services.community_summary import MIN_COMMENTS, summarize_comments
@@ -47,9 +48,11 @@ def control_catalog(request: Request, context: UserContext = Depends(get_current
         for name, schema, roles in specs if any(r in context.roles for r in roles)]}
 
 
-def listing(request, context, model, roles, building_id=None):
+def listing(request, context, model, roles, building_id=None, *, lookup=None):
     with request.app.state.database.get_session() as session:
         conditions = [*context.scope_conditions(model), *staff_conditions(context, model, roles)]
+        if lookup is not None:
+            return lookup.results(session, context, model, conditions, access_only=model is ResidentCredential)
         if building_id:
             building_scope(session, context, building_id, roles)
             conditions.append(model.building_id == building_id)
@@ -62,9 +65,9 @@ def slots(request: Request, building_id: UUID | None = None, context: UserContex
 
 
 @router.get('/access-cards')
-def access_cards(request: Request, context: UserContext = Depends(get_current_user_context)):
-    result = listing(request, context, ResidentCredential, SECURITY)
-    return {'items': [r for r in result['items'] if r['vehicle_id'] is None]}
+def access_cards(request: Request, context: UserContext = Depends(get_current_user_context),
+                 lookup: FieldLookup = Depends()):
+    return listing(request, context, ResidentCredential, SECURITY, lookup=lookup)
 
 
 @router.post('/access-cards', status_code=201)
@@ -189,27 +192,42 @@ def vehicle_change(identifier: UUID, body: PortalAction, request: Request, conte
 
 
 @router.get('/visitor-parking')
-def visitor_list(request: Request, context: UserContext = Depends(get_current_user_context)):
-    return listing(request, context, VisitorParking, SECURITY)
+def visitor_list(request: Request, context: UserContext = Depends(get_current_user_context),
+                 lookup: FieldLookup = Depends()):
+    return listing(request, context, VisitorParking, SECURITY, lookup=lookup)
 
 
 @router.post('/visitor-parking', status_code=201)
 def visitor_entry(body: VisitorParkingInput, request: Request, context: UserContext = Depends(get_current_user_context), key: str = Header(..., alias='Idempotency-Key')):
     def execute(session):
         resource = load(session, context, PortalResource, body.resource_id, SECURITY, lock=True)
+        plate = field_query(body.plate)
+        if not plate:
+            raise AppError('ERR-CONTROL-INPUT', 'Cần nhập biển số hợp lệ.', 422)
+        existing = session.scalar(select(VisitorParking.id).where(
+            *context.scope_conditions(VisitorParking), *staff_conditions(context, VisitorParking, SECURITY),
+            VisitorParking.building_id == resource.building_id, VisitorParking.resource_id == resource.id,
+            VisitorParking.status == 'ENTERED', normalized_identifier(VisitorParking.plate) == plate,
+        ).limit(1))
+        if existing:
+            raise AppError('ERR-VISITOR-ALREADY-ENTERED', 'Xe đang ở trong bãi. Hãy kiểm tra lượt vào đã ghi nhận.', 409)
         from app.api.portal_registrations import _expire_offers
         _expire_offers(session, resource)
         occupied = session.scalar(select(func.count()).select_from(VehicleRegistration).where(VehicleRegistration.resource_id == resource.id, VehicleRegistration.status.in_(('ACTIVE', 'PAUSED', 'OFFERED')))) or 0
         visitors = session.scalar(select(func.count()).select_from(VisitorParking).where(VisitorParking.resource_id == resource.id, VisitorParking.status == 'ENTERED')) or 0
         if resource.kind != 'PARKING' or resource.status != 'OPEN' or occupied + visitors >= resource.capacity:
             raise AppError('ERR-CAPACITY', 'Bãi xe không còn suất.', 409)
-        if body.entered_at > utc_now():
+        now = utc_now()
+        entered = now if body.entered_at == "SERVER_NOW" else body.entered_at
+        if entered > now:
             raise AppError('ERR-CONTROL-INPUT', 'Giờ vào không được ở tương lai.', 422)
-        row = VisitorParking(**scope_values(context, building_id=resource.building_id), **body.model_dump())
+        row = VisitorParking(**scope_values(context, building_id=resource.building_id),
+                             **body.model_dump(exclude={'entered_at'}), entered_at=entered)
         row.plate = row.plate.upper().replace(' ', '')
         session.add(row); event(session, context, row, 'ENTER', 'Lượt gửi xe vãng lai.')
         return row, 'parking'
-    return command(request, context, key, 'visitor.enter', body.model_dump(mode='json'), execute, roles=SECURITY)
+    return command(request, context, key, 'visitor.enter', body.model_dump(mode='json'), execute, roles=SECURITY,
+                   authorize_replay=lambda session, row_id: load(session, context, VisitorParking, row_id, SECURITY))
 
 
 @router.post('/visitor-parking/{identifier}/actions')
@@ -220,8 +238,12 @@ def visitor_action(identifier: UUID, body: PortalAction, request: Request, conte
         if body.action == 'EXIT':
             state(row, ('ENTERED',))
             try:
-                ended = datetime.fromisoformat(body.data['exited_at'].replace('Z', '+00:00'))
-                if ended.tzinfo is None or ended < row.entered_at or ended > utc_now():
+                now = utc_now()
+                raw = body.data['exited_at']
+                if not isinstance(raw, str):
+                    raise ValueError()
+                ended = now if raw == "SERVER_NOW" else datetime.fromisoformat(raw.replace('Z', '+00:00'))
+                if ended.tzinfo is None or ended < row.entered_at or ended > now:
                     raise ValueError()
             except (KeyError, ValueError, TypeError):
                 raise AppError('ERR-CONTROL-INPUT', 'Giờ ra không hợp lệ.', 422) from None
@@ -243,7 +265,8 @@ def visitor_action(identifier: UUID, body: PortalAction, request: Request, conte
             raise AppError('ERR-STATE-TRANSITION', 'Thao tác lượt gửi xe không hợp lệ.', 409)
         row.version += 1; event(session, context, row, body.action, body.reason)
         return row, 'parking'
-    return command(request, context, key, 'visitor.' + body.action, {'id': str(identifier), **body.model_dump(mode='json')}, execute, roles=SECURITY)
+    return command(request, context, key, 'visitor.' + body.action, {'id': str(identifier), **body.model_dump(mode='json')}, execute, roles=SECURITY,
+                   authorize_replay=lambda session, row_id: load(session, context, VisitorParking, row_id, SECURITY))
 
 
 @router.get('/card-blanks')

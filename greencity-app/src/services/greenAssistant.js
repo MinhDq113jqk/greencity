@@ -1,5 +1,3 @@
-// Thin UI adapter. The backend derives tenant/site/building/role from the
-// authenticated session; the browser sends only the user's message.
 function buildWorkflowResult(res) {
   return {
     text: res.reply,
@@ -15,6 +13,9 @@ function buildWorkflowResult(res) {
       steps: res.steps || [],
       backendConversationId: res.conversation_id || null,
       backendConversationVersion: res.conversation_version || null,
+      agentCode: res.agent_code || null,
+      reranker: res.reranker || null,
+      citationVerified: res.citation_verified !== false,
     },
   };
 }

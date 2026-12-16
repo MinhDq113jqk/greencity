@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:material_ui/material_ui.dart';
 import 'package:provider/provider.dart';
 
@@ -20,6 +22,7 @@ import '../../features/notifications/notifications_controller.dart';
 import '../../features/notifications/notifications_screen.dart';
 import '../../features/service_requests/service_request_detail_screen.dart';
 import '../../features/service_requests/service_requests_screen.dart';
+import '../../features/support_call/support_call_controller.dart';
 import '../../features/support_chat/support_chat_controller.dart';
 import '../../features/support_chat/support_chat_screen.dart';
 import '../../features/vehicles_bookings/bookings_screen.dart';
@@ -50,6 +53,7 @@ class _ResidentShellScaffoldState extends State<ResidentShellScaffold> {
     final realtime = context.watch<RealtimeHub>();
     final notifications = context.watch<NotificationsController>();
     final supportChat = context.watch<SupportChatController>();
+    final supportCall = context.watch<SupportCallController>();
     final prefs = context.watch<DisplayPreferencesController>();
     final strings = AppStrings(prefs.language);
     final brand = BrandPalette.of(context);
@@ -62,6 +66,12 @@ class _ResidentShellScaffoldState extends State<ResidentShellScaffold> {
     final unreadCount = notifications.unreadCount;
     final supportUnread = supportChat.unreadTotal;
     final canUseRequests = activeUnit?.permissions.contains('requests') ?? false;
+    final incomingChat =
+        canUseRequests && supportChat.inbox.voiceEnabled
+            ? supportChat.incomingCallChat
+            : null;
+    final showGlobalIncomingBar = !supportChat.screenVisible &&
+        (incomingChat != null || supportCall.call?.isIncoming == true);
     final statusColor = _realtimeColor(context, realtime.status);
 
     return Scaffold(
@@ -179,47 +189,112 @@ class _ResidentShellScaffoldState extends State<ResidentShellScaffold> {
             ),
         ],
       ),
-      body: IndexedStack(
-        key: ValueKey<int>(session.scopeRevision),
-        index: _selectedIndex,
+      body: Column(
         children: <Widget>[
-          HomeScreen(
-            onOpenInbox: () => setState(() => _selectedIndex = 3),
-            onOpenFinance: canUseFinance
-                ? () => Navigator.of(context).push(
-                      MaterialPageRoute<void>(
-                        builder: (_) => const FinanceScreen(),
+          if (showGlobalIncomingBar)
+            Material(
+              color: Theme.of(context).colorScheme.primaryContainer,
+              child: Padding(
+                padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
+                child: Row(
+                  children: <Widget>[
+                    Icon(
+                      Icons.ring_volume_rounded,
+                      color: brand.canopy,
+                      size: 22,
+                    ),
+                    const SizedBox(width: 10),
+                    Expanded(
+                      child: Text(
+                        strings.callIncomingTitle,
+                        maxLines: 2,
+                        overflow: TextOverflow.ellipsis,
+                        style: Theme.of(context).textTheme.labelLarge?.copyWith(
+                              fontWeight: FontWeight.w800,
+                            ),
                       ),
-                    )
-                : null,
-            onOpenLinkedServiceRequest: (id) =>
-                _openServiceRequestDetail(context, id),
+                    ),
+                    if (!supportCall.ringMuted && supportCall.call?.isIncoming == true)
+                      IconButton(
+                        tooltip: strings.callMuteRingtoneAction,
+                        onPressed: () {
+                          BrandHaptics.selection();
+                          supportCall.muteIncomingRingtone();
+                        },
+                        icon: const Icon(Icons.notifications_off_outlined),
+                      ),
+                    FilledButton(
+                      style: FilledButton.styleFrom(
+                        backgroundColor: brand.canopy,
+                        foregroundColor: Colors.white,
+                        visualDensity: VisualDensity.compact,
+                      ),
+                      onPressed: () {
+                        BrandHaptics.medium();
+                        final chatId = incomingChat?.id ?? supportCall.boundChatId;
+                        if (chatId != null && chatId.isNotEmpty) {
+                          unawaited(supportChat.openConversation(chatId));
+                        }
+                        Navigator.of(context).push(
+                          MaterialPageRoute<void>(
+                            builder: (_) => SupportChatScreen(
+                              onOpenLinkedServiceRequest: (requestId) =>
+                                  _openServiceRequestDetail(context, requestId),
+                            ),
+                          ),
+                        );
+                      },
+                      child: Text(strings.callOpenToAnswerAction),
+                    ),
+                  ],
+                ),
+              ),
+            ),
+          Expanded(
+            child: IndexedStack(
+              key: ValueKey<int>(session.scopeRevision),
+              index: _selectedIndex,
+              children: <Widget>[
+                HomeScreen(
+                  onOpenInbox: () => setState(() => _selectedIndex = 3),
+                  onOpenFinance: canUseFinance
+                      ? () => Navigator.of(context).push(
+                            MaterialPageRoute<void>(
+                              builder: (_) => const FinanceScreen(),
+                            ),
+                          )
+                      : null,
+                  onOpenLinkedServiceRequest: (id) =>
+                      _openServiceRequestDetail(context, id),
+                ),
+                _ServicesHubTab(
+                  strings: strings,
+                  activeUnitLabel: activeUnit?.displayLabel,
+                  hasActiveUnit: activeUnit != null,
+                  canUseRequests: canUseRequests,
+                  canUseProfile: activeUnit?.permissions.contains('profile') ?? false,
+                  canUseDocuments:
+                      activeUnit?.permissions.contains('documents') ?? false,
+                  canUseFinance: canUseFinance,
+                  canUseParking: activeUnit?.permissions.contains('parking') ?? false,
+                  canUseBooking: activeUnit?.permissions.contains('booking') ?? false,
+                ),
+                _SupportHubTab(
+                  strings: strings,
+                  supportUnread: supportUnread,
+                  canUseRequests: canUseRequests,
+                  canUseFinance: canUseFinance,
+                  onOpenLinkedServiceRequest: (requestId) =>
+                      _openServiceRequestDetail(context, requestId),
+                ),
+                NotificationsScreen(
+                  onOpenLinkedServiceRequest: (id) =>
+                      _openServiceRequestDetail(context, id),
+                ),
+                const AccountScreen(),
+              ],
+            ),
           ),
-          _ServicesHubTab(
-            strings: strings,
-            activeUnitLabel: activeUnit?.displayLabel,
-            hasActiveUnit: activeUnit != null,
-            canUseRequests: canUseRequests,
-            canUseProfile: activeUnit?.permissions.contains('profile') ?? false,
-            canUseDocuments:
-                activeUnit?.permissions.contains('documents') ?? false,
-            canUseFinance: canUseFinance,
-            canUseParking: activeUnit?.permissions.contains('parking') ?? false,
-            canUseBooking: activeUnit?.permissions.contains('booking') ?? false,
-          ),
-          _SupportHubTab(
-            strings: strings,
-            supportUnread: supportUnread,
-            canUseRequests: canUseRequests,
-            canUseFinance: canUseFinance,
-            onOpenLinkedServiceRequest: (requestId) =>
-                _openServiceRequestDetail(context, requestId),
-          ),
-          NotificationsScreen(
-            onOpenLinkedServiceRequest: (id) =>
-                _openServiceRequestDetail(context, id),
-          ),
-          const AccountScreen(),
         ],
       ),
       bottomNavigationBar: NavigationBar(

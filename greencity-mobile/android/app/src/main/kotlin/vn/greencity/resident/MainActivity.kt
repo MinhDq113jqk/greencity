@@ -2,6 +2,11 @@ package vn.greencity.resident
 
 import android.Manifest
 import android.app.Activity
+import android.app.Notification
+import android.app.NotificationChannel
+import android.app.NotificationManager
+import android.app.PendingIntent
+import android.content.ContentResolver
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
@@ -9,10 +14,15 @@ import android.media.AudioAttributes
 import android.media.AudioDeviceInfo
 import android.media.AudioFocusRequest
 import android.media.AudioManager
+import android.media.MediaPlayer
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
 import android.os.PowerManager
+import android.os.VibrationAttributes
+import android.os.VibrationEffect
+import android.os.Vibrator
+import android.os.VibratorManager
 import android.provider.OpenableColumns
 import android.security.keystore.KeyGenParameterSpec
 import android.security.keystore.KeyProperties
@@ -48,6 +58,13 @@ class MainActivity : FlutterActivity() {
     private val pickImageRequestCode = 4102
     private val pickDocumentRequestCode = 4103
     private val callPermissionsRequestCode = 4104
+    private val notificationPermissionRequestCode = 4105
+    private val alertChannelId = "greencity_resident_alerts_v1"
+    private val incomingCallChannelId = "greencity_resident_incoming_calls_v1"
+    private val incomingCallNotificationId = 9101
+    private val openTargetExtra = "greencity_open_target"
+    private val openIncomingCallTarget = "incoming_call"
+    private val openIncomingCallLink = "greencity://open-incoming-call"
 
     private var initialDeepLink: String? = null
     private var deepLinkSink: EventChannel.EventSink? = null
@@ -57,10 +74,15 @@ class MainActivity : FlutterActivity() {
     private var pendingDocumentPickResult: MethodChannel.Result? = null
     private var pendingDocumentMaxBytes: Int = 10 * 1024 * 1024
     private var pendingCallPermissionsResult: MethodChannel.Result? = null
+    private var pendingNotificationPermissionResult: MethodChannel.Result? = null
     private var audioFocusRequest: AudioFocusRequest? = null
+    private var ringtoneFocusRequest: AudioFocusRequest? = null
     private var proximityWakeLock: PowerManager.WakeLock? = null
     private var currentAudioRoute: String = "earpiece"
     private var callAudioActive: Boolean = false
+    private var incomingRingtonePlayer: MediaPlayer? = null
+    private var oneShotAlertPlayer: MediaPlayer? = null
+    private var incomingRingtoneActive: Boolean = false
 
     private val audioFocusChangeListener = AudioManager.OnAudioFocusChangeListener { focusChange ->
         if (!callAudioActive) {
@@ -82,6 +104,8 @@ class MainActivity : FlutterActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         initialDeepLink = extractDeepLink(intent)
+        ensureAlertNotificationChannel()
+        ensureIncomingCallNotificationChannel()
     }
 
     override fun onNewIntent(intent: Intent) {
@@ -124,6 +148,8 @@ class MainActivity : FlutterActivity() {
     }
 
     override fun onDestroy() {
+        stopOneShotNotificationSound()
+        stopIncomingRingtoneSession()
         stopCallAudioSession()
         super.onDestroy()
     }
@@ -156,6 +182,20 @@ class MainActivity : FlutterActivity() {
                     )
                 )
             }
+            return
+        }
+        if (requestCode == notificationPermissionRequestCode) {
+            val callback = pendingNotificationPermissionResult
+            pendingNotificationPermissionResult = null
+            val granted = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                ContextCompat.checkSelfPermission(
+                    this,
+                    Manifest.permission.POST_NOTIFICATIONS
+                ) == PackageManager.PERMISSION_GRANTED
+            } else {
+                true
+            }
+            callback?.success(granted)
             return
         }
         super.onRequestPermissionsResult(requestCode, permissions, grantResults)
@@ -203,6 +243,9 @@ class MainActivity : FlutterActivity() {
     }
 
     private fun extractDeepLink(intent: Intent?): String? {
+        if (intent?.getStringExtra(openTargetExtra) == openIncomingCallTarget) {
+            return openIncomingCallLink
+        }
         if (intent?.action != Intent.ACTION_VIEW) {
             return null
         }
@@ -334,7 +377,241 @@ class MainActivity : FlutterActivity() {
                     result.error("OPEN_FILE_ERROR", error.javaClass.simpleName, null)
                 }
             }
+            "requestNotificationPermission" -> {
+                ensureAlertNotificationChannel()
+                if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU ||
+                    ContextCompat.checkSelfPermission(
+                        this,
+                        Manifest.permission.POST_NOTIFICATIONS
+                    ) == PackageManager.PERMISSION_GRANTED
+                ) {
+                    result.success(true)
+                    return
+                }
+                if (pendingNotificationPermissionResult != null) {
+                    result.success(false)
+                    return
+                }
+                pendingNotificationPermissionResult = result
+                ActivityCompat.requestPermissions(
+                    this,
+                    arrayOf(Manifest.permission.POST_NOTIFICATIONS),
+                    notificationPermissionRequestCode
+                )
+            }
+            "showSystemNotification" -> {
+                val title = call.argument<String>("title")?.trim().orEmpty().ifEmpty { "Thông báo GreenCity" }
+                val body = call.argument<String>("body")?.trim().orEmpty()
+                val tag = call.argument<String>("tag")
+                showAlertNotification(title, body, tag)
+                result.success(true)
+            }
             else -> result.notImplemented()
+        }
+    }
+
+    private fun ensureAlertNotificationChannel() {
+        val manager = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+        val soundUri = Uri.parse(
+            "${ContentResolver.SCHEME_ANDROID_RESOURCE}://$packageName/${R.raw.notification_alert}"
+        )
+        val audioAttrs = AudioAttributes.Builder()
+            .setUsage(AudioAttributes.USAGE_NOTIFICATION)
+            .setContentType(AudioAttributes.CONTENT_TYPE_SONIFICATION)
+            .build()
+        val channel = NotificationChannel(
+            alertChannelId,
+            "Thông báo GreenCity",
+            NotificationManager.IMPORTANCE_HIGH
+        ).apply {
+            description = "Thông báo nổi bật từ Ban quản lý và Chăm sóc khách hàng"
+            setSound(soundUri, audioAttrs)
+            enableVibration(true)
+            vibrationPattern = longArrayOf(0L, 180L, 100L, 220L)
+            lockscreenVisibility = Notification.VISIBILITY_PUBLIC
+            setShowBadge(true)
+        }
+        manager.createNotificationChannel(channel)
+    }
+
+    private fun ensureIncomingCallNotificationChannel() {
+        val manager = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+        val channel = NotificationChannel(
+            incomingCallChannelId,
+            "Cuộc gọi hỗ trợ GreenCity",
+            NotificationManager.IMPORTANCE_HIGH
+        ).apply {
+            description = "Hiển thị thông báo cuộc gọi thoại đến từ Chăm sóc khách hàng"
+            setSound(null, null)
+            enableVibration(false)
+            lockscreenVisibility = Notification.VISIBILITY_PUBLIC
+            setShowBadge(false)
+        }
+        manager.createNotificationChannel(channel)
+    }
+
+    private fun showIncomingCallNotification() {
+        ensureIncomingCallNotificationChannel()
+        val manager = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+        if (!canPostSystemNotification(manager)) {
+            return
+        }
+        val launchIntent = (packageManager.getLaunchIntentForPackage(packageName)
+            ?: Intent(this, MainActivity::class.java)).apply {
+            flags = Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP
+            putExtra(openTargetExtra, openIncomingCallTarget)
+        }
+        val pendingIntent = PendingIntent.getActivity(
+            this,
+            incomingCallNotificationId,
+            launchIntent,
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        )
+        val notification = Notification.Builder(this, incomingCallChannelId)
+            .setSmallIcon(R.drawable.ic_stat_greencity)
+            .setContentTitle("Cuộc gọi thoại đến")
+            .setContentText("Nhân viên Chăm sóc khách hàng đang gọi · Nhấn để mở và nghe máy")
+            .setCategory(Notification.CATEGORY_CALL)
+            .setVisibility(Notification.VISIBILITY_PUBLIC)
+            .setOngoing(true)
+            .setAutoCancel(false)
+            .setContentIntent(pendingIntent)
+            .build()
+        try {
+            manager.notify(incomingCallNotificationId, notification)
+        } catch (_: Exception) {
+        }
+    }
+
+    private fun cancelIncomingCallNotification() {
+        try {
+            val manager = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+            manager.cancel(incomingCallNotificationId)
+        } catch (_: Exception) {
+        }
+    }
+
+    private fun canPostSystemNotification(manager: NotificationManager): Boolean {
+        if (!manager.areNotificationsEnabled()) {
+            return false
+        }
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            return ContextCompat.checkSelfPermission(
+                this,
+                Manifest.permission.POST_NOTIFICATIONS
+            ) == PackageManager.PERMISSION_GRANTED
+        }
+        return true
+    }
+
+    private fun showAlertNotification(title: String, body: String, tag: String?) {
+        ensureAlertNotificationChannel()
+        val manager = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+        if (!canPostSystemNotification(manager)) {
+            playOneShotNotificationSound()
+            return
+        }
+        val rawId = if (!tag.isNullOrBlank()) {
+            (tag.hashCode() and 0x7fffffff).coerceAtLeast(1000)
+        } else {
+            ((System.currentTimeMillis() % 100000L).toInt() + 1000)
+        }
+        val notificationId = if (rawId == incomingCallNotificationId) rawId + 1 else rawId
+        val launchIntent = (packageManager.getLaunchIntentForPackage(packageName)
+            ?: Intent(this, MainActivity::class.java)).apply {
+            flags = Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP
+        }
+        val pendingIntent = PendingIntent.getActivity(
+            this,
+            notificationId,
+            launchIntent,
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        )
+        val builder = Notification.Builder(this, alertChannelId)
+            .setSmallIcon(R.drawable.ic_stat_greencity)
+            .setContentTitle(title)
+            .setContentText(body)
+            .setStyle(Notification.BigTextStyle().bigText(body))
+            .setCategory(Notification.CATEGORY_MESSAGE)
+            .setVisibility(Notification.VISIBILITY_PUBLIC)
+            .setAutoCancel(true)
+            .setOnlyAlertOnce(false)
+            .setContentIntent(pendingIntent)
+        try {
+            manager.notify(notificationId, builder.build())
+        } catch (_: Exception) {
+            playOneShotNotificationSound()
+        }
+    }
+
+    private fun stopOneShotNotificationSound() {
+        val player = oneShotAlertPlayer
+        oneShotAlertPlayer = null
+        if (player != null) {
+            try {
+                if (player.isPlaying) {
+                    player.stop()
+                }
+            } catch (_: Exception) {
+            }
+            try {
+                player.release()
+            } catch (_: Exception) {
+            }
+        }
+    }
+
+    private fun playOneShotNotificationSound() {
+        if (callAudioActive || incomingRingtoneActive) {
+            return
+        }
+        val audioManager = getSystemService(Context.AUDIO_SERVICE) as AudioManager
+        if (audioManager.ringerMode != AudioManager.RINGER_MODE_NORMAL) {
+            return
+        }
+        stopOneShotNotificationSound()
+        var player: MediaPlayer? = null
+        try {
+            val created = MediaPlayer()
+            player = created
+            val attrs = AudioAttributes.Builder()
+                .setUsage(AudioAttributes.USAGE_NOTIFICATION)
+                .setContentType(AudioAttributes.CONTENT_TYPE_SONIFICATION)
+                .build()
+            created.setAudioAttributes(attrs)
+            resources.openRawResourceFd(R.raw.notification_alert).use { afd ->
+                created.setDataSource(afd.fileDescriptor, afd.startOffset, afd.length)
+            }
+            created.setOnCompletionListener { finished ->
+                if (oneShotAlertPlayer === finished) {
+                    oneShotAlertPlayer = null
+                }
+                try {
+                    finished.release()
+                } catch (_: Exception) {
+                }
+            }
+            created.setOnErrorListener { failed, _, _ ->
+                if (oneShotAlertPlayer === failed) {
+                    oneShotAlertPlayer = null
+                }
+                try {
+                    failed.release()
+                } catch (_: Exception) {
+                }
+                true
+            }
+            created.prepare()
+            oneShotAlertPlayer = created
+            created.start()
+        } catch (_: Exception) {
+            if (oneShotAlertPlayer === player) {
+                oneShotAlertPlayer = null
+            }
+            try {
+                player?.release()
+            } catch (_: Exception) {
+            }
         }
     }
 
@@ -393,11 +670,130 @@ class MainActivity : FlutterActivity() {
                 stopCallAudioSession()
                 result.success(null)
             }
+            "startIncomingRingtone" -> {
+                startIncomingRingtoneSession()
+                result.success(null)
+            }
+            "stopIncomingRingtone" -> {
+                stopIncomingRingtoneSession()
+                result.success(null)
+            }
             else -> result.notImplemented()
         }
     }
 
+    private fun startIncomingRingtoneSession() {
+        if (callAudioActive || incomingRingtoneActive) return
+        stopOneShotNotificationSound()
+        incomingRingtoneActive = true
+        showIncomingCallNotification()
+        val audioManager = getSystemService(Context.AUDIO_SERVICE) as AudioManager
+        val ringerMode = audioManager.ringerMode
+        if (ringerMode == AudioManager.RINGER_MODE_SILENT) {
+            return
+        }
+        if (ringerMode == AudioManager.RINGER_MODE_NORMAL) {
+            var player: MediaPlayer? = null
+            try {
+                val attrs = AudioAttributes.Builder()
+                    .setUsage(AudioAttributes.USAGE_NOTIFICATION_RINGTONE)
+                    .setContentType(AudioAttributes.CONTENT_TYPE_SONIFICATION)
+                    .build()
+                val focusRequest = AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN_TRANSIENT)
+                    .setAudioAttributes(attrs)
+                    .build()
+                ringtoneFocusRequest = focusRequest
+                audioManager.requestAudioFocus(focusRequest)
+                val created = MediaPlayer()
+                player = created
+                created.setAudioAttributes(attrs)
+                resources.openRawResourceFd(R.raw.incoming_call_ringtone).use { afd ->
+                    created.setDataSource(afd.fileDescriptor, afd.startOffset, afd.length)
+                }
+                created.isLooping = true
+                created.prepare()
+                incomingRingtonePlayer = created
+                created.start()
+            } catch (_: Exception) {
+                if (incomingRingtonePlayer === player) {
+                    incomingRingtonePlayer = null
+                }
+                try {
+                    player?.release()
+                } catch (_: Exception) {
+                }
+                ringtoneFocusRequest?.let { req ->
+                    audioManager.abandonAudioFocusRequest(req)
+                }
+                ringtoneFocusRequest = null
+            }
+        }
+        startRingtoneVibration()
+    }
+
+    private fun stopIncomingRingtoneSession() {
+        incomingRingtoneActive = false
+        cancelIncomingCallNotification()
+        val player = incomingRingtonePlayer
+        incomingRingtonePlayer = null
+        if (player != null) {
+            try {
+                if (player.isPlaying) {
+                    player.stop()
+                }
+            } catch (_: Exception) {
+            }
+            try {
+                player.release()
+            } catch (_: Exception) {
+            }
+        }
+        val audioManager = getSystemService(Context.AUDIO_SERVICE) as AudioManager
+        ringtoneFocusRequest?.let { req ->
+            audioManager.abandonAudioFocusRequest(req)
+        }
+        ringtoneFocusRequest = null
+        stopRingtoneVibration()
+    }
+
+    private fun resolveVibrator(): Vibrator? {
+        return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+            (getSystemService(Context.VIBRATOR_MANAGER_SERVICE) as? VibratorManager)?.defaultVibrator
+        } else {
+            @Suppress("DEPRECATION")
+            getSystemService(Context.VIBRATOR_SERVICE) as? Vibrator
+        }
+    }
+
+    private fun startRingtoneVibration() {
+        try {
+            val vibrator = resolveVibrator() ?: return
+            if (!vibrator.hasVibrator()) return
+            val effect = VibrationEffect.createWaveform(longArrayOf(0L, 450L, 1200L), 0)
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                val attrs = VibrationAttributes.createForUsage(VibrationAttributes.USAGE_RINGTONE)
+                vibrator.vibrate(effect, attrs)
+            } else {
+                val attrs = AudioAttributes.Builder()
+                    .setUsage(AudioAttributes.USAGE_NOTIFICATION_RINGTONE)
+                    .setContentType(AudioAttributes.CONTENT_TYPE_SONIFICATION)
+                    .build()
+                @Suppress("DEPRECATION")
+                vibrator.vibrate(effect, attrs)
+            }
+        } catch (_: Exception) {
+        }
+    }
+
+    private fun stopRingtoneVibration() {
+        try {
+            resolveVibrator()?.cancel()
+        } catch (_: Exception) {
+        }
+    }
+
     private fun startCallAudioSession(initialRoute: String): Boolean {
+        stopIncomingRingtoneSession()
         val audioManager = getSystemService(Context.AUDIO_SERVICE) as AudioManager
         val attrs = AudioAttributes.Builder()
             .setUsage(AudioAttributes.USAGE_VOICE_COMMUNICATION)
@@ -421,6 +817,7 @@ class MainActivity : FlutterActivity() {
     }
 
     private fun stopCallAudioSession() {
+        stopIncomingRingtoneSession()
         if (!callAudioActive) return
         callAudioActive = false
         releaseProximityWakeLock()

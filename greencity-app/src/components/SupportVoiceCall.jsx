@@ -19,6 +19,7 @@ const HEARTBEAT_INTERVAL_MS = 5500;
 const CONNECTED_SILENCE_LIMIT_MS = 38000;
 
 export const SPEAKER_BOOST_STEPS = [1, 1.5, 2];
+export const INCOMING_RINGTONE_URL = '/sounds/incoming-call-ringtone.mp3';
 
 export const VOICE_CAPTURE_CONSTRAINTS = {
   audio: {
@@ -165,11 +166,19 @@ function playSoftChime(audioContext) {
 
 export function useIncomingRingtone(ringKey) {
   const [mutedKey, setMutedKey] = useState('');
+  const audioRef = useRef(null);
+  const unlockCleanupRef = useRef(null);
   const contextRef = useRef(null);
   const timerRef = useRef(null);
   const muted = Boolean(ringKey && mutedKey === ringKey);
 
-  const stopRing = useCallback(() => {
+  const clearUnlockListeners = useCallback(() => {
+    const cleanup = unlockCleanupRef.current;
+    unlockCleanupRef.current = null;
+    if (cleanup) cleanup();
+  }, []);
+
+  const stopChimeFallback = useCallback(() => {
     if (timerRef.current) {
       clearInterval(timerRef.current);
       timerRef.current = null;
@@ -181,33 +190,119 @@ export function useIncomingRingtone(ringKey) {
     }
   }, []);
 
+  const stopRing = useCallback(() => {
+    clearUnlockListeners();
+    const audio = audioRef.current;
+    audioRef.current = null;
+    if (audio) {
+      try {
+        audio.pause();
+        audio.currentTime = 0;
+      } catch {
+        void 0;
+      }
+    }
+    stopChimeFallback();
+  }, [clearUnlockListeners, stopChimeFallback]);
+
   useEffect(() => {
     if (!ringKey || muted) {
       stopRing();
       return undefined;
     }
-    const AudioCtx = globalThis.AudioContext || globalThis.webkitAudioContext;
-    if (!AudioCtx) return undefined;
-    const ringOnce = () => {
-      try {
-        if (!contextRef.current || contextRef.current.state === 'closed') {
-          contextRef.current = new AudioCtx();
+    let cancelled = false;
+    const startChimeFallback = () => {
+      if (cancelled || timerRef.current) return;
+      const AudioCtx = globalThis.AudioContext || globalThis.webkitAudioContext;
+      if (!AudioCtx) return;
+      const ringOnce = () => {
+        try {
+          if (!contextRef.current || contextRef.current.state === 'closed') {
+            contextRef.current = new AudioCtx();
+          }
+          const context = contextRef.current;
+          if (context.state === 'suspended') {
+            void context.resume().catch(() => {});
+          }
+          if (context.state === 'running') {
+            playSoftChime(context);
+          }
+        } catch {
+          return;
         }
-        const context = contextRef.current;
-        if (context.state === 'suspended') {
-          void context.resume().catch(() => {});
-        }
-        if (context.state === 'running') {
-          playSoftChime(context);
-        }
-      } catch {
-        return;
-      }
+      };
+      ringOnce();
+      timerRef.current = setInterval(ringOnce, 3200);
     };
-    ringOnce();
-    timerRef.current = setInterval(ringOnce, 3200);
-    return stopRing;
-  }, [ringKey, muted, stopRing]);
+
+    const AudioCtor = globalThis.Audio;
+    if (typeof AudioCtor !== 'function') {
+      startChimeFallback();
+      return () => {
+        cancelled = true;
+        stopRing();
+      };
+    }
+
+    const attachUnlockRetry = targetAudio => {
+      clearUnlockListeners();
+      if (typeof globalThis.addEventListener !== 'function') return;
+      const retryPlay = () => {
+        if (cancelled || audioRef.current !== targetAudio) return;
+        clearUnlockListeners();
+        try {
+          const resumed = targetAudio.play();
+          if (resumed && typeof resumed.catch === 'function') {
+            void resumed.catch(err => {
+              if (cancelled || audioRef.current !== targetAudio) return;
+              if (err?.name === 'NotAllowedError') {
+                attachUnlockRetry(targetAudio);
+              } else if (err?.name !== 'AbortError') {
+                startChimeFallback();
+              }
+            });
+          }
+        } catch {
+          startChimeFallback();
+        }
+      };
+      globalThis.addEventListener('pointerdown', retryPlay, true);
+      globalThis.addEventListener('keydown', retryPlay, true);
+      unlockCleanupRef.current = () => {
+        globalThis.removeEventListener('pointerdown', retryPlay, true);
+        globalThis.removeEventListener('keydown', retryPlay, true);
+      };
+    };
+
+    try {
+      const audio = new AudioCtor(INCOMING_RINGTONE_URL);
+      audio.loop = true;
+      audio.preload = 'auto';
+      audio.volume = 0.85;
+      audioRef.current = audio;
+      audio.addEventListener?.('error', () => {
+        if (!cancelled && audioRef.current === audio) startChimeFallback();
+      }, { once: true });
+      const playback = audio.play();
+      if (playback && typeof playback.catch === 'function') {
+        void playback.catch(err => {
+          if (cancelled || audioRef.current !== audio) return;
+          if (err?.name === 'NotAllowedError') {
+            attachUnlockRetry(audio);
+          } else if (err?.name !== 'AbortError') {
+            startChimeFallback();
+          }
+        });
+      }
+    } catch {
+      startChimeFallback();
+    }
+
+    return () => {
+      cancelled = true;
+      stopRing();
+    };
+  }, [clearUnlockListeners, muted, ringKey, stopRing]);
 
   const mute = useCallback(() => {
     if (ringKey) setMutedKey(ringKey);
@@ -1099,7 +1194,10 @@ export function SupportVoiceCallControls({ voice }) {
 export function SupportGlobalCallBar({ voice, unitLabel, incomingChat, onJumpToChat }) {
   const showActive = Boolean(voice?.localActive);
   const showIncoming = Boolean(!showActive && incomingChat);
-  const globalRing = useIncomingRingtone(showIncoming ? `global:${incomingChat.id}` : '');
+  const delegatedRing = Boolean(showIncoming && voice?.incoming && voice?.chatId && incomingChat?.id === voice.chatId);
+  const globalRing = useIncomingRingtone(showIncoming && !delegatedRing ? `global:${incomingChat.id}` : '');
+  const ringMuted = delegatedRing ? Boolean(voice.ringMuted) : globalRing.ringMuted;
+  const muteRing = delegatedRing ? voice.muteRing : globalRing.muteRing;
 
   if (!showActive && !showIncoming) return null;
 
@@ -1150,8 +1248,8 @@ export function SupportGlobalCallBar({ voice, unitLabel, incomingChat, onJumpToC
           <Phone size={16} aria-hidden="true" />{copyText('Mở để nghe máy')}
         </button>
       )}
-      {!globalRing.ringMuted && (
-        <button type="button" className="support-chat-secondary" onClick={globalRing.muteRing}>
+      {!ringMuted && muteRing && (
+        <button type="button" className="support-chat-secondary" onClick={muteRing}>
           <BellOff size={15} aria-hidden="true" />{copyText('Tắt chuông')}
         </button>
       )}

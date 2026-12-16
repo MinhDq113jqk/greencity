@@ -102,6 +102,22 @@ class Settings(BaseSettings):
     ai_qdrant_collection: str = "greencity_guides"
     ai_embedding_url: str | None = None
     ai_embedding_model: str = "bge-m3"
+    ai_reranker_url: str | None = None
+    ai_reranker_model: str = "bge-reranker-v2-m3"
+    ai_local_text_port: int = Field(default=9931, ge=1, le=65535)
+    ai_local_text_model: str = Field(default="qwen3-4b", min_length=1, max_length=100)
+    ai_provider_mode: Literal[
+        "hybrid_local_first",
+        "hybrid_cloud_first",
+        "gemini_only",
+        "local_only",
+    ] = "hybrid_local_first"
+    ai_gemini_model: str = Field(default="gemini-3.1-flash-lite", min_length=1, max_length=100)
+    ai_gemini_fallback_model: str = Field(default="gemini-3.5-flash-lite", min_length=1, max_length=100)
+    ai_knowledge_center_enabled: bool = True
+    ai_memory_enabled: bool = True
+    ai_analytics_forecast_enabled: bool = True
+    ai_quality_eval_enabled: bool = True
     ai_dispatch_enabled: bool = True
     ai_predictive_maint_enabled: bool = False
     ai_maintenance_repeat_min_incidents: int = Field(default=3, ge=2, le=50)

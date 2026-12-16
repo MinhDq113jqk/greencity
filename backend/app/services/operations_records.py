@@ -11,6 +11,7 @@ from app.services.operational_control import load, data_model, as_uuid, state, e
 from app.services.resident_portal import scope_values
 from app.services.r2 import utc_now
 from app.services.staff_provisioning import STAFF_ROLES
+from app.services.field_violations import validate_violation
 from app.schemas.operational_control import ContractRevisionData, DepositPolicyData, LeaseDepositData, DataQualityData
 
 EXEC_MANAGEMENT = ('admin', 'director')
@@ -95,13 +96,7 @@ def validate_links(session, context, row):
             if rectified + Decimal(d['quantity']) > capacity:
                 raise AppError('ERR-DELIVERY-RECTIFICATION', 'Khắc phục vượt phần lỗi/thiếu của lần giao nguồn.', 409)
     if row.kind == 'VIOLATION':
-        rule = linked_record(session, context, as_uuid(d['rule_id']), ('RULE',), roles)
-        when = date.fromisoformat(d['occurred_on'])
-        if rule.status != 'APPROVED' or when < date.fromisoformat(rule.data['valid_from']) or rule.data.get('valid_to') and when >= date.fromisoformat(rule.data['valid_to']):
-            raise AppError('ERR-RULE-EFFECTIVITY', 'Vi phạm cần nội quy đã duyệt có hiệu lực lúc xảy ra.', 409)
-        subject = session.scalar(select(Account).where(Account.id == as_uuid(d['subject_account_id']), Account.tenant_id == row.tenant_id))
-        if not subject or not row.unit_id or row.unit_id not in context_for_account(session, subject, row.site_id).resident_unit_ids:
-            raise AppError('ERR-VIOLATION-SUBJECT', 'Đối tượng vi phạm cần quan hệ cư trú trong căn liên quan.', 422)
+        validate_violation(session, context, row)
     if row.kind in ('VISITOR', 'CONTRACTOR'):
         host = session.scalar(select(Account).where(Account.id == as_uuid(d['host_account_id']), Account.tenant_id == row.tenant_id, Account.is_active.is_(True)))
         if not host or row.unit_id not in context_for_account(session, host, row.site_id).resident_unit_ids:

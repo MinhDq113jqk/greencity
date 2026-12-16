@@ -2590,6 +2590,16 @@ export function createApiClient({
         { signal, fallbackFilename: 'anh-phan-hoi' });
     },
 
+    async downloadViolationPhoto(recordId, photoId, { signal } = {}) {
+      return downloadFile(`/portal/operations/records/${encodeURIComponent(recordId)}/evidence/${encodeURIComponent(photoId)}/content`,
+        { signal, fallbackFilename: 'anh-bien-ban' });
+    },
+
+    async downloadIncidentPhoto(incidentId, evidenceId, { signal } = {}) {
+      return downloadFile(`/security/incidents/${encodeURIComponent(incidentId)}/evidence/${encodeURIComponent(evidenceId)}/content`,
+        { signal, fallbackFilename: 'anh-su-co' });
+    },
+
     async downloadWorkOrderRecheckPhoto(workOrderId, { signal } = {}) {
       return downloadFile(`/work-orders/${encodeURIComponent(workOrderId)}/resident-recheck-photo`,
         { signal, fallbackFilename: 'anh-su-co' });
@@ -3612,6 +3622,118 @@ export function createApiClient({
     async withdrawResidentAmenityVote(proposalId, unitId, { idempotencyKey, signal } = {}) {
       const { payload } = await request(`/resident/amenity-proposals/${encodeURIComponent(proposalId)}/votes/withdraw`, {
         method: 'POST', body: { unit_id: unitId }, idempotencyKey: idempotencyKey || `unvote-${crypto.randomUUID()}`, signal,
+      });
+      return payload;
+    },
+
+    async getKnowledgeGovernance({ buildingId, unansweredStatus, department, signal } = {}) {
+      const params = new URLSearchParams();
+      if (buildingId) params.set('building_id', buildingId);
+      if (unansweredStatus) params.set('unanswered_status', unansweredStatus);
+      if (department) params.set('department', department);
+      const { payload } = await request(`/portal/assistant/knowledge-admin/governance${params.size ? `?${params}` : ''}`, { signal });
+      return payload;
+    },
+
+    async uploadKnowledgeGuideFile(file, { buildingId, department, previousId, changeReason, idempotencyKey, signal } = {}) {
+      const params = new URLSearchParams();
+      if (buildingId) params.set('building_id', buildingId);
+      if (department) params.set('department', department);
+      if (previousId) params.set('previous_id', previousId);
+      if (changeReason) params.set('change_reason', changeReason);
+      if (file?.name) params.set('filename', file.name);
+      const { payload } = await request(`/portal/assistant/knowledge-admin/upload${params.size ? `?${params}` : ''}`, {
+        method: 'POST',
+        rawBody: file,
+        contentType: file?.type || 'application/octet-stream',
+        extraHeaders: { 'X-File-Name': encodeURIComponent(file?.name || 'guide.txt') },
+        idempotencyKey: idempotencyKey || `know-up-${crypto.randomUUID()}`,
+        signal,
+      });
+      return payload;
+    },
+
+    async previewKnowledgeChunks(values, { signal } = {}) {
+      const { payload } = await request('/portal/assistant/knowledge-admin/preview', {
+        method: 'POST', body: values, signal,
+      });
+      return payload;
+    },
+
+    async getKnowledgeVersions(contentId, { signal } = {}) {
+      const { payload } = await request(`/portal/assistant/knowledge-admin/versions/${encodeURIComponent(contentId)}`, { signal });
+      return payload;
+    },
+
+    async syncKnowledgeIndex(contentId, { signal } = {}) {
+      const { payload } = await request(`/portal/assistant/knowledge-admin/sync/${encodeURIComponent(contentId)}`, {
+        method: 'POST', signal,
+      });
+      return payload;
+    },
+
+    async reindexAllKnowledgeGuides({ signal } = {}) {
+      const { payload } = await request('/portal/assistant/knowledge-admin/reindex-all', {
+        method: 'POST', signal,
+      });
+      return payload;
+    },
+
+    async resolveUnansweredQuestion(questionId, values, { idempotencyKey, signal } = {}) {
+      const { payload } = await request(`/portal/assistant/knowledge-admin/unanswered/${encodeURIComponent(questionId)}/resolve`, {
+        method: 'POST',
+        body: values,
+        idempotencyKey: idempotencyKey || `unans-${crypto.randomUUID()}`,
+        signal,
+      });
+      return payload;
+    },
+
+    async listAssistantMemories({ memoryType, signal } = {}) {
+      const params = new URLSearchParams();
+      if (memoryType) params.set('memory_type', memoryType);
+      const { payload } = await request(`/portal/assistant/memories${params.size ? `?${params}` : ''}`, { signal });
+      return payload;
+    },
+
+    async saveAssistantMemory(values, { signal } = {}) {
+      const { payload } = await request('/portal/assistant/memories', {
+        method: 'POST', body: values, signal,
+      });
+      return payload;
+    },
+
+    async deleteAssistantMemory(memoryId, { signal } = {}) {
+      const { payload } = await request(`/portal/assistant/memories/${encodeURIComponent(memoryId)}/delete`, {
+        method: 'POST', signal,
+      });
+      return payload;
+    },
+
+    async clearAssistantMemories(values = {}, { signal } = {}) {
+      const { payload } = await request('/portal/assistant/memories/clear', {
+        method: 'POST', body: values, signal,
+      });
+      return payload;
+    },
+
+    async getAiAnalyticsForecast({ buildingId, signal } = {}) {
+      const params = new URLSearchParams();
+      if (buildingId) params.set('building_id', buildingId);
+      const { payload } = await request(`/portal/assistant/analytics-forecast${params.size ? `?${params}` : ''}`, { signal });
+      return payload;
+    },
+
+    async getAiQualityEvaluation({ signal } = {}) {
+      const { payload } = await request('/portal/assistant/quality-evaluation', { signal });
+      return payload;
+    },
+
+    async runAiQualityEvaluation({ mode = 'benchmark_1000', signal } = {}) {
+      const params = new URLSearchParams();
+      if (mode) params.set('mode', mode);
+      const { payload } = await request(`/portal/assistant/quality-evaluation/run${params.size ? `?${params}` : ''}`, {
+        method: 'POST', signal,
       });
       return payload;
     },

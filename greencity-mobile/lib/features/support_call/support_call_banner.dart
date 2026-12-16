@@ -126,10 +126,32 @@ class SupportCallBanner extends StatelessWidget {
                                 ),
                               ),
                               const SizedBox(height: 4),
-                              StatusPill(
-                                label: strings.isEnglish ? 'Ringing' : 'Đang đổ chuông',
-                                tone: BrandStatusTone.emerald,
-                                compact: true,
+                              Wrap(
+                                spacing: 8,
+                                runSpacing: 4,
+                                crossAxisAlignment: WrapCrossAlignment.center,
+                                children: <Widget>[
+                                  StatusPill(
+                                    label: strings.isEnglish ? 'Ringing' : 'Đang đổ chuông',
+                                    tone: BrandStatusTone.emerald,
+                                    compact: true,
+                                  ),
+                                  if (!controller.ringMuted)
+                                    TextButton.icon(
+                                      style: TextButton.styleFrom(
+                                        visualDensity: VisualDensity.compact,
+                                        padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+                                        minimumSize: Size.zero,
+                                        tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                                      ),
+                                      onPressed: () {
+                                        BrandHaptics.selection();
+                                        controller.muteIncomingRingtone();
+                                      },
+                                      icon: const Icon(Icons.notifications_off_outlined, size: 16),
+                                      label: Text(strings.callMuteRingtoneAction),
+                                    ),
+                                ],
                               ),
                             ],
                           ),

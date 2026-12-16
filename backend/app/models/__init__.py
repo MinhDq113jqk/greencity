@@ -94,10 +94,22 @@ from app.models.operations import (
 
 from app.models.utility_bill_alert import UtilityBillAlert, UtilityBillAlertSetting
 from app.models.ai_translation import AiTranslation
+from app.models.ai_platform import (
+    AiConversationMemory,
+    AiEvaluationRun,
+    AiKnowledgeChunk,
+    AiTelemetryEvent,
+    AiUnansweredQuestion,
+)
 
 __all__ = [
     "Base",
     "AiTranslation",
+    "AiKnowledgeChunk",
+    "AiUnansweredQuestion",
+    "AiConversationMemory",
+    "AiEvaluationRun",
+    "AiTelemetryEvent",
     "UtilityBillAlert",
     "UtilityBillAlertSetting",
     "Tenant",

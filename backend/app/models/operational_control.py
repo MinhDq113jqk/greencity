@@ -46,7 +46,10 @@ class ParkingSlot(IdentityTimestampMixin, PortalScope, Base):
 
 class VisitorParking(IdentityTimestampMixin, PortalScope, Base):
     __tablename__ = "visitor_parking"
-    __table_args__ = portal_scope(__tablename__) + (CheckConstraint("rate_vnd >= 0 AND fee_vnd >= 0 AND paid_vnd >= 0 AND paid_vnd <= fee_vnd", name="visitor_parking_amount"),)
+    __table_args__ = portal_scope(__tablename__) + (
+        CheckConstraint("rate_vnd >= 0 AND fee_vnd >= 0 AND paid_vnd >= 0 AND paid_vnd <= fee_vnd", name="visitor_parking_amount"),
+        Index("ix_visitor_parking_lookup", "tenant_id", "site_id", text("lower(regexp_replace(plate, '[^a-zA-Z0-9]', '', 'g'))")),
+    )
     resource_id: Mapped[UUID] = mapped_column(ForeignKey("greencity.portal_resources.id"))
     plate: Mapped[str] = mapped_column(String(30))
     vehicle_type: Mapped[str] = mapped_column(String(30))

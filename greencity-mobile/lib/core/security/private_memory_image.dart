@@ -40,6 +40,7 @@ class PrivateImageMemoryVault {
 class PrivateMemoryImage extends StatefulWidget {
   const PrivateMemoryImage({
     super.key,
+    this.cacheInVault = true,
     required this.apiPath,
     required this.scopeKey,
     this.queryParameters,
@@ -51,6 +52,7 @@ class PrivateMemoryImage extends StatefulWidget {
     this.borderRadius = 12,
   });
 
+  final bool cacheInVault;
   final String apiPath;
   final String scopeKey;
   final Map<String, String?>? queryParameters;
@@ -81,7 +83,8 @@ class _PrivateMemoryImageState extends State<PrivateMemoryImage> {
   @override
   void didUpdateWidget(covariant PrivateMemoryImage oldWidget) {
     super.didUpdateWidget(oldWidget);
-    if (oldWidget.apiPath != widget.apiPath ||
+    if (oldWidget.cacheInVault != widget.cacheInVault ||
+        oldWidget.apiPath != widget.apiPath ||
         oldWidget.scopeKey != widget.scopeKey ||
         oldWidget.queryParameters.toString() != widget.queryParameters.toString()) {
       unawaited(_load());
@@ -90,7 +93,7 @@ class _PrivateMemoryImageState extends State<PrivateMemoryImage> {
 
   Future<void> _load() async {
     final vault = context.read<PrivateImageMemoryVault>();
-    final cached = vault.get(_cacheKey);
+    final cached = widget.cacheInVault ? vault.get(_cacheKey) : null;
     if (cached != null) {
       if (mounted) {
         setState(() {
@@ -120,7 +123,7 @@ class _PrivateMemoryImageState extends State<PrivateMemoryImage> {
       if (!mounted || capturedKey != _cacheKey) {
         return;
       }
-      vault.put(capturedKey, data);
+      if (widget.cacheInVault) vault.put(capturedKey, data);
       setState(() {
         _bytes = data;
         _loading = false;

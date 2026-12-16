@@ -82,6 +82,8 @@ class SupportCallController extends ChangeNotifier {
   int _mediaRevision = 0;
   String? _localCallId;
   String? _dismissedCallId;
+  String? _ringingCallId;
+  String? _mutedRingCallId;
   bool _ending = false;
   bool _failedWhileStarting = false;
   CallMediaState _mediaState = CallMediaState.connecting;
@@ -122,6 +124,9 @@ class SupportCallController extends ChangeNotifier {
   CallMediaState get mediaState => _mediaState;
   bool get isLocalCall => _localCallId != null && _call?.id == _localCallId;
   bool get muted => _muted;
+  bool get isIncomingRinging => _ringingCallId != null;
+  bool get ringMuted =>
+      _call != null && _call!.isIncoming && _mutedRingCallId == _call!.id;
   bool get gsmPaused => _gsmPaused;
   CallAudioRoute get audioRoute => _audioRoute;
   List<CallAudioRoute> get availableRoutes => _availableRoutes;
@@ -138,11 +143,23 @@ class SupportCallController extends ChangeNotifier {
     _safeNotify();
   }
 
+  void muteIncomingRingtone() {
+    final active = _call;
+    if (active == null || !active.isIncoming) {
+      return;
+    }
+    _mutedRingCallId = active.id;
+    _stopIncomingRingtone();
+    _safeNotify();
+  }
+
   void resetForScopeChange() {
     _chatRevision += 1;
     _pollTimer?.cancel();
     _ending = false;
     _dismissedCallId = null;
+    _mutedRingCallId = null;
+    _stopIncomingRingtone();
     _boundChatId = null;
     _voiceEnabled = false;
     _available = false;
@@ -170,6 +187,7 @@ class SupportCallController extends ChangeNotifier {
     _pollTimer?.cancel();
     _ending = false;
     _dismissedCallId = null;
+    _stopIncomingRingtone();
     _lastError = null;
     _statusNotice = null;
     final needsTeardown = hasActiveOrRingingCall || _busy || _audioSessionActive;
@@ -229,6 +247,8 @@ class SupportCallController extends ChangeNotifier {
         _pollTimer?.cancel();
         _available = false;
         _call = null;
+        _mutedRingCallId = null;
+        _stopIncomingRingtone();
         _stopTimers();
         await _teardownMediaAndAudio();
       } else {
@@ -280,6 +300,7 @@ class SupportCallController extends ChangeNotifier {
     }
     _busy = true;
     _refreshRevision += 1;
+    _stopIncomingRingtone();
     final sessionRevision = apiClient.scopeRevision;
     final attempt = ++_mediaRevision;
     _failedWhileStarting = false;
@@ -381,6 +402,7 @@ class SupportCallController extends ChangeNotifier {
     }
     _busy = true;
     _refreshRevision += 1;
+    _stopIncomingRingtone();
     final sessionRevision = apiClient.scopeRevision;
     final attempt = ++_mediaRevision;
     _failedWhileStarting = false;
@@ -588,6 +610,7 @@ class SupportCallController extends ChangeNotifier {
     _ending = true;
     _refreshRevision += 1;
     _busy = true;
+    _stopIncomingRingtone();
     _stopTimers();
     _safeNotify();
     try {
@@ -642,6 +665,7 @@ class SupportCallController extends ChangeNotifier {
     if (_dismissedCallId != null && _dismissedCallId == nextCall?.id &&
         nextCall?.isEnded == false) {
       _available = false;
+      _stopIncomingRingtone();
       _safeNotify();
       return;
     }
@@ -656,6 +680,8 @@ class SupportCallController extends ChangeNotifier {
 
     if (nextCall == null || nextCall.isEnded) {
       _stopTimers();
+      _stopIncomingRingtone();
+      _mutedRingCallId = null;
       _appliedAnswerCallId = null;
       _elapsedSeconds = nextCall?.durationSeconds ?? 0;
       if (_audioSessionActive || _localCallId != null) {
@@ -700,7 +726,38 @@ class SupportCallController extends ChangeNotifier {
     } else {
       _stopTimers();
     }
+    _syncIncomingRingtone();
     _safeNotify();
+  }
+
+  void _syncIncomingRingtone() {
+    final active = _call;
+    final shouldRing = !_disposed &&
+        !_ending &&
+        !_busy &&
+        !isLocalCall &&
+        active != null &&
+        active.isIncoming &&
+        _mutedRingCallId != active.id;
+    if (shouldRing) {
+      if (_ringingCallId != active.id) {
+        _ringingCallId = active.id;
+        unawaited(audioBridge.startIncomingRingtone());
+      }
+      return;
+    }
+    _stopIncomingRingtone();
+    if (active == null || !active.isIncoming) {
+      _mutedRingCallId = null;
+    }
+  }
+
+  void _stopIncomingRingtone() {
+    if (_ringingCallId == null) {
+      return;
+    }
+    _ringingCallId = null;
+    unawaited(audioBridge.stopIncomingRingtone());
   }
 
   void _startTimers(DateTime? acceptedAt) {
@@ -826,6 +883,7 @@ class SupportCallController extends ChangeNotifier {
     _disposed = true;
     _pollTimer?.cancel();
     _chatRevision += 1;
+    _stopIncomingRingtone();
     _stopTimers();
     unawaited(_realtimeSub?.cancel());
     unawaited(_audioSub?.cancel());

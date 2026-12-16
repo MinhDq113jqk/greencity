@@ -14,6 +14,7 @@ from app.api.ai_translation import router as ai_translation_router
 from app.api.cleaning import router as cleaning_router
 from app.api.billing import router as billing_router
 from app.api.security import router as security_router
+from app.api.field_evidence import router as field_evidence_router
 from app.api.maintenance import router as maintenance_router
 from app.api.service_requests import router as service_requests_router
 from app.api.cleaning_request_evidence import router as cleaning_request_evidence_router
@@ -49,8 +50,8 @@ from app.core.database import Database
 from app.core.exceptions import register_exception_handlers
 from app.middleware.correlation_id import CorrelationMiddleware
 from app.schemas.errors import ERROR_RESPONSES
-from app.services.gemini_client import GeminiClient
-from app.services.local_assistant_client import LocalAssistantClient
+from app.ai.clients.gemini_client import GeminiClient, has_configured_api_key
+from app.ai.clients.hybrid_llm_client import HybridAssistantClient
 from app.services.realtime_events import BROKER_OVERRIDE_KEY, RealtimeEventBroker
 from app.services.summary_cache import ScopedSummaryCache
 
@@ -66,18 +67,48 @@ def create_app(settings: Settings | None = None, database: Database | None = Non
             async with AsyncExitStack() as resources:
                 if settings.assistant_enabled:
                     gemini_http = await resources.enter_async_context(httpx.AsyncClient())
-                    app.state.gemini_client = GeminiClient(gemini_http)
+                    app.state.gemini_client = GeminiClient(gemini_http, model=settings.ai_gemini_model)
                 if (settings.assistant_triage_enabled or settings.assistant_knowledge_enabled
                         or settings.ai_translation_enabled
                         or settings.assistant_copilot_enabled or settings.ai_workflow_agent_enabled
+                        or settings.ai_knowledge_center_enabled or settings.ai_analytics_forecast_enabled
+                        or settings.ai_quality_eval_enabled
                         or settings.ai_parcel_ocr_enabled
                         or settings.ai_meter_ocr_enabled or settings.ai_dossier_ocr_enabled
                         or settings.ai_executive_brief_enabled or settings.ai_security_handoff_enabled
                         or settings.ai_community_summary_enabled):
                     local_http = await resources.enter_async_context(httpx.AsyncClient(trust_env=False))
-                    app.state.local_assistant_client = LocalAssistantClient(
-                        local_http, vision_port=settings.assistant_vision_port, vision_model=settings.assistant_vision_model,
+                    explicit_gemini_key = (
+                        settings.gemini_api_key.get_secret_value()
+                        if settings.gemini_api_key is not None
+                        else None
+                    )
+                    attach_hybrid_cloud = settings.ai_provider_mode != "local_only" and (
+                        (settings.app_env != "test" and has_configured_api_key(explicit_gemini_key))
+                        or (
+                            settings.app_env == "test"
+                            and settings.ai_provider_mode in ("hybrid_cloud_first", "gemini_only")
+                            and has_configured_api_key(explicit_gemini_key)
+                        )
+                    )
+                    hybrid_gemini_client = None
+                    if attach_hybrid_cloud:
+                        cloud_http = await resources.enter_async_context(httpx.AsyncClient())
+                        hybrid_gemini_client = GeminiClient(
+                            cloud_http,
+                            model=settings.ai_gemini_model,
+                            api_key=explicit_gemini_key,
+                        )
+                    app.state.local_assistant_client = HybridAssistantClient(
+                        local_http,
+                        text_port=settings.ai_local_text_port,
+                        text_model=settings.ai_local_text_model,
+                        vision_port=settings.assistant_vision_port,
+                        vision_model=settings.assistant_vision_model,
                         vision_timeout=settings.assistant_vision_timeout_seconds,
+                        provider_mode=settings.ai_provider_mode,
+                        gemini_client=hybrid_gemini_client,
+                        fallback_gemini_model=settings.ai_gemini_fallback_model,
                     )
                 if app.middleware_stack is None:
                     app.middleware_stack = app.build_middleware_stack()
@@ -91,7 +122,7 @@ def create_app(settings: Settings | None = None, database: Database | None = Non
                 if hasattr(app.state, "local_assistant_client") and app.state.local_assistant_client is not None:
                     warm_probe_task = asyncio.create_task(app.state.local_assistant_client.warm_probe())
                 if settings.assistant_knowledge_enabled:
-                    from app.services.hybrid_rag import load_guides_for_warmup, warm_knowledge_from_guides
+                    from app.ai.retrieval.hybrid_retriever import load_guides_for_warmup, warm_knowledge_from_guides
 
                     detached_guides = load_guides_for_warmup(app.state.database)
                     if detached_guides:
@@ -206,6 +237,7 @@ def create_app(settings: Settings | None = None, database: Database | None = Non
     app.include_router(dossier_preflight_router, prefix="/api/v1")
     app.include_router(cleaning_router, prefix="/api/v1")
     app.include_router(security_router, prefix="/api/v1")
+    app.include_router(field_evidence_router, prefix="/api/v1")
     app.include_router(billing_router, prefix="/api/v1")
     app.include_router(property_router, prefix="/api/v1")
     app.include_router(financial_control_router, prefix="/api/v1")

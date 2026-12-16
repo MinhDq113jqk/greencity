@@ -15,6 +15,7 @@
     "test:schedule": "node tests/staff-calendar-ux.cjs",
     "test:cleaning": "node tests/cleaning-ux.cjs && node tests/cleaning-manager-ux.cjs",
     "test:security": "node tests/security-ux.cjs && node tests/security-manager-ux.cjs",
+    "test:field-evidence": "node tests/field-evidence-ux.cjs",
     "test:parcel": "node tests/parcel-ux.cjs",
     "test:billing": "node tests/billing-ux.cjs",
     "test:review:r03": "node tests/review-r03-ux.cjs && node tests/parcel-ux.cjs && node tests/billing-ux.cjs",

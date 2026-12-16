@@ -91,6 +91,19 @@ PORTAL_METHODS = {
     '/api/v1/portal/assistant/workflow/stream': {'post'},
     '/api/v1/portal/assistant/workflow/resume': {'post'},
     '/api/v1/portal/assistant/sources/{source}/{identifier}': {'get'},
+    '/api/v1/portal/assistant/knowledge-admin/governance': {'get'},
+    '/api/v1/portal/assistant/knowledge-admin/upload': {'post'},
+    '/api/v1/portal/assistant/knowledge-admin/preview': {'post'},
+    '/api/v1/portal/assistant/knowledge-admin/versions/{identifier}': {'get'},
+    '/api/v1/portal/assistant/knowledge-admin/sync/{identifier}': {'post'},
+    '/api/v1/portal/assistant/knowledge-admin/reindex-all': {'post'},
+    '/api/v1/portal/assistant/knowledge-admin/unanswered/{identifier}/resolve': {'post'},
+    '/api/v1/portal/assistant/memories': {'get', 'post'},
+    '/api/v1/portal/assistant/memories/clear': {'post'},
+    '/api/v1/portal/assistant/memories/{identifier}/delete': {'post'},
+    '/api/v1/portal/assistant/analytics-forecast': {'get'},
+    '/api/v1/portal/assistant/quality-evaluation': {'get'},
+    '/api/v1/portal/assistant/quality-evaluation/run': {'post'},
     '/api/v1/portal/control/job-runs/{identifier}/actions': {'post'},
     '/api/v1/portal/completion-options': {'get'},
     '/api/v1/portal/content/{identifier}/revision': {'post'},
@@ -563,7 +576,15 @@ def test_production_app_has_no_test_probes():
         "/api/v1/support-chat/{side}/conversations/{chat_id}/call/{call_id}/actions": {"post"},
     }
     paths = app.openapi()["paths"]
-    methods_by_path = PORTAL_METHODS | dispatch_methods | workflow_methods | commercial_methods | appointment_methods | support_chat_methods
+    field_methods = {
+        "/api/v1/security/incidents/{incident_id}/evidence/photo": {"post"},
+        "/api/v1/security/incidents/{incident_id}/evidence/{evidence_id}/content": {"get"},
+        "/api/v1/portal/operations/records/{identifier}/subjects": {"get"},
+        "/api/v1/portal/operations/records/{identifier}/evidence": {"get", "post"},
+        "/api/v1/portal/operations/records/{identifier}/evidence/{attachment_id}/content": {"get"},
+        "/api/v1/portal/operations/records/{identifier}/evidence/{attachment_id}/actions": {"post"},
+    }
+    methods_by_path = PORTAL_METHODS | dispatch_methods | workflow_methods | commercial_methods | appointment_methods | support_chat_methods | field_methods
     assert set(paths) == expected | set(methods_by_path)
     for path, methods in methods_by_path.items():
         assert set(paths[path]) == methods
@@ -608,12 +629,22 @@ def test_r6_resident_openapi_surface_has_only_intended_methods(contract_client):
 
 
 def test_readiness_requires_exact_schema_head(contract_client):
+    from pathlib import Path
+    from alembic.config import Config
+    from alembic.script import ScriptDirectory
+    from app.api.health import EXPECTED_SCHEMA_REVISION
+
+    alembic_cfg = Config(str(Path(__file__).resolve().parents[1] / "alembic.ini"))
+    alembic_cfg.set_main_option("script_location", str(Path(__file__).resolve().parents[1] / "alembic"))
+    actual_head = ScriptDirectory.from_config(alembic_cfg).get_current_head()
+    assert EXPECTED_SCHEMA_REVISION == actual_head
+
     http, database = contract_client
-    database.current_revision.return_value = "0052"
+    database.current_revision.return_value = actual_head
     response = http.get("/api/v1/readiness")
     assert response.status_code == 200
     assert response.json() == {
-        "status": "ready", "database": "connected", "schema_revision": "0052",
+        "status": "ready", "database": "connected", "schema_revision": actual_head,
     }
     database.current_revision.return_value = "0039"
     response = http.get("/api/v1/readiness")

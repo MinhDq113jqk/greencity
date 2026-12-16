@@ -711,13 +711,111 @@ void main() {
 
     await controller.bindChat(chatId: 'chat-2', voiceEnabled: true);
     expect(controller.call?.isIncoming, isTrue);
+    expect(controller.isIncomingRinging, isTrue);
+    expect(audioBridge.ringtoneActive, isTrue);
+    expect(audioBridge.ringtoneStartCount, 1);
 
     expect(await controller.acceptIncomingCall(), isTrue);
     expect(postedAnswer, contains('m=audio '));
     expect(controller.call?.isAccepted, isTrue);
+    expect(controller.isIncomingRinging, isFalse);
+    expect(audioBridge.ringtoneActive, isFalse);
+    expect(audioBridge.ringtoneStopCount, 1);
 
     controller.dispose();
     audioBridge.dispose();
     realtime.dispose();
+  });
+
+  testWidgets('incoming ringtone can be silenced from banner, stays muted on refresh, and rings again for next call', (tester) async {
+    String callId = 'call-ring-1';
+    String callState = 'ringing';
+    final api = GreenCityApiClient(
+      baseUrl: 'http://127.0.0.1:8000/api/v1',
+      clientFactory: () => MockClient((request) async {
+        if (request.url.path.endsWith('/actions')) {
+          callState = 'ended';
+        }
+        return http.Response(
+          jsonEncode(<String, dynamic>{
+            'available': true,
+            'call': <String, dynamic>{
+              'id': callId,
+              'state': callState,
+              'caller': 'staff',
+              'accepted_at': null,
+              'reason': callState == 'ended' ? 'declined' : null,
+              'duration_seconds': null,
+              'offer': _mixedOfferSdp,
+              'answer': null,
+            },
+          }),
+          200,
+          headers: const <String, String>{'content-type': 'application/json'},
+        );
+      }),
+    );
+    final realtime = RealtimeHub(apiClient: api, onResyncRequired: () async {});
+    final audioBridge = NoopCallAudioBridge();
+    final media = _FakeMediaEngine();
+    final controller = SupportCallController(
+      apiClient: api,
+      realtimeHub: realtime,
+      audioBridge: audioBridge,
+      mediaEngine: media,
+    );
+    addTearDown(() {
+      controller.dispose();
+      audioBridge.dispose();
+      realtime.dispose();
+      api.dispose();
+    });
+
+    await controller.bindChat(chatId: 'chat-ring', voiceEnabled: true);
+    expect(audioBridge.ringtoneActive, isTrue);
+    expect(audioBridge.ringtoneStartCount, 1);
+
+    await tester.pumpWidget(MaterialApp(
+      home: Scaffold(
+        body: ListenableBuilder(
+          listenable: controller,
+          builder: (_, _) => SupportCallBanner(
+            controller: controller,
+            strings: const AppStrings('vi'),
+          ),
+        ),
+      ),
+    ));
+    expect(find.text('Tắt chuông'), findsOneWidget);
+    await tester.tap(find.text('Tắt chuông'));
+    await tester.pump();
+
+    expect(controller.ringMuted, isTrue);
+    expect(audioBridge.ringtoneActive, isFalse);
+    expect(audioBridge.ringtoneStopCount, 1);
+    expect(find.text('Tắt chuông'), findsNothing);
+
+    await controller.refreshCallState();
+    expect(audioBridge.ringtoneActive, isFalse);
+    expect(audioBridge.ringtoneStartCount, 1);
+
+    await controller.leaveChat();
+    await controller.bindChat(chatId: 'chat-ring', voiceEnabled: true);
+    expect(controller.ringMuted, isTrue);
+    expect(audioBridge.ringtoneActive, isFalse);
+    expect(audioBridge.ringtoneStartCount, 1);
+
+    await controller.declineIncomingCall();
+    expect(controller.call?.isEnded, isTrue);
+
+    callId = 'call-ring-2';
+    callState = 'ringing';
+    await controller.refreshCallState();
+    expect(controller.ringMuted, isFalse);
+    expect(audioBridge.ringtoneActive, isTrue);
+    expect(audioBridge.ringtoneStartCount, 2);
+
+    await controller.leaveChat();
+    expect(audioBridge.ringtoneActive, isFalse);
   });
 }

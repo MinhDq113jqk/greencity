@@ -1252,7 +1252,7 @@ export function WorkOrderCard({ account, client, workOrder, busy, setBusy, setEr
       </section>
       <section className="workflow-order-section"><h5>{copyText("Bằng chứng ảnh")}</h5>
         <p>{phrase("{0} tệp được máy chủ ghi nhận.", workOrder.evidence_count)}</p>
-        {evidence.map(item => <div className="workflow-list-row" key={item.id}><span>{item.original_name}</span>
+        {evidence.map(item => <div className="workflow-list-row" key={item.id}><span>{copyText(({ BEFORE: 'Trước xử lý', AFTER: 'Sau xử lý' })[item.evidence_stage] || 'Ảnh bổ sung')} · {item.original_name}</span>
           <button className="button-text" type="button" onClick={() => {
             setPhoto(null);
             setPhotoId(photoId === item.id ? null : item.id);

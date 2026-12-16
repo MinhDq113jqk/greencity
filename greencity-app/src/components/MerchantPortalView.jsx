@@ -7,6 +7,7 @@ import { GreenCityLogo } from './GreenCityLogo';
 import { GreenAssistantLauncher } from './assistant/GreenAssistantLauncher';
 import { LazySection, lazyNamed } from './LazySection';
 import { ASSISTANT_STORAGE_KEY } from '../data/assistantStore';
+import { getMerchantFallbackQuickPrompts } from '../data/assistantQuickPrompts';
 import { createIdempotencyKeyStore } from '../services/idempotencyAttempt.js';
 import { LanguageSelect, ThemeToggle } from '../preferences/Preferences.jsx';
 import { codeLabel, errorMessage, message as copyText, messageLocale, phrase } from '../preferences/messages.js';
@@ -1020,11 +1021,7 @@ export function MerchantPortalView({
         client={client}
         launcherLabel="Trợ lý Đơn vị kinh doanh GreenAssistant"
         historyKey={`${ASSISTANT_STORAGE_KEY}:merchant:${account.workspaceKey || account.accountId || 'merchant'}`}
-        suggestions={[
-          'Kiểm tra giấy phép sắp hết hạn của cơ sở của tôi',
-          'Quy định thi công fit-out nội khu',
-          'Quy định cấp thẻ nhân sự cơ sở kinh doanh',
-        ]}
+        suggestions={getMerchantFallbackQuickPrompts()}
         onOpenTab={tabId => {
           if (['overview', 'permits', 'fitouts', 'staff-cards', 'settings'].includes(tabId)) {
             setSection(tabId);

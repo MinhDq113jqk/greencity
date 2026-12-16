@@ -3,12 +3,12 @@ from app.services.sad_work import next_code, prepare_direct_assignment, work_ord
 import hashlib
 from datetime import date, timedelta
 from pathlib import Path
-from typing import get_args
+from typing import Literal, get_args
 from uuid import UUID, uuid4
 
 from fastapi import APIRouter, Depends, Header, Query, Request, Response
 from fastapi.responses import FileResponse
-from sqlalchemy import ARRAY, Uuid, any_, case, false, func, literal, or_, select, true
+from sqlalchemy import ARRAY, Uuid, and_, any_, case, false, func, literal, or_, select, true
 
 from app.core.exceptions import AppError
 from app.core.policy import RESIDENT_READ_ROLES, UserContext, get_current_user_context, scope_not_found
@@ -24,9 +24,11 @@ from app.models.service import (
     PendingCharge,
     ServiceCategory,
     ServiceRequest,
+    ServiceRequestAppointment,
     WorkOrder,
     WorkOrderChecklistItem,
 )
+from app.models.site import Site
 from app.models.unit import Unit
 from app.schemas.r2 import (
     AttachmentView,
@@ -355,6 +357,29 @@ def _request_list_visibility(context: UserContext):
     return or_(*conditions) if conditions else false()
 
 
+def _work_order_location(session, record: WorkOrder) -> dict:
+    appointment = ServiceRequestAppointment
+    details = session.execute(select(
+        Building.name.label("building_name"), Unit.unit_number, ServiceRequest.priority,
+        appointment.status.label("repair_appointment_status"),
+        appointment.starts_at.label("repair_appointment_starts_at"),
+        appointment.ends_at.label("repair_appointment_ends_at"),
+    ).select_from(Building).join(Site, Site.id == Building.site_id).outerjoin(ServiceRequest, and_(
+        ServiceRequest.id == record.service_request_id, ServiceRequest.tenant_id == Site.tenant_id,
+        ServiceRequest.site_id == Building.site_id, ServiceRequest.building_id == Building.id,
+    )).outerjoin(Unit, and_(
+        Unit.id == ServiceRequest.unit_id, Unit.building_id == Building.id,
+    )).outerjoin(appointment, and_(
+        appointment.service_request_id == ServiceRequest.id, appointment.unit_id == Unit.id,
+        appointment.tenant_id == Site.tenant_id, appointment.site_id == Building.site_id,
+        appointment.building_id == Building.id, appointment.assigned_staff_id == record.assigned_to_id,
+        or_(appointment.work_order_id.is_(None), appointment.work_order_id == record.id),
+        appointment.status.in_(("PROPOSED", "CONFIRMED")),
+    )).where(Building.id == record.building_id, Site.tenant_id == record.tenant_id,
+             Building.site_id == record.site_id)).mappings().one_or_none()
+    return dict(details or {})
+
+
 def _work_order_view(session, record: WorkOrder) -> WorkOrderView:
     recheck_source = work_order_recheck_source(session, record) if record.service_request_id else {}
     checklist = session.scalars(select(WorkOrderChecklistItem).where(
@@ -373,6 +398,7 @@ def _work_order_view(session, record: WorkOrder) -> WorkOrderView:
                AuditEvent.created_at.desc(), AuditEvent.id.desc()).limit(1)).first() if record.status == "IN_PROGRESS" else None
     names = _account_directory(session, record.tenant_id, (record.assigned_to_id, record.accepted_by_id))
     return WorkOrderView(
+        **_work_order_location(session, record),
         id=record.id,
         code=record.code,
         tenant_id=record.tenant_id,
@@ -1945,6 +1971,7 @@ async def upload_work_order_evidence(
     current_user: UserContext = Depends(get_current_user_context),
     idempotency_key: str = Header(..., alias="Idempotency-Key"),
     file_name: str | None = Header(None, alias="X-File-Name"),
+    evidence_stage: Literal["BEFORE", "AFTER", "GENERAL"] = Header("GENERAL", alias="X-Evidence-Stage"),
 ):
     # Authorize the target before spending work on untrusted file content.
     with request.app.state.database.get_session() as session:
@@ -1976,15 +2003,19 @@ async def upload_work_order_evidence(
         "sha256": digest,
         "mime_type": detected_mime or claimed_mime,
     }
+    if evidence_stage != "GENERAL":
+        payload["evidence_stage"] = evidence_stage
+    current_user = get_current_user_context(request, request.headers.get("Authorization"))
     with request.app.state.database.get_session() as session:
+        lock_idempotency_key(session, current_user, operation="work-order.evidence", key=idempotency_key)
+        record = scoped_work_order(session, current_user, work_order_id, lock=True)
+        _assert_technician(record, current_user)
         replay = idempotency_replay(session, current_user, operation="work-order.evidence",
                                     key=idempotency_key, payload=payload)
         if replay:
             if replay.response_status == 422:
                 raise AppError("ERR-FILE-QUARANTINED", "Tệp không an toàn và đã bị chặn.", 422)
-            return AttachmentView.model_validate(_load_attachment(session, current_user, replay.resource_id))
-        record = scoped_work_order(session, current_user, work_order_id, lock=True)
-        _assert_technician(record, current_user)
+            return AttachmentView.model_validate(_load_attachment(session, current_user, replay.resource_id, record.id))
         if record.status != "IN_PROGRESS":
             raise AppError("ERR-STATE-TRANSITION", "Chỉ tải bằng chứng khi công việc đang thực hiện.", 409)
         is_quarantined = rejection_reason is not None
@@ -2002,6 +2033,7 @@ async def upload_work_order_evidence(
                 site_id=record.site_id,
                 building_id=record.building_id,
                 work_order_id=record.id,
+                evidence_stage=evidence_stage,
                 uploaded_by_id=current_user.account_id,
                 original_name=safe_name,
                 storage_key=storage_key,

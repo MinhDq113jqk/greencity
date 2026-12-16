@@ -1,4 +1,4 @@
-const SHELL_CACHE = 'greencity-static-v1';
+const SHELL_CACHE = 'greencity-static-v2';
 const ALLOWED_STATIC_PATHS = new Set([
   '/site.webmanifest',
   '/icon-192.png',
@@ -6,6 +6,8 @@ const ALLOWED_STATIC_PATHS = new Set([
   '/maskable-512.png',
   '/apple-touch-icon.png',
   '/favicon.png',
+  '/sounds/incoming-call-ringtone.mp3',
+  '/sounds/notification-alert.mp3',
 ]);
 
 self.addEventListener('install', event => {

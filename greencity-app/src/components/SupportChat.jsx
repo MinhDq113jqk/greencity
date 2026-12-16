@@ -2,7 +2,7 @@ import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useSta
 import { Building2, CalendarClock, ChevronDown, ClipboardList, Clock, Download, ExternalLink, FilePlus2, History, ImagePlus, PhoneIncoming, RotateCcw, Search, Send, Sparkles, Star, Eye, X, ZoomIn } from 'lucide-react';
 import { rectsIntersect } from '../data/focusVisibility';
 import { errorMessage, message as copyText, messageLocale, phrase } from '../preferences/messages.js';
-import { showBrowserNotification } from '../services/browserNotifications.js';
+import { playNotificationAlertSound, showBrowserNotification } from '../services/browserNotifications.js';
 import { useRealtimeChannel } from '../services/useRealtimeChannel.js';
 import { BrowserNotificationToggle } from './BrowserNotificationToggle';
 import { CameraCaptureButton } from './CameraCaptureButton';
@@ -1175,17 +1175,24 @@ export function ResidentSupportChat({
   }, [open, active]);
 
   useEffect(() => {
+    const chatId = active?.id || activeVoiceChat?.id || '';
     const incomingId = (active?.incoming_call || residentVoice.incoming)
-      ? `${active?.id || activeVoiceChat?.id || ''}:${residentVoice.call?.id || 'ringing'}`
+      ? `${chatId}:${residentVoice.call?.id || 'ringing'}`
       : '';
     if (incomingId && seenIncomingCallRef.current !== incomingId) {
+      const upgradedPending = Boolean(
+        residentVoice.call?.id
+        && seenIncomingCallRef.current === `${chatId}:ringing`
+      );
       seenIncomingCallRef.current = incomingId;
+      if (upgradedPending) return;
       showBrowserNotification({
         accountKey: accountKey || unitId,
         title: copyText('Cuộc gọi thoại đến từ Chăm sóc khách hàng'),
         body: copyText('Nhấn để mở cửa sổ hỗ trợ và nghe máy.'),
         tag: `resident-call:${active?.id || unitId}`,
         force: true,
+        sound: false,
         onClick: () => {
           if (active?.id) setSelectedId(active.id);
           onOpenChange(true);
@@ -1203,6 +1210,7 @@ export function ResidentSupportChat({
       return;
     }
     if (unreadTotal > seenUnreadRef.current) {
+      playNotificationAlertSound();
       showBrowserNotification({
         accountKey: accountKey || unitId,
         title: copyText('Tin nhắn mới từ Chăm sóc khách hàng'),
@@ -1430,6 +1438,7 @@ function useStaffSupportController({
       return;
     }
     if (totalAttention > seenStaffAlertRef.current) {
+      playNotificationAlertSound();
       showBrowserNotification({
         accountKey: accountKey || 'staff',
         title: copyText('Cập nhật hỗ trợ trực tiếp'),
@@ -1516,15 +1525,22 @@ function useStaffSupportController({
 
   useEffect(() => {
     const ringingChat = chats.find(entry => entry.incoming_call);
-    const callKey = ringingChat ? `${ringingChat.id}:${voice.call?.id || 'ringing'}` : '';
+    const matchedCallId = ringingChat && voice.chatId === ringingChat.id ? voice.call?.id : '';
+    const callKey = ringingChat ? `${ringingChat.id}:${matchedCallId || 'ringing'}` : '';
     if (ringingChat && seenStaffCallRef.current !== callKey) {
+      const upgradedPending = Boolean(
+        matchedCallId
+        && seenStaffCallRef.current === `${ringingChat.id}:ringing`
+      );
       seenStaffCallRef.current = callKey;
+      if (upgradedPending) return;
       showBrowserNotification({
         accountKey: accountKey || 'staff',
         title: phrase('Cuộc gọi đến từ Căn hộ {0}', ringingChat.unit_number),
         body: ringingChat.resident_name || copyText('Cư dân đang gọi thoại hỗ trợ.'),
         tag: `staff-call:${ringingChat.id}`,
         force: true,
+        sound: false,
         onClick: () => {
           setSelectedId(ringingChat.id);
           onJumpToSupport?.();
@@ -1533,7 +1549,7 @@ function useStaffSupportController({
     } else if (!ringingChat) {
       seenStaffCallRef.current = '';
     }
-  }, [accountKey, chats, onJumpToSupport, voice.call?.id]);
+  }, [accountKey, chats, onJumpToSupport, voice.call?.id, voice.chatId]);
 
   const otherIncomingChat = useMemo(() => {
     if (isSupervisionView || voice.localActive) return null;
@@ -1703,7 +1719,7 @@ function StaffSupportChatView({
     {standalone && <audio ref={voice.audioRef} autoPlay playsInline />}
     {otherIncomingChat && (
       <SupportGlobalCallBar
-        voice={null}
+        voice={voice}
         incomingChat={otherIncomingChat}
         onJumpToChat={id => setSelectedId(id)}
       />

@@ -59,6 +59,8 @@ abstract class CallAudioBridge {
   });
   Future<CallAudioSessionState> setAudioRoute(CallAudioRoute route);
   Future<void> stopCallAudio();
+  Future<void> startIncomingRingtone();
+  Future<void> stopIncomingRingtone();
 }
 
 class AndroidCallAudioBridge implements CallAudioBridge {
@@ -163,6 +165,28 @@ class AndroidCallAudioBridge implements CallAudioBridge {
     }
   }
 
+  @override
+  Future<void> startIncomingRingtone() async {
+    try {
+      await _channel.invokeMethod<void>('startIncomingRingtone');
+    } on MissingPluginException {
+      return;
+    } on PlatformException {
+      return;
+    }
+  }
+
+  @override
+  Future<void> stopIncomingRingtone() async {
+    try {
+      await _channel.invokeMethod<void>('stopIncomingRingtone');
+    } on MissingPluginException {
+      return;
+    } on PlatformException {
+      return;
+    }
+  }
+
   CallAudioSessionState _parseState(
     Map<dynamic, dynamic>? raw, {
     required CallAudioRoute fallbackRoute,
@@ -190,6 +214,10 @@ class AndroidCallAudioBridge implements CallAudioBridge {
 class NoopCallAudioBridge implements CallAudioBridge {
   final StreamController<CallAudioInterruptionType> _controller =
       StreamController<CallAudioInterruptionType>.broadcast();
+
+  bool ringtoneActive = false;
+  int ringtoneStartCount = 0;
+  int ringtoneStopCount = 0;
 
   @override
   Stream<CallAudioInterruptionType> get interruptions => _controller.stream;
@@ -238,6 +266,18 @@ class NoopCallAudioBridge implements CallAudioBridge {
 
   @override
   Future<void> stopCallAudio() async {}
+
+  @override
+  Future<void> startIncomingRingtone() async {
+    ringtoneActive = true;
+    ringtoneStartCount += 1;
+  }
+
+  @override
+  Future<void> stopIncomingRingtone() async {
+    ringtoneActive = false;
+    ringtoneStopCount += 1;
+  }
 
   void dispose() {
     unawaited(_controller.close());

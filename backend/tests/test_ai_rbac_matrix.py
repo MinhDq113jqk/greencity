@@ -132,6 +132,30 @@ def test_unauthenticated_and_zero_role_rejected_across_all_ai_endpoints():
             {"conversation_id": sample_id, "expected_version": 1, "checkpoint_id": "cp-1", "decision": "APPROVE"},
             {"Idempotency-Key": "idem-rbac-zero"},
         ),
+        ("GET", "/api/v1/portal/assistant/knowledge-admin/governance", None, None),
+        ("POST", "/api/v1/portal/assistant/knowledge-admin/upload", None, {"Idempotency-Key": "idem-rbac-up"}),
+        ("POST", "/api/v1/portal/assistant/knowledge-admin/preview", {"draft_body": "Nội quy thử nghiệm"}, None),
+        ("GET", f"/api/v1/portal/assistant/knowledge-admin/versions/{sample_id}", None, None),
+        ("POST", f"/api/v1/portal/assistant/knowledge-admin/sync/{sample_id}", None, None),
+        ("POST", "/api/v1/portal/assistant/knowledge-admin/reindex-all", None, None),
+        (
+            "POST",
+            f"/api/v1/portal/assistant/knowledge-admin/unanswered/{sample_id}/resolve",
+            {"action": "RESOLVE", "expected_version": 1},
+            {"Idempotency-Key": "idem-rbac-unans"},
+        ),
+        ("GET", "/api/v1/portal/assistant/memories", None, None),
+        (
+            "POST",
+            "/api/v1/portal/assistant/memories",
+            {"memory_type": "LONG_TERM", "memory_key": "lang_pref", "memory_value": "Tiếng Việt", "user_consented": True},
+            None,
+        ),
+        ("POST", "/api/v1/portal/assistant/memories/clear", {}, None),
+        ("POST", f"/api/v1/portal/assistant/memories/{sample_id}/delete", None, None),
+        ("GET", "/api/v1/portal/assistant/analytics-forecast", None, None),
+        ("GET", "/api/v1/portal/assistant/quality-evaluation", None, None),
+        ("POST", "/api/v1/portal/assistant/quality-evaluation/run", None, None),
         ("GET", "/api/v1/ai/staff/recommended-queue?role=technician", None, None),
         ("GET", f"/api/v1/ai/maintenance/risk-insights?building_id={sample_id}", None, None),
         ("GET", "/api/v1/ai/parcels/extract-label", None, None),
@@ -306,6 +330,54 @@ def test_role_matrix_forbidden_across_specialized_ai_positions_ai03_to_ai12():
             },
             {"resident"},
         ),
+        (
+            "GET",
+            "/api/v1/portal/assistant/knowledge-admin/governance",
+            None,
+            {"admin", "director", "cskh", "commercial_manager", "technical_lead"},
+        ),
+        (
+            "POST",
+            "/api/v1/portal/assistant/knowledge-admin/preview",
+            {"draft_body": "Nội quy thử nghiệm"},
+            {"admin", "director", "cskh", "commercial_manager", "technical_lead"},
+        ),
+        (
+            "GET",
+            f"/api/v1/portal/assistant/knowledge-admin/versions/{sample_id}",
+            None,
+            {"admin", "director", "cskh", "commercial_manager", "technical_lead"},
+        ),
+        (
+            "POST",
+            f"/api/v1/portal/assistant/knowledge-admin/sync/{sample_id}",
+            None,
+            {"admin", "director", "cskh", "commercial_manager", "technical_lead"},
+        ),
+        (
+            "POST",
+            "/api/v1/portal/assistant/knowledge-admin/reindex-all",
+            None,
+            {"admin", "director"},
+        ),
+        (
+            "GET",
+            "/api/v1/portal/assistant/analytics-forecast",
+            None,
+            {"admin", "director", "accountant", "technical_lead", "cskh", "commercial_manager"},
+        ),
+        (
+            "GET",
+            "/api/v1/portal/assistant/quality-evaluation",
+            None,
+            {"admin", "director"},
+        ),
+        (
+            "POST",
+            "/api/v1/portal/assistant/quality-evaluation/run",
+            None,
+            {"admin", "director"},
+        ),
     ]
 
     with TestClient(app) as client:
@@ -314,6 +386,28 @@ def test_role_matrix_forbidden_across_specialized_ai_positions_ai03_to_ai12():
             for role in denied_roles:
                 holder["ctx"] = _make_ctx([role], site_id, bld_id)
                 res = client.request(method, path, json=body)
+                assert res.status_code == 403, f"Role '{role}' MUST be denied (403) on {method} {path}, got {res.status_code}"
+                assert res.json()["error"]["code"] == "ERR-FORBIDDEN"
+
+        idem_header_matrix = [
+            (
+                "POST",
+                "/api/v1/portal/assistant/knowledge-admin/upload",
+                None,
+                {"admin", "director", "cskh", "commercial_manager", "technical_lead"},
+            ),
+            (
+                "POST",
+                f"/api/v1/portal/assistant/knowledge-admin/unanswered/{sample_id}/resolve",
+                {"action": "RESOLVE", "expected_version": 1},
+                {"admin", "director", "cskh", "commercial_manager", "technical_lead"},
+            ),
+        ]
+        for method, path, body, allowed_roles in idem_header_matrix:
+            denied_roles = [r for r in ALL_ELEVEN_ROLES if r not in allowed_roles]
+            for role in denied_roles:
+                holder["ctx"] = _make_ctx([role], site_id, bld_id)
+                res = client.request(method, path, json=body, headers={"Idempotency-Key": f"idem-{role}"})
                 assert res.status_code == 403, f"Role '{role}' MUST be denied (403) on {method} {path}, got {res.status_code}"
                 assert res.json()["error"]["code"] == "ERR-FORBIDDEN"
 

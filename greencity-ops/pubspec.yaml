@@ -1,0 +1,25 @@
+name: greencity_ops
+description: GreenCity Ops for field technicians and security staff.
+publish_to: none
+version: 0.1.2+3
+environment:
+  sdk: ^3.14.2
+dependencies:
+  flutter:
+    sdk: flutter
+  greencity_core:
+    path: ../packages/greencity_core
+  crypto: ^3.0.8
+  material_ui: ^1.13.0
+  uuid: ^4.6.0
+  http: ^1.6.0
+dev_dependencies:
+  flutter_test:
+    sdk: flutter
+  flutter_lints: ^6.0.0
+flutter:
+  uses-material-design: true
+  assets:
+    - assets/brand/
+    - assets/backgrounds/
+    - assets/assistant/

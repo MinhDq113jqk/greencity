@@ -7,6 +7,8 @@ environment:
   sdk: ^3.14.2
 
 dependencies:
+  greencity_core:
+    path: ../packages/greencity_core
   flutter:
     sdk: flutter
   crypto: ^3.0.8

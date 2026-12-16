@@ -148,6 +148,18 @@ class HomeContentController extends ChangeNotifier {
     }
   }
 
+  Future<List<String>> violationPhotoPaths(ResidentOperationRecord record) async {
+    if (!record.isViolation || !_residentRecords.contains(record)) return const [];
+    final base = '/portal/operations/records/${Uri.encodeComponent(record.id)}/evidence';
+    final result = await apiClient.getJson(base);
+    if (_disposed || !_residentRecords.contains(record)) return const [];
+    return [
+      for (final item in (result['items'] as List).whereType<Map<String, dynamic>>())
+        if (item['id'] is String && RegExp(r'^[a-zA-Z0-9-]+$').hasMatch(item['id'] as String))
+          '$base/${item['id']}/content',
+    ];
+  }
+
   Future<void> loadResidentRecords({required String unitId}) async {
     _loadingRecords = true;
     _recordsError = null;

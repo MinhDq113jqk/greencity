@@ -78,6 +78,12 @@ abstract class DevicePlatformBridge {
     required String mimeType,
     required Uint8List bytes,
   });
+  Future<bool> requestNotificationPermission();
+  Future<void> showSystemNotification({
+    required String title,
+    required String body,
+    String? tag,
+  });
 }
 
 class PickedBinaryFile {
@@ -230,6 +236,42 @@ class AndroidDevicePlatformBridge implements DevicePlatformBridge {
     await target.writeAsBytes(bytes, flush: true);
     return openFileWithProvider(target.path, mimeType);
   }
+
+  @override
+  Future<bool> requestNotificationPermission() async {
+    try {
+      final granted = await _methodChannel.invokeMethod<bool>(
+        'requestNotificationPermission',
+      );
+      return granted ?? false;
+    } on MissingPluginException {
+      return false;
+    } on PlatformException {
+      return false;
+    }
+  }
+
+  @override
+  Future<void> showSystemNotification({
+    required String title,
+    required String body,
+    String? tag,
+  }) async {
+    try {
+      await _methodChannel.invokeMethod<void>(
+        'showSystemNotification',
+        <String, Object?>{
+          'title': title,
+          'body': body,
+          'tag': tag,
+        },
+      );
+    } on MissingPluginException {
+      return;
+    } on PlatformException {
+      return;
+    }
+  }
 }
 
 class NoopDevicePlatformBridge implements DevicePlatformBridge {
@@ -242,6 +284,9 @@ class NoopDevicePlatformBridge implements DevicePlatformBridge {
   PickedBinaryFile? nextPickedImage;
   PickedBinaryFile? nextPickedDocument;
   final List<String> openedDownloads = <String>[];
+  int notificationPermissionRequests = 0;
+  final List<({String title, String body, String? tag})> postedNotifications =
+      <({String title, String body, String? tag})>[];
   final StreamController<String> _links = StreamController<String>.broadcast();
 
   @override
@@ -287,6 +332,21 @@ class NoopDevicePlatformBridge implements DevicePlatformBridge {
   }) async {
     openedDownloads.add('$fileName|$mimeType|${bytes.length}');
     return true;
+  }
+
+  @override
+  Future<bool> requestNotificationPermission() async {
+    notificationPermissionRequests += 1;
+    return true;
+  }
+
+  @override
+  Future<void> showSystemNotification({
+    required String title,
+    required String body,
+    String? tag,
+  }) async {
+    postedNotifications.add((title: title, body: body, tag: tag));
   }
 }
 

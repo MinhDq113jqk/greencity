@@ -817,9 +817,20 @@ def publish_guides_to_db(
                         row.version += 1
                         retired += 1
 
+            try:
+                from app.ai.ingestion.lifecycle import revoke_content_knowledge_index, sync_content_knowledge_index
+                settings_obj = Settings()
+                for synced_row in by_pack_key.values():
+                    if synced_row.status == "PUBLISHED":
+                        sync_content_knowledge_index(session, settings_obj, synced_row)
+                    elif synced_row.status in {"WITHDRAWN", "CLOSED"}:
+                        revoke_content_knowledge_index(session, settings_obj, synced_row.id, status="REVOKED")
+            except Exception:
+                pass
             session.commit()
             try:
-                from app.services import assistant_knowledge_search, hybrid_rag
+                from app.ai.retrieval import hybrid_retriever as hybrid_rag
+                from app.ai.retrieval import query_transform as assistant_knowledge_search
 
                 assistant_knowledge_search._PARSED_GUIDE_BODY_CACHE.clear()
                 hybrid_rag._CACHED_INDEXES.clear()
@@ -832,7 +843,7 @@ def publish_guides_to_db(
 
 def _export_chunks_jsonl(guides: list[PreparedGuide], out_path: Path) -> int:
     from types import SimpleNamespace
-    from app.services.assistant_knowledge_search import CONCEPTS, fold, guide_passages, terms_in
+    from app.ai.retrieval.query_transform import CONCEPTS, fold, guide_passages, terms_in
 
     out_path.parent.mkdir(parents=True, exist_ok=True)
     meta_by_id = {f"guide_{idx:03d}": g for idx, g in enumerate(guides, 1)}
@@ -895,7 +906,27 @@ def main() -> int:
         action="store_true",
         help="Close previously published site-wide assistant guides not present in --source",
     )
+    parser.add_argument(
+        "--sync-vectors",
+        action="store_true",
+        help="Backfill PostgreSQL chunks and Qdrant BGE-M3 vectors for all currently published guides",
+    )
     args = parser.parse_args()
+
+    if args.sync_vectors:
+        from app.ai.ingestion.lifecycle import backfill_all_published_guides_index
+        from app.core.config import Settings
+        from app.core.database import Database
+
+        settings = Settings()
+        db = Database(settings)
+        try:
+            with db.get_session() as session:
+                report = backfill_all_published_guides_index(session, settings)
+            print(json.dumps({"mode": "sync_vectors", **report}, ensure_ascii=False, indent=2))
+            return 0 if report.get("failed_qdrant_guides", 0) == 0 else 1
+        finally:
+            db.close()
 
     if not args.source.exists():
         print(f"Source not found: {args.source}", file=sys.stderr)

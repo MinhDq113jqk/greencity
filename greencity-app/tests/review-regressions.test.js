@@ -10,7 +10,9 @@ import { errorMessage, phrase, setMessageLanguage } from '../src/preferences/mes
 import { createApiClient } from '../src/services/apiClient.js';
 import { createRealtimeHub, parseSseBuffer } from '../src/services/realtimeStream.js';
 import {
+  NOTIFICATION_ALERT_SOUND_URL,
   isBrowserNotificationEnabled,
+  playNotificationAlertSound,
   requestBrowserNotificationPermission,
   setBrowserNotificationEnabled,
   showBrowserNotification,
@@ -20,7 +22,7 @@ import { readFileSync } from 'node:fs';
 const require = createRequire(import.meta.url);
 const React = require('react');
 const code = (await build({
-  stdin: { contents: "export {ResidentPortalView, resolveResidentRequestHandler, resolveResidentNextAction} from './ResidentPortalView'; export {WorkOrderWorkspace, resolveStaffRequestHandler, resolveStaffNextAction} from './WorkOrderWorkspace'; export {formatAppointmentWindow} from './RepairAppointmentPanel'; export {makeSupportUuid, withTimeoutSignal, collectDescription, VOICE_CAPTURE_CONSTRAINTS, SPEAKER_BOOST_STEPS, enhanceOpusFmtp, SupportGlobalCallBar} from './SupportVoiceCall'; export {StaffSupportHost} from './SupportChat'; export {CameraCaptureButton} from './CameraCaptureButton'; export {CreateServiceRequestForm} from './staff/CreateServiceRequestForm'; export {ExecutiveDashboardView} from './ExecutiveDashboardView'; export {FinanceWorkspace} from './FinanceWorkspace'; export {FinancialControlPanel, ReceivablePanel, FINANCE_KINDS, FINANCE_KIND_HINTS} from './FinancialControlPanel'; export {PaymentsPanel} from './PortalExtraPanels'; export {StaffLogin} from './staff/StaffLogin'; export {StaffOverview, classifyPriorityBadges} from './staff/StaffOverview'; export {BillingDesktopView} from './BillingDesktopView'; export {ParkingReconciliationPanel} from './ParkingReconciliationPanel'; export {LazySection, lazyNamed} from './LazySection';", resolveDir: fileURLToPath(new URL('../src/components/', import.meta.url)), loader: 'jsx' },
+  stdin: { contents: "export {ResidentPortalView, resolveResidentRequestHandler, resolveResidentNextAction} from './ResidentPortalView'; export {WorkOrderWorkspace, resolveStaffRequestHandler, resolveStaffNextAction} from './WorkOrderWorkspace'; export {formatAppointmentWindow} from './RepairAppointmentPanel'; export {makeSupportUuid, withTimeoutSignal, collectDescription, VOICE_CAPTURE_CONSTRAINTS, SPEAKER_BOOST_STEPS, INCOMING_RINGTONE_URL, enhanceOpusFmtp, useIncomingRingtone, SupportGlobalCallBar} from './SupportVoiceCall'; export {StaffSupportHost} from './SupportChat'; export {CameraCaptureButton} from './CameraCaptureButton'; export {CreateServiceRequestForm} from './staff/CreateServiceRequestForm'; export {ExecutiveDashboardView} from './ExecutiveDashboardView'; export {FinanceWorkspace} from './FinanceWorkspace'; export {FinancialControlPanel, ReceivablePanel, FINANCE_KINDS, FINANCE_KIND_HINTS} from './FinancialControlPanel'; export {PaymentsPanel} from './PortalExtraPanels'; export {StaffLogin} from './staff/StaffLogin'; export {StaffOverview, classifyPriorityBadges} from './staff/StaffOverview'; export {BillingDesktopView} from './BillingDesktopView'; export {ParkingReconciliationPanel} from './ParkingReconciliationPanel'; export {LazySection, lazyNamed} from './LazySection';", resolveDir: fileURLToPath(new URL('../src/components/', import.meta.url)), loader: 'jsx' },
   bundle: true, platform: 'node', format: 'cjs', write: false,
   external: ['react', 'lucide-react'], loader: { '.css': 'empty' },
 })).outputFiles[0].text;
@@ -2099,4 +2101,187 @@ test('realtime SSE stream, browser notification gate, rear camera button, and PW
   assert.ok(flakyStatuses.includes('connected'));
   unsubFlaky();
   assert.equal(onlineListeners.size, 0);
+});
+
+test('useIncomingRingtone loops custom MP3 ringtone, unlocks after NotAllowedError, and SupportGlobalCallBar avoids duplicate rings', async () => {
+  const host = hookHost();
+  const mod = components(host);
+  assert.equal(mod.INCOMING_RINGTONE_URL, '/sounds/incoming-call-ringtone.mp3');
+  const assetBytes = readFileSync(fileURLToPath(new URL('../public/sounds/incoming-call-ringtone.mp3', import.meta.url)));
+  assert.ok(assetBytes.length > 10000);
+
+  const originalAudio = globalThis.Audio;
+  const originalAdd = globalThis.addEventListener;
+  const originalRemove = globalThis.removeEventListener;
+  const instances = [];
+  const listeners = new Map();
+  let rejectNextPlay = false;
+
+  class FakeAudio {
+    constructor(src) {
+      this.src = src;
+      this.loop = false;
+      this.preload = '';
+      this.volume = 1;
+      this.currentTime = 1.5;
+      this.playCount = 0;
+      this.pauseCount = 0;
+      instances.push(this);
+    }
+    addEventListener() {}
+    play() {
+      this.playCount += 1;
+      if (rejectNextPlay) {
+        rejectNextPlay = false;
+        const err = new Error('Autoplay blocked');
+        err.name = 'NotAllowedError';
+        return Promise.reject(err);
+      }
+      return Promise.resolve();
+    }
+    pause() {
+      this.pauseCount += 1;
+    }
+  }
+
+  globalThis.Audio = FakeAudio;
+  globalThis.addEventListener = (type, fn) => {
+    if (!listeners.has(type)) listeners.set(type, new Set());
+    listeners.get(type).add(fn);
+  };
+  globalThis.removeEventListener = (type, fn) => {
+    listeners.get(type)?.delete(fn);
+  };
+
+  try {
+    rejectNextPlay = true;
+    let ring = host.render(() => mod.useIncomingRingtone('chat-1:call-1'), 'ring');
+    host.flush();
+    assert.equal(instances.length, 1);
+    assert.equal(instances[0].src, '/sounds/incoming-call-ringtone.mp3');
+    assert.equal(instances[0].loop, true);
+    assert.equal(instances[0].playCount, 1);
+    await new Promise(resolve => setImmediate(resolve));
+    assert.equal(listeners.get('pointerdown')?.size, 1);
+    listeners.get('pointerdown').forEach(fn => fn());
+    assert.equal(instances[0].playCount, 2);
+    assert.equal(listeners.get('pointerdown')?.size, 0);
+
+    ring.muteRing();
+    ring = host.render(() => mod.useIncomingRingtone('chat-1:call-1'), 'ring');
+    host.flush();
+    assert.equal(ring.ringMuted, true);
+    assert.ok(instances[0].pauseCount >= 1);
+    assert.equal(instances[0].currentTime, 0);
+
+    let delegatedMuted = 0;
+    const tree = host.render(() => mod.SupportGlobalCallBar({
+      voice: {
+        chatId: 'chat-dup',
+        incoming: true,
+        localActive: false,
+        ringMuted: false,
+        muteRing: () => { delegatedMuted += 1; },
+      },
+      incomingChat: { id: 'chat-dup', unit_number: 'A-101', resident_name: 'Nguyen Van A' },
+      onJumpToChat: () => {},
+    }), 'bar');
+    host.flush();
+    assert.equal(instances.length, 1);
+    const muteBtn = elements(tree, el => el.type === 'button' && text(el).includes('Tắt chuông'))[0];
+    assert.ok(muteBtn);
+    muteBtn.props.onClick();
+    assert.equal(delegatedMuted, 1);
+  } finally {
+    host.unmount();
+    globalThis.Audio = originalAudio;
+    globalThis.addEventListener = originalAdd;
+    globalThis.removeEventListener = originalRemove;
+  }
+});
+
+test('playNotificationAlertSound plays custom notification MP3 and showBrowserNotification respects sound option', () => {
+  assert.equal(NOTIFICATION_ALERT_SOUND_URL, '/sounds/notification-alert.mp3');
+  const assetBytes = readFileSync(fileURLToPath(new URL('../public/sounds/notification-alert.mp3', import.meta.url)));
+  assert.ok(assetBytes.length > 10000);
+
+  const originalAudio = globalThis.Audio;
+  const originalWindow = globalThis.window;
+  const originalDocument = globalThis.document;
+  const played = [];
+
+  class FakeAudio {
+    constructor(src) {
+      this.src = src;
+      this.preload = '';
+      this.volume = 1;
+      this.currentTime = 0;
+      this.playCount = 0;
+      this.pauseCount = 0;
+      played.push(this);
+    }
+    play() {
+      this.playCount += 1;
+      return Promise.resolve();
+    }
+    pause() {
+      this.pauseCount += 1;
+    }
+  }
+
+  class FakeNotification {
+    static permission = 'granted';
+    constructor(title, options) {
+      this.title = title;
+      this.options = options;
+    }
+    close() {}
+  }
+
+  const storage = new Map();
+  globalThis.Audio = FakeAudio;
+  globalThis.window = {
+    Notification: FakeNotification,
+    localStorage: {
+      getItem: key => (storage.has(key) ? storage.get(key) : null),
+      setItem: (key, val) => storage.set(key, String(val)),
+    },
+  };
+  globalThis.document = { hidden: true };
+
+  try {
+    assert.equal(playNotificationAlertSound({ cooldownMs: 0 }), true);
+    assert.equal(played.length, 1);
+    assert.equal(played[0].src, '/sounds/notification-alert.mp3');
+    assert.equal(played[0].volume, 0.9);
+    assert.equal(played[0].playCount, 1);
+
+    setBrowserNotificationEnabled('acct-sound', true);
+    const callNotice = showBrowserNotification({
+      accountKey: 'acct-sound',
+      title: 'Cuộc gọi đến',
+      force: true,
+      sound: false,
+    });
+    assert.ok(callNotice);
+    assert.equal(callNotice.options.silent, true);
+    assert.equal(played.length, 1);
+
+    const alertNotice = showBrowserNotification({
+      accountKey: 'acct-sound',
+      title: 'Thông báo mới',
+      force: true,
+      sound: true,
+    });
+    assert.ok(alertNotice);
+    assert.equal(alertNotice.options.silent, true);
+
+    const swText = readFileSync(new URL('../public/sw.js', import.meta.url), 'utf8');
+    assert.ok(swText.includes('/sounds/incoming-call-ringtone.mp3'));
+    assert.ok(swText.includes('/sounds/notification-alert.mp3'));
+  } finally {
+    globalThis.Audio = originalAudio;
+    globalThis.window = originalWindow;
+    globalThis.document = originalDocument;
+  }
 });

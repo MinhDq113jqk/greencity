@@ -25,11 +25,13 @@ import '../features/dossiers_property/dossiers_documents_controller.dart';
 import '../features/finance/finance_controller.dart';
 import '../features/home_content/home_content_controller.dart';
 import '../features/notifications/notifications_controller.dart';
+import '../features/service_requests/service_request_detail_screen.dart';
 import '../features/service_requests/service_requests_controller.dart';
 import '../features/support_call/support_call_controller.dart';
 import '../features/support_call/voice_media_engine.dart';
 import '../features/support_call/webrtc_voice_media_engine.dart';
 import '../features/support_chat/support_chat_controller.dart';
+import '../features/support_chat/support_chat_screen.dart';
 import '../features/vehicles_bookings/vehicles_bookings_controller.dart';
 import 'app_config.dart';
 import 'shell/resident_shell_scaffold.dart';
@@ -94,6 +96,7 @@ class _GreenCityResidentAppState extends State<GreenCityResidentApp>
   late final SupportCallController _supportCallController;
   StreamSubscription<String>? _deepLinkSub;
   String? _lastLoadedScopeSignature;
+  bool _notificationPermissionRequested = false;
   SessionStatus _lastSessionStatus = SessionStatus.initializing;
 
   @override
@@ -126,10 +129,12 @@ class _GreenCityResidentAppState extends State<GreenCityResidentApp>
     _notificationsController = NotificationsController(
       apiClient: _apiClient,
       realtimeHub: _realtimeHub,
+      platformBridge: _platformBridge,
     );
     _supportChatController = SupportChatController(
       apiClient: _apiClient,
       realtimeHub: _realtimeHub,
+      platformBridge: _platformBridge,
     );
     _serviceRequestsController = ServiceRequestsController(
       apiClient: _apiClient,
@@ -192,6 +197,7 @@ class _GreenCityResidentAppState extends State<GreenCityResidentApp>
       initialRealtimeHub: _realtimeHub,
     );
     _sessionController.addListener(_syncScopeControllers);
+    _supportChatController.addListener(_syncBackgroundIncomingCall);
 
     unawaited(_bootstrap());
   }
@@ -213,12 +219,37 @@ class _GreenCityResidentAppState extends State<GreenCityResidentApp>
   }
 
   void _handleIncomingAppLink(String rawLink) {
-    final parsed = ParsedAppLink.parse(rawLink);
-    if (parsed == null) {
-      return;
-    }
     final nav = _navigatorKey.currentState;
     if (nav == null) {
+      return;
+    }
+    if (rawLink == 'greencity://open-incoming-call') {
+      if (_sessionController.status == SessionStatus.authenticated &&
+          !_supportChatController.screenVisible) {
+        final incomingChatId = _supportChatController.incomingCallChat?.id ??
+            _supportCallController.boundChatId;
+        if (incomingChatId != null && incomingChatId.isNotEmpty) {
+          unawaited(_supportChatController.openConversation(incomingChatId));
+        }
+        nav.push(
+          MaterialPageRoute<void>(
+            builder: (_) => SupportChatScreen(
+              onOpenLinkedServiceRequest: (requestId) {
+                nav.push(
+                  MaterialPageRoute<void>(
+                    builder: (_) =>
+                        ServiceRequestDetailScreen(requestId: requestId),
+                  ),
+                );
+              },
+            ),
+          ),
+        );
+      }
+      return;
+    }
+    final parsed = ParsedAppLink.parse(rawLink);
+    if (parsed == null) {
       return;
     }
     if (parsed.target == AppLinkTarget.registerResident) {
@@ -295,6 +326,10 @@ class _GreenCityResidentAppState extends State<GreenCityResidentApp>
       return;
     }
     _lastLoadedScopeSignature = signature;
+    if (!_notificationPermissionRequested) {
+      _notificationPermissionRequested = true;
+      unawaited(_platformBridge.requestNotificationPermission());
+    }
     unawaited(_accountProfileController.loadProfile());
     unawaited(_notificationPrefsController.loadPreferences());
     unawaited(_translationController.loadOptions());
@@ -339,9 +374,43 @@ class _GreenCityResidentAppState extends State<GreenCityResidentApp>
     ]);
   }
 
+  void _syncBackgroundIncomingCall() {
+    if (_sessionController.status != SessionStatus.authenticated) {
+      return;
+    }
+    if (_supportChatController.screenVisible) {
+      return;
+    }
+    final unit = _sessionController.activeUnit;
+    final canUseRequests = unit?.permissions.contains('requests') ?? false;
+    final incomingChat = canUseRequests && _supportChatController.inbox.voiceEnabled
+        ? _supportChatController.incomingCallChat
+        : null;
+    if (incomingChat != null) {
+      if (_supportCallController.boundChatId != incomingChat.id ||
+          !_supportCallController.voiceEnabled) {
+        unawaited(
+          _supportCallController.bindChat(
+            chatId: incomingChat.id,
+            voiceEnabled: true,
+          ),
+        );
+      }
+      return;
+    }
+    if (!_supportCallController.hasActiveOrRingingCall &&
+        _supportCallController.boundChatId != null) {
+      unawaited(
+        _supportCallController.bindChat(chatId: null, voiceEnabled: false),
+      );
+    }
+  }
+
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
-    if (state == AppLifecycleState.resumed) {
+    final inForeground = state == AppLifecycleState.resumed;
+    _supportChatController.setAppInForeground(inForeground);
+    if (inForeground) {
       _displayPreferences.refreshScheduledTheme();
       _realtimeHub.onAppResumed();
       if (_sessionController.status == SessionStatus.authenticated) {
@@ -354,6 +423,7 @@ class _GreenCityResidentAppState extends State<GreenCityResidentApp>
   void dispose() {
     WidgetsBinding.instance.removeObserver(this);
     _sessionController.removeListener(_syncScopeControllers);
+    _supportChatController.removeListener(_syncBackgroundIncomingCall);
     unawaited(_deepLinkSub?.cancel());
     _supportCallController.dispose();
     _translationController.dispose();

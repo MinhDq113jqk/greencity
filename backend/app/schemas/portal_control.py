@@ -25,12 +25,12 @@ class VisitorParkingInput(PortalInput):
     plate: str = Field(min_length=3, max_length=30)
     vehicle_type: str = Field(min_length=2, max_length=30)
     rate_vnd: int = Field(ge=0, le=9999999999)
-    entered_at: datetime
+    entered_at: datetime | Literal["SERVER_NOW"]
 
     @field_validator('entered_at')
     @classmethod
     def timezone(cls, value):
-        if value.tzinfo is None:
+        if value != "SERVER_NOW" and value.tzinfo is None:
             raise ValueError('Thời gian cần múi giờ.')
         return value
 

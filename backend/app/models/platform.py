@@ -121,7 +121,10 @@ class Attachment(IdentityTimestampMixin, Base):
         Index("ix_attachments_cleaning_task_created", "cleaning_task_id", "created_at"),
         Index("ix_attachments_cleaning_request_round", "cleaning_request_id", "cleaning_request_started_at", "created_at"),
         Index("ix_attachments_uploaded_by_id", "uploaded_by_id"),
-        CheckConstraint("num_nonnulls(work_order_id, service_request_id, parcel_id, cleaning_task_id, cleaning_request_id) = 1",
+        Index("ix_attachments_incident", "security_incident_id"),
+        Index("ix_attachments_record_created", "operations_record_id", "created_at"),
+        CheckConstraint("evidence_stage IN ('BEFORE','AFTER','GENERAL')", name="evidence_stage"),
+        CheckConstraint("num_nonnulls(work_order_id, service_request_id, parcel_id, cleaning_task_id, cleaning_request_id, security_incident_id, operations_record_id) = 1",
                         name="attachments_one_parent"),
         CheckConstraint("(cleaning_request_id IS NULL) = (cleaning_request_started_at IS NULL)",
                         name="attachments_cleaning_request_round"),
@@ -146,6 +149,11 @@ class Attachment(IdentityTimestampMixin, Base):
         ForeignKey("greencity.service_requests.id", name="fk_attachments_cleaning_request", ondelete="CASCADE"), nullable=True,
     )
     cleaning_request_started_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    security_incident_id: Mapped[UUID | None] = mapped_column(ForeignKey("greencity.security_incidents.id", ondelete="CASCADE"))
+    operations_record_id: Mapped[UUID | None] = mapped_column(ForeignKey("greencity.operations_records.id", ondelete="CASCADE"))
+    evidence_stage: Mapped[str] = mapped_column(String(20), server_default="GENERAL")
+    published_to_resident: Mapped[bool] = mapped_column(Boolean, server_default="false")
+    revoked_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     uploaded_by_id: Mapped[UUID] = mapped_column(ForeignKey("greencity.accounts.id", ondelete="RESTRICT"), nullable=False)
     original_name: Mapped[str] = mapped_column(String(255), nullable=False)
     storage_key: Mapped[str] = mapped_column(String(255), nullable=False)

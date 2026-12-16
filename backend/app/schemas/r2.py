@@ -337,6 +337,12 @@ class ChecklistItemView(ApiModel):
 
 
 class WorkOrderView(ApiModel):
+    building_name: str | None = None
+    unit_number: str | None = None
+    priority: str | None = None
+    repair_appointment_status: str | None = None
+    repair_appointment_starts_at: datetime | None = None
+    repair_appointment_ends_at: datetime | None = None
     resident_recheck_photo_id: UUID | None = None
     resident_recheck_id: UUID | None = None
     cancelled_reason: str | None = None
@@ -469,7 +475,9 @@ class PendingChargeView(ApiModel):
 
 class AttachmentView(ApiModel):
     id: UUID
+    created_at: datetime
     work_order_id: UUID
+    evidence_stage: Literal["BEFORE", "AFTER", "GENERAL"] = "GENERAL"
     original_name: str
     mime_type: str
     size_bytes: int

@@ -253,6 +253,7 @@ def _incident_view(session, incident: SecurityIncident) -> SecurityIncidentView:
         escalations=escalation_views,
         evidence=[SecurityIncidentEvidenceView(
             id=item.id,
+            attachment_id=item.attachment_id,
             security_incident_id=item.security_incident_id,
             recorded_by_id=item.recorded_by_id,
             evidence_type=item.evidence_type,
@@ -306,10 +307,15 @@ def _visible_shifts(session, context: UserContext) -> list[SecurityShift]:
 
 
 def _visible_incident(session, context: UserContext, incident_id: UUID, *, lock: bool = False) -> SecurityIncident:
+    if not set(context.roles).intersection((*MANAGER_ROLES, "security")):
+        raise scope_not_found()
+    buildings = context.building_ids_for(*MANAGER_ROLES, "security")
     statement = select(SecurityIncident).where(
         SecurityIncident.id == incident_id,
         *context.scope_conditions(SecurityIncident),
     )
+    if buildings is not None:
+        statement = statement.where(SecurityIncident.building_id.in_(buildings))
     if lock:
         statement = statement.with_for_update()
     incident = session.scalar(statement)

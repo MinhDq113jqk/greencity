@@ -12,10 +12,11 @@ import { StaffLogin } from './components/staff/StaffLogin';
 import { PasswordChange } from './components/staff/PasswordChange';
 import { navItems } from './data/navigation';
 import { ASSISTANT_STORAGE_KEY, clearAssistantHistoryForAccount } from './data/assistantStore';
+import { getStaffFallbackPromptGroups, getStaffFallbackQuickPrompts } from './data/assistantQuickPrompts';
 import { canViewTab, createAuthenticatedAccount, getAllowedNav, getStaffTabFromHash } from './data/authSession';
 import { formatRequestDate, mapServiceRequest } from './data/serviceRequestView';
 import { createApiClient } from './services/apiClient';
-import { showBrowserNotification } from './services/browserNotifications.js';
+import { playNotificationAlertSound, showBrowserNotification } from './services/browserNotifications.js';
 import { useRealtimeChannel } from './services/useRealtimeChannel.js';
 import { GreenAssistantLauncher } from './components/assistant/GreenAssistantLauncher';
 
@@ -319,6 +320,7 @@ function StaffWorkspace({ account, client, onLogout, onSwitchSite, isSwitchingSi
     onEvent: event => {
       if (event?.kind === 'notification') {
         setNotificationRevision(value => value + 1);
+        playNotificationAlertSound();
         showBrowserNotification({
           accountKey: account.workspaceKey || account.accountId,
           title: copyText(
@@ -503,7 +505,7 @@ function StaffWorkspace({ account, client, onLogout, onSwitchSite, isSwitchingSi
       {createRequestOpen && <LazySection resetKey={`create-request:${createRequestDraft?.sourceChatId || ''}:${createRequestDraft?.unitId || ''}`} fallback={<div className="dialog-body" role="status">{copyText("Đang tải màn hình…")}</div>}><CreateServiceRequestForm client={client} initialValues={createRequestDraft} onCreated={handleServiceRequestCreated} onClose={() => { setCreateRequestOpen(false); setCreateRequestDraft(null); }} /></LazySection>}
     </Dialog>
     <Toast message={copyText(toast.message)} type={toast.type} onClose={() => setToast(previous => ({ ...previous, message: '' }))} />
-    <GreenAssistantLauncher accountId={account.accountId} client={client} onOpenTab={tabId => { if (canViewTab(account, tabId)) changeTab(tabId); }} historyKey={`${ASSISTANT_STORAGE_KEY}:${account.workspaceKey}`} suggestions={account.canViewBilling && !account.canViewServiceRequests ? ['Đối soát khoản thu chưa gắn', 'Hướng dẫn xem thông báo'] : account.canViewCleaning && !account.canViewServiceRequests ? ['Ca vệ sinh của tôi', 'Hướng dẫn xem thông báo'] : account.canViewSecurity && !account.canViewServiceRequests ? ['Ca trực của tôi', 'Hướng dẫn xem thông báo'] : account.roles.includes('admin') && !account.canViewServiceRequests ? ['Duyệt hồ sơ nhân sự', 'Hướng dẫn xem thông báo'] : ['Xem công việc quá hạn', 'Hướng dẫn xem thông báo']} />
+    <GreenAssistantLauncher accountId={account.accountId} client={client} onOpenTab={tabId => { if (canViewTab(account, tabId)) changeTab(tabId); }} historyKey={`${ASSISTANT_STORAGE_KEY}:${account.workspaceKey}`} promptGroups={getStaffFallbackPromptGroups(account.roles)} suggestions={getStaffFallbackQuickPrompts(account)} />
   </>;
 }
 

@@ -5,6 +5,7 @@ import { fileURLToPath } from 'node:url';
 import { ASSISTANT_STORAGE_KEY, assistantAccountClearSignalKey, assistantReducer, clearAssistantHistory, clearAssistantHistoryForAccount, createAssistantState, createConversation, loadAssistantHistory, persistAssistantHistory, restoreAssistantState, shouldSendOnEnter } from '../src/data/assistantStore.js';
 import { requestAssistantReply } from '../src/services/greenAssistant.js';
 import { ASSISTANT_ANIMATIONS, resolveMascotState } from '../src/components/assistant/assistantMascot.js';
+import { getMerchantFallbackQuickPrompts, getResidentFallbackQuickPrompts, getStaffFallbackPromptGroups, getStaffFallbackQuickPrompts } from '../src/data/assistantQuickPrompts.js';
 
 const fresh = () => createAssistantState(createConversation('one', 1000));
 const user = { id: 'u1', role: 'user', text: 'Công việc quá hạn', status: 'complete', createdAt: 1001 };
@@ -163,4 +164,23 @@ test('assistant mascot resolves animation state priority cleanly', () => {
   assert.equal(resolveMascotState({ listening: true, transient: 'success' }), 'success');
   assert.equal(resolveMascotState({ thinking: true, listening: true, transient: 'success' }), 'talk');
   assert.equal(resolveMascotState({ state: 'hover', thinking: true }), 'hover');
+});
+test('quick prompts provide 10 domain questions per role and enforce resident permission gating', () => {
+  assert.equal(getMerchantFallbackQuickPrompts().length, 10);
+  assert.equal(getResidentFallbackQuickPrompts().length, 10);
+  const limitedResident = getResidentFallbackQuickPrompts({
+    canFinance: false,
+    canPayment: false,
+    canRequests: true,
+    canBooking: false,
+    canDocuments: false,
+    canParcels: false,
+    canDirectory: false,
+  });
+  assert.ok(limitedResident.every(item => !item.toLowerCase().includes('công nợ') && !item.toLowerCase().includes('tiền điện')));
+  for (const role of ['director', 'admin', 'cskh', 'accountant', 'technical_lead', 'technician', 'security', 'cleaning', 'commercial_manager']) {
+    const prompts = getStaffFallbackQuickPrompts({ roles: [role] });
+    assert.equal(prompts.length, 10, `Expected 10 prompts for ${role}`);
+  }
+  assert.ok(getStaffFallbackPromptGroups(['director']).length >= 6);
 });

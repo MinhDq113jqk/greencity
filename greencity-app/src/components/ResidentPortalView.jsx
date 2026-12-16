@@ -17,8 +17,9 @@ import { GreenPet } from './assistant/GreenPet';
 import { GreenAssistantLauncher } from './assistant/GreenAssistantLauncher';
 import { ResidentSupportChat } from './SupportChat';
 import { ASSISTANT_STORAGE_KEY } from '../data/assistantStore';
+import { getResidentFallbackQuickPrompts } from '../data/assistantQuickPrompts';
 import { normalizeSearch } from '../data/searchUtils';
-import { showBrowserNotification } from '../services/browserNotifications.js';
+import { playNotificationAlertSound, showBrowserNotification } from '../services/browserNotifications.js';
 import { useRealtimeChannel } from '../services/useRealtimeChannel.js';
 import { ResidentProfilePanel, RequestConversation, State, money, usePortalData } from './PortalPanels';
 import { RequestPhoto } from './RequestPhoto';
@@ -29,6 +30,7 @@ import { ResidentOverview } from './ResidentOverview';
 const PropertyWorkflowPanel = lazyNamed(() => import('./PropertyWorkflowPanel'), 'PropertyWorkflowPanel');
 const ReceivablePanel = lazyNamed(() => import('./FinancialControlPanel'), 'ReceivablePanel');
 const GroundedAssistantPanel = lazyNamed(() => import('./SadExtensionPanels'), 'GroundedAssistantPanel');
+const AiOperationsHub = lazyNamed(() => import('./AiOperationsHub'), 'AiOperationsHub');
 const ResidentRegistrationWorkspace = lazyNamed(() => import('./ResidentRegistration'), 'ResidentRegistrationWorkspace');
 const DossiersPanel = lazyNamed(() => import('./PortalPanels'), 'DossiersPanel');
 const VehiclesPanel = lazyNamed(() => import('./PortalPanels'), 'VehiclesPanel');
@@ -1154,6 +1156,7 @@ export function ResidentPortalView({ onChangePassword, passwordChangeError, onLo
     onEvent: event => {
       if (event?.kind === 'notification') {
         setNotificationRevision(value => value + 1);
+        playNotificationAlertSound();
         showBrowserNotification({
           accountKey: residentAccountKey,
           title: copyText(
@@ -1340,7 +1343,7 @@ export function ResidentPortalView({ onChangePassword, passwordChangeError, onLo
     <header className="resident-header"><div className="resident-brand"><GreenCityLogo /><span className="resident-brand-divider" /><div><strong>{copyText("Cổng cư dân")}</strong></div></div><div className="resident-header-scope"><Building2 size={17} aria-hidden="true" /><label htmlFor="resident-site-select">{copyText("Khu đô thị")}</label><select id="resident-site-select" value={account.activeSiteId || ''} disabled={isSwitchingSite || account.allowedSites.length < 2} onChange={event => onSwitchSite?.(event.target.value)}>{account.allowedSites.map(site => <option key={site.id} value={site.id}>{site.name}</option>)}</select>{siteSwitchError && <small role="alert">{copyText(errorText(siteSwitchError))}</small>}</div><div className="resident-header-user"><LanguageSelect /><ThemeToggle /><button type="button" className="resident-logout" onClick={() => navigateSection("settings")}><UserRound size={16} aria-hidden="true" />{copyText("Tài khoản")}</button><button type="button" className="resident-logout" onClick={onLogout} aria-label={copyText("Đăng xuất")}><LogOut size={16} aria-hidden="true" /><span className="resident-sign-out-text">{copyText("Đăng xuất")}</span></button></div></header>
 <div className="portal-unit-selector"><label>{copyText("Căn hộ đang xem")}<select aria-label={copyText('Căn hộ đang xem')} value={unitId} disabled={profile.loading} onChange={event => { setUnitId(event.target.value); if (activeSection !== 'commercial') navigateSection("overview"); selectRequest(null); setShowCreate(false); setFeedback(null); setForm({ unit_id: event.target.value, category_id: "", title: "", description: "", priority: "MEDIUM" }); }}>{profile.data?.units?.map(u => <option key={u.id} value={u.id}>{u.unit_number} · {u.building_name}</option>)}</select></label><State state={profile} /></div>
     {activeSection !== 'overview' && debtReminder}
-    <div className="resident-body"><aside className="resident-nav" aria-label={copyText("Điều hướng cổng cư dân")}>{sectionGroups.map(group => <div key={group.id} className="resident-nav-group" role="group" aria-label={copyText(group.title)}><p className="resident-nav-group-label" aria-hidden="true">{copyText(group.title)}</p>{group.items.map(section => { const Icon = section.icon; return <button key={section.id} type="button" role="tab" data-section={section.id} aria-selected={activeSection === section.id} className={activeSection === section.id ? 'is-active' : ''} onPointerEnter={section.id === 'assistant' ? () => setAssistantNavHover(value => value + 1) : undefined} onClick={() => navigateSection(section.id)}>{section.id === 'assistant' ? <GreenPet className="nav-assistant-logo" hoverSignal={assistantNavHover} /> : <Icon size={18} aria-hidden="true" />}<span>{copyText(section.label)}</span>{section.count > 0 && <b>{section.count}</b>}</button>; })}</div>)}<div className="resident-nav-note"><ShieldCheck size={18} aria-hidden="true" /><p><strong>{copyText("Bảo mật thông tin")}</strong>{copyText("Bạn chỉ xem được thông tin của căn hộ đã gắn với tài khoản của mình.")}</p></div></aside><main className="resident-main" role="tabpanel" tabIndex={-1}><LazySection resetKey={`${unitId}:${activeSection}`}>{activeSection === 'commercial' ? <div key="commercial"><ResidentCommercialPanel client={client} unitId={unitId} units={profile.data?.units || []} onSelectUnit={id => setUnitId(id)} onOpenAssistant={() => navigateSection('assistant')} onComplainAboutStore={store => { setActiveSection('requests'); setShowCreate(true); setForm(prev => ({ ...prev, unit_id: unitId || prev.unit_id, title: `[${store.code}] Phản ánh dịch vụ tại ${store.brand_name}`.slice(0, 200), description: `Cơ sở kinh doanh: ${store.brand_name} (${store.code})\nNội dung phản ánh: ` })); }} /></div> : <div key={`${unitId}:${activeSection}`}>{coreUnavailable && accessNotice}{activeSection === 'registration' && <ResidentRegistrationWorkspace client={client} unitId={unitId} apartmentCode={apartmentCode} isOwner={Boolean(unitId && profile.data?.selected_unit_id === unitId && profile.data.relationships?.some(relationship => relationship.relationship_type === 'owner'))} />}{activeSection === 'assistant' && <GroundedAssistantPanel client={client} unitId={unitId} roles={account.roles} />}
+    <div className="resident-body"><aside className="resident-nav" aria-label={copyText("Điều hướng cổng cư dân")}>{sectionGroups.map(group => <div key={group.id} className="resident-nav-group" role="group" aria-label={copyText(group.title)}><p className="resident-nav-group-label" aria-hidden="true">{copyText(group.title)}</p>{group.items.map(section => { const Icon = section.icon; return <button key={section.id} type="button" role="tab" data-section={section.id} aria-selected={activeSection === section.id} className={activeSection === section.id ? 'is-active' : ''} onPointerEnter={section.id === 'assistant' ? () => setAssistantNavHover(value => value + 1) : undefined} onClick={() => navigateSection(section.id)}>{section.id === 'assistant' ? <GreenPet className="nav-assistant-logo" hoverSignal={assistantNavHover} /> : <Icon size={18} aria-hidden="true" />}<span>{copyText(section.label)}</span>{section.count > 0 && <b>{section.count}</b>}</button>; })}</div>)}<div className="resident-nav-note"><ShieldCheck size={18} aria-hidden="true" /><p><strong>{copyText("Bảo mật thông tin")}</strong>{copyText("Bạn chỉ xem được thông tin của căn hộ đã gắn với tài khoản của mình.")}</p></div></aside><main className="resident-main" role="tabpanel" tabIndex={-1}><LazySection resetKey={`${unitId}:${activeSection}`}>{activeSection === 'commercial' ? <div key="commercial"><ResidentCommercialPanel client={client} unitId={unitId} units={profile.data?.units || []} onSelectUnit={id => setUnitId(id)} onOpenAssistant={() => navigateSection('assistant')} onComplainAboutStore={store => { setActiveSection('requests'); setShowCreate(true); setForm(prev => ({ ...prev, unit_id: unitId || prev.unit_id, title: `[${store.code}] Phản ánh dịch vụ tại ${store.brand_name}`.slice(0, 200), description: `Cơ sở kinh doanh: ${store.brand_name} (${store.code})\nNội dung phản ánh: ` })); }} /></div> : <div key={`${unitId}:${activeSection}`}>{coreUnavailable && accessNotice}{activeSection === 'registration' && <ResidentRegistrationWorkspace client={client} unitId={unitId} apartmentCode={apartmentCode} isOwner={Boolean(unitId && profile.data?.selected_unit_id === unitId && profile.data.relationships?.some(relationship => relationship.relationship_type === 'owner'))} />}{activeSection === 'assistant' && <><GroundedAssistantPanel client={client} unitId={unitId} roles={account.roles} /><AiOperationsHub client={client} unitId={unitId} roles={account.roles} /></>}
       {activeSection === 'overview' && <ResidentOverview
         client={client}
         unitId={unitId}
@@ -1419,7 +1422,15 @@ export function ResidentPortalView({ onChangePassword, passwordChangeError, onLo
         onOpenChange={setAssistantOpen}
         launcherLabel="Trò chuyện nhanh GreenAssistant"
         historyKey={`${ASSISTANT_STORAGE_KEY}:${account.workspaceKey || account.accountId || 'resident'}`}
-        suggestions={['Xem hóa đơn và tiền cần đóng', 'Bưu phẩm chờ nhận', 'Giờ mở cửa hồ bơi', 'Cửa hàng nội khu đang mở cửa', 'Báo sự cố kỹ thuật']}
+        suggestions={getResidentFallbackQuickPrompts(unitId && profile.data ? {
+          canFinance: permitted('finance'),
+          canPayment: permitted('payment'),
+          canRequests: permitted('requests'),
+          canBooking: permitted('booking'),
+          canDocuments: permitted('documents'),
+          canParcels: Array.isArray(account.residentUnitIds) ? account.residentUnitIds.includes(unitId) : true,
+          canDirectory: permitted('documents') || permitted('requests') || permitted('booking'),
+        } : undefined)}
         onOpenTab={sectionId => navigateSection(sectionId)}
         onApplyProposedRequest={proposal => {
           if (proposal.unit_id) setUnitId(proposal.unit_id);

@@ -217,9 +217,9 @@ class RuleData(PortalInput):
 class ViolationData(PortalInput):
     rule_id: UUID
     occurred_on: date
-    evidence_reference: str = Field(min_length=3, max_length=300)
+    evidence_reference: str | None = Field(default=None, min_length=3, max_length=300)
     description: str = Field(min_length=3, max_length=4000)
-    subject_account_id: UUID
+    subject_account_id: UUID | None = None
 
 
 class VisitorData(PortalInput):

@@ -5,12 +5,14 @@ import 'package:flutter/foundation.dart';
 import '../../core/network/api_client.dart';
 import '../../core/network/api_error.dart';
 import '../../core/realtime/realtime_hub.dart';
+import '../../core/security/device_platform.dart';
 import 'notification_models.dart';
 
 class NotificationsController extends ChangeNotifier {
   NotificationsController({
     required this.apiClient,
     required this.realtimeHub,
+    this.platformBridge,
   }) {
     _realtimeSub = realtimeHub.events.listen((event) {
       if (event.kind == 'notification' && _activeUnitId != null) {
@@ -23,6 +25,7 @@ class NotificationsController extends ChangeNotifier {
 
   final GreenCityApiClient apiClient;
   final RealtimeHub realtimeHub;
+  final DevicePlatformBridge? platformBridge;
 
   StreamSubscription<RealtimeUpdateEvent>? _realtimeSub;
   List<ResidentNotificationItem> _items = const <ResidentNotificationItem>[];
@@ -35,6 +38,8 @@ class NotificationsController extends ChangeNotifier {
   String? _activeUnitId;
   ApiError? _lastError;
   final Set<String> _busyIds = <String>{};
+  final Set<String> _seenIds = <String>{};
+  bool _hasLoadedInitial = false;
   bool _disposed = false;
 
   List<ResidentNotificationItem> get items => _items;
@@ -65,6 +70,8 @@ class NotificationsController extends ChangeNotifier {
     _activeUnitId = null;
     _lastError = null;
     _busyIds.clear();
+    _seenIds.clear();
+    _hasLoadedInitial = false;
     _loading = false;
     _loadingMore = false;
     _safeNotify();
@@ -76,6 +83,10 @@ class NotificationsController extends ChangeNotifier {
   }
 
   Future<void> loadForUnit(String? unitId) async {
+    if (_activeUnitId != unitId) {
+      _seenIds.clear();
+      _hasLoadedInitial = false;
+    }
     _activeUnitId = unitId;
     if (unitId == null || unitId.isEmpty) {
       resetForScopeChange();
@@ -113,10 +124,34 @@ class NotificationsController extends ChangeNotifier {
           'page_size': '$pageSize',
         },
       );
-      _items = (raw['items'] as List<dynamic>? ?? const <dynamic>[])
+      final fetched = (raw['items'] as List<dynamic>? ?? const <dynamic>[])
           .whereType<Map<String, dynamic>>()
           .map(ResidentNotificationItem.fromJson)
           .toList(growable: false);
+      if (!_hasLoadedInitial) {
+        _seenIds.addAll(fetched.map((item) => item.id));
+        _hasLoadedInitial = true;
+      } else {
+        ResidentNotificationItem? newestUnread;
+        for (final item in fetched) {
+          final isNew = _seenIds.add(item.id);
+          if (isNew && item.isUnread && newestUnread == null) {
+            newestUnread = item;
+          }
+        }
+        if (newestUnread != null && platformBridge != null) {
+          unawaited(
+            platformBridge!.showSystemNotification(
+              title: newestUnread.title,
+              body: newestUnread.body.isNotEmpty
+                  ? newestUnread.body
+                  : 'Bạn có thông báo mới từ Ban quản lý.',
+              tag: 'resident-notice:${newestUnread.id}',
+            ),
+          );
+        }
+      }
+      _items = fetched;
       _total = (raw['total'] as int?) ?? _items.length;
       _unreadCount = (raw['unread_count'] as int?) ?? 0;
     } on ScopeCancelledException {

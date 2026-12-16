@@ -13,6 +13,7 @@ from sqlalchemy import (
     Text,
     UniqueConstraint,
     Uuid,
+    text,
 )
 from sqlalchemy.orm import Mapped, mapped_column
 
@@ -339,10 +340,13 @@ class SecurityIncidentEvidence(IdentityTimestampMixin, Base):
         CheckConstraint("evidence_type IN ('NOTE','IMAGE','REPORT')", name="security_incident_evidence_type"),
         CheckConstraint("length(trim(description)) > 0", name="security_incident_evidence_description"),
         Index("ix_security_incident_evidence_incident", "security_incident_id", "created_at"),
+        Index("uq_security_evidence_attachment", "attachment_id", unique=True,
+              postgresql_where=text("attachment_id IS NOT NULL")),
     )
 
     security_incident_id: Mapped[UUID] = mapped_column(ForeignKey("greencity.security_incidents.id", ondelete="CASCADE"), nullable=False)
     recorded_by_id: Mapped[UUID] = mapped_column(ForeignKey("greencity.accounts.id", ondelete="RESTRICT"), nullable=False)
+    attachment_id: Mapped[UUID | None] = mapped_column(ForeignKey("greencity.attachments.id", ondelete="SET NULL"))
     evidence_type: Mapped[str] = mapped_column(String(20), nullable=False)
     description: Mapped[str] = mapped_column(Text, nullable=False)
     storage_reference: Mapped[str | None] = mapped_column(String(255), nullable=True)

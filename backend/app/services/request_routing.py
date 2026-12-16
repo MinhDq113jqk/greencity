@@ -16,7 +16,7 @@ NON_TECHNICAL_DEPARTMENTS = frozenset({"CSKH_DIRECT", "CLEANING", "SECURITY"})
 DEPARTMENT_LABELS = {"TECHNICAL": "Kỹ thuật", "CSKH_DIRECT": "Chăm sóc khách hàng",
                      "CLEANING": "Vệ sinh", "SECURITY": "An ninh"}
 CUE_PATTERNS = {
-    "TECHNICAL": re.compile(r"\b(?:ro nuoc|nuoc ro|tham nuoc|mat dien|mat nuoc|den hong|thang may ket|thang may hong|hong barie|sua chua thiet bi|vo ong|ro khi gas|tram sac|khoa tu|cua kinh|may phat)\b"),
+    "TECHNICAL": re.compile(r"\b(?:ro nuoc|nuoc ro|tham nuoc|mat dien|mat nuoc|den hong|thang may ket|thang may hong|hong barie|sua chua thiet bi|vo ong|ro khi gas|tram sac|khoa tu|cua kinh|may phat|bon cau|tac nghen|nghet cong|thoat nuoc|chap dien)\b"),
     "CLEANING": re.compile(r"\b(?:ve sinh moi truong|ve sinh khu vuc|don ve sinh|quet don|lau san|thu gom rac|rac chua thu|rac ton dong|mui phong rac|thu cung phong ue|co canh quan|phun thuoc|diet con trung)\b"),
     "SECURITY": re.compile(r"\b(?:an ninh|tuan tra|trom cap|mat trom|xam nhap|dot nhap|hanh hung|gay roi|do xe sai|khoa banh|tieng on thi cong)\b"),
     "CSKH_DIRECT": re.compile(r"\b(?:hoi quy dinh|hoi thu tuc|huong dan thu tuc|giai dap|hoi gio mo cua|gop y quy trinh|cap lai the|giai thich chi so)\b"),

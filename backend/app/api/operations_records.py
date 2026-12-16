@@ -1,7 +1,7 @@
 from datetime import date, datetime
 from uuid import UUID
 from fastapi import APIRouter, Depends, Header, Request
-from sqlalchemy import select
+from sqlalchemy import and_, or_, select
 from app.core.exceptions import AppError
 from app.core.policy import UserContext, get_current_user_context, scope_not_found
 from app.models.operational_control import OperationsRecord
@@ -11,6 +11,11 @@ from app.services.resident_portal import command, scope_values, unit_for, staff_
 from app.services.operational_control import building_scope, load, event, state, independent, data_model, as_uuid, financial_lock
 from app.services.operations_records import definition, RECORDS, validate_links, approval_effect, completion_effect
 from app.services.r2 import require_version, utc_now
+from app.services.field_violations import (
+    FIELD_ROLES, UNPUBLISHED, authorize_violation, clear_photo_publication, draft_data,
+    field_record_view, field_visibility, manager, record_result, require_violation_evidence,
+    validate_violation, verify_violation,
+)
 
 router = APIRouter(prefix='/portal/operations', tags=['Operational dossiers'])
 ALL_ROLES = ('admin', 'director', 'commercial_manager', 'cskh', 'accountant', 'technical_lead', 'security', 'cleaning')
@@ -31,20 +36,34 @@ def resident_records(request: Request, unit_id: UUID, context: UserContext = Dep
     if unit_id not in context.resident_unit_ids:
         raise scope_not_found()
     with request.app.state.database.get_session() as session:
-        rows = session.scalars(select(OperationsRecord).where(*context.scope_conditions(OperationsRecord), OperationsRecord.unit_id == unit_id, OperationsRecord.kind.in_(('VISITOR', 'CONTRACTOR', 'VIOLATION')), OperationsRecord.status.not_in(('DRAFT', 'SUBMITTED', 'REJECTED', 'CANCELLED'))).order_by(OperationsRecord.created_at.desc()).limit(200)).all()
-        return {'items': [view(row) for row in rows if row.data.get('host_account_id' if row.kind in ('VISITOR', 'CONTRACTOR') else 'subject_account_id') == str(context.account_id)]}
+        rows = session.scalars(select(OperationsRecord).where(
+            *context.scope_conditions(OperationsRecord), OperationsRecord.unit_id == unit_id,
+            resident_record_filter(context)).order_by(OperationsRecord.created_at.desc()).limit(200))
+        return {'items': [field_record_view(context, row) for row in rows]}
+
+
+def resident_record_filter(context):
+    account = str(context.account_id)
+    return and_(OperationsRecord.status.not_in(UNPUBLISHED), or_(
+        and_(OperationsRecord.kind.in_(('VISITOR', 'CONTRACTOR')),
+             OperationsRecord.data['host_account_id'].as_string() == account),
+        and_(OperationsRecord.kind == 'VIOLATION',
+             OperationsRecord.data['subject_account_id'].as_string() == account)))
 
 
 @router.post('/resident-records/{identifier}/actions')
 def resident_record_action(identifier: UUID, body: PortalAction, request: Request, context: UserContext = Depends(get_current_user_context), key: str = Header(..., alias='Idempotency-Key')):
-    def execute(session):
+    def authorized_record(session, record_id):
         context.assert_role('resident')
-        row = session.scalar(select(OperationsRecord).where(OperationsRecord.id == identifier, *context.scope_conditions(OperationsRecord), OperationsRecord.unit_id.in_(context.resident_unit_ids)).with_for_update())
+        row = session.scalar(select(OperationsRecord).where(
+            OperationsRecord.id == record_id, *context.scope_conditions(OperationsRecord),
+            OperationsRecord.unit_id.in_(context.resident_unit_ids), resident_record_filter(context)).with_for_update())
         if row is None:
             raise scope_not_found()
-        person_key = 'host_account_id' if row.kind in ('VISITOR', 'CONTRACTOR') else 'subject_account_id'
-        if row.kind not in ('VISITOR', 'CONTRACTOR', 'VIOLATION') or row.data.get(person_key) != str(context.account_id):
-            raise scope_not_found()
+        return row
+
+    def execute(session):
+        row = authorized_record(session, identifier)
         require_version(row.version, body.expected_version)
         if row.kind in ('VISITOR', 'CONTRACTOR') and body.action == 'HOST_CONFIRM':
             state(row, ('APPROVED',)); row.status = 'HOST_CONFIRMED'
@@ -54,7 +73,9 @@ def resident_record_action(identifier: UUID, body: PortalAction, request: Reques
             raise AppError('ERR-STATE-TRANSITION', 'Chỉ xác nhận khách, giải trình hoặc đề nghị xem xét lại hồ sơ của mình.', 409)
         row.version += 1; event(session, context, row, body.action, body.reason)
         return row, 'profile'
-    return command(request, context, key, 'resident.operations.' + body.action, {'id': str(identifier), **body.model_dump(mode='json')}, execute, roles=ALL_ROLES)
+    result = command(request, context, key, 'resident.operations.' + body.action, {'id': str(identifier), **body.model_dump(mode='json')},
+                     execute, roles=ALL_ROLES, authorize_replay=authorized_record)
+    return record_result(context, result)
 
 
 @router.get('/options')
@@ -110,7 +131,13 @@ def options(request: Request, context: UserContext = Depends(get_current_user_co
             result['units'] = []
         allowed = [kind for kind, (_, roles) in RECORDS.items() if any(r in context.roles for r in roles)]
         if 'MASTER_DATA' not in allowed: allowed.append('MASTER_DATA')
-        records = session.scalars(select(OperationsRecord).where(*context.scope_conditions(OperationsRecord), *staff_conditions(context, OperationsRecord, ALL_ROLES), OperationsRecord.kind.in_(allowed)).order_by(OperationsRecord.created_at.desc()).limit(500)).all()
+        ordinary = set(allowed) - {'RULE', 'VIOLATION'}
+        visible = or_(OperationsRecord.kind.in_(ordinary),
+                      and_(OperationsRecord.kind == 'RULE', field_visibility(context, 'RULE')),
+                      and_(OperationsRecord.kind == 'VIOLATION', field_visibility(context, 'VIOLATION')))
+        records = session.scalars(select(OperationsRecord).where(
+            *context.scope_conditions(OperationsRecord), *staff_conditions(context, OperationsRecord, ALL_ROLES),
+            visible).order_by(OperationsRecord.created_at.desc()).limit(500)).all()
         result['operations_records'] = [{'id': r.id, 'label': r.title, 'kind': r.kind, 'version': r.version, 'building_id': r.building_id, 'status': r.status, 'related_id': r.related_id, 'catalog': r.data.get('catalog'), 'skills': r.data.get('skills'), 'required_skill': r.data.get('required_skill')} for r in records if r.kind != 'MASTER_DATA' or r.status == 'APPROVED']
         from app.models.sad_extensions import CommercialLedger
         from app.models.resident_portal import ResidentDocument
@@ -128,15 +155,18 @@ def options(request: Request, context: UserContext = Depends(get_current_user_co
         from app.models.account import AccountRole
         from app.core.policy import context_for_account
         from app.models.person import UnitPersonRelationship
-        from sqlalchemy import or_
         from app.services.portal_finance import business_date
         buildings = [g.building_id for g in context.role_grants if g.role in ALL_ROLES and g.building_id]
         broad = any(g.role in ('admin', 'director', 'accountant') and g.building_id is None for g in context.role_grants)
-        ids = select(AccountRole.account_id).where(AccountRole.effective_at(), AccountRole.site_id == context.assert_active_site(), *(() if broad else (AccountRole.building_id.in_(buildings),)))
+        ids = select(AccountRole.account_id).where(AccountRole.effective_at(), AccountRole.site_id == context.assert_active_site(),
+                                                   AccountRole.role.in_((*ALL_ROLES, 'technician')),
+                                                   *(() if broad else (AccountRole.building_id.in_(buildings),)))
+        resident_buildings = [g.building_id for g in context.role_grants
+                              if g.role in ('admin', 'director', 'cskh', 'accountant') and g.building_id]
         residents = select(UnitPersonRelationship.person_id).where(UnitPersonRelationship.tenant_id == context.tenant_id,
             UnitPersonRelationship.site_id == context.assert_active_site(), UnitPersonRelationship.valid_from <= business_date(),
             or_(UnitPersonRelationship.valid_to.is_(None), UnitPersonRelationship.valid_to > business_date()),
-            *(() if broad else (UnitPersonRelationship.building_id.in_(buildings),)))
+            *(() if broad else (UnitPersonRelationship.building_id.in_(resident_buildings),)))
         can_read_residents = any(r in ('admin', 'director', 'cskh', 'accountant') for r in context.roles)
         account_match = or_(Account.id.in_(ids), Account.person_id.in_(residents)) if can_read_residents else Account.id.in_(ids)
         accounts = session.scalars(select(Account).where(Account.tenant_id == context.tenant_id, account_match, Account.is_active.is_(True)).limit(500)).all()
@@ -149,7 +179,8 @@ def options(request: Request, context: UserContext = Depends(get_current_user_co
 
 @router.get('/catalog')
 def catalog(context: UserContext = Depends(get_current_user_context)):
-    return {'items': [{'kind': kind, 'schema': model.model_json_schema()} for kind, (model, roles) in RECORDS.items() if kind != 'INSURANCE' and any(r in context.roles for r in roles)]}
+    return {'items': [{'kind': kind, 'schema': model.model_json_schema()} for kind, (model, roles) in RECORDS.items()
+                      if kind != 'INSURANCE' and any(r in context.roles for r in (FIELD_ROLES if kind == 'VIOLATION' else roles))]}
 
 
 @router.get('/records/{identifier}/progress')
@@ -181,27 +212,49 @@ def records(request: Request, kind: str, identifier: UUID | None = None,
             context: UserContext = Depends(get_current_user_context)):
     _, roles = definition(kind)
     with request.app.state.database.get_session() as session:
+        if kind in ('VIOLATION', 'RULE'):
+            roles = FIELD_ROLES
         query = select(OperationsRecord).where(*context.scope_conditions(OperationsRecord),
                                                *staff_conditions(context, OperationsRecord, roles),
                                                OperationsRecord.kind == kind)
+        if kind in ('VIOLATION', 'RULE'):
+            query = query.where(field_visibility(context, kind))
         if identifier is not None:
             query = query.where(OperationsRecord.id == identifier)
-        return {'items': [view(r) for r in session.scalars(query.order_by(OperationsRecord.created_at.desc()).limit(200))]}
+        return {'items': [field_record_view(context, r) for r in session.scalars(query.order_by(OperationsRecord.created_at.desc()).limit(200))]}
+
+
+def record_replay(context, action):
+    def authorize(session, identifier):
+        row = load(session, context, OperationsRecord, identifier, ALL_ROLES)
+        if row.kind == 'VIOLATION':
+            authorize_violation(context, row, action)
+        else:
+            context.assert_building_role(row.building_id, *definition(row.kind)[1])
+    return authorize
 
 
 @router.post('/records', status_code=201)
 def create_record(body: RecordInput, request: Request, context: UserContext = Depends(get_current_user_context), key: str = Header(..., alias='Idempotency-Key')):
     def execute(session):
         financial_lock(session, context)
-        model, roles = definition(body.kind); building_scope(session, context, body.building_id, roles)
+        model, roles = definition(body.kind)
+        if body.kind == 'VIOLATION':
+            roles = FIELD_ROLES
+        building_scope(session, context, body.building_id, roles)
         unit = unit_for(session, context, body.unit_id, roles=roles, lock=True) if body.unit_id else None
         if unit and unit.building_id != body.building_id:
             raise scope_not_found()
-        data = data_model(model, body.data).model_dump(mode='json')
+        if body.kind == 'VIOLATION':
+            data = draft_data(context, body.building_id, body.data)
+        else:
+            data = data_model(model, body.data).model_dump(mode='json')
         row = OperationsRecord(**scope_values(context, unit, building_id=body.building_id), kind=body.kind, title=body.title, related_id=body.related_id, data=data)
         validate_links(session, context, row); session.add(row); event(session, context, row, 'CREATE', body.title)
         return row, 'profile'
-    return command(request, context, key, 'operations.create', body.model_dump(mode='json'), execute, roles=ALL_ROLES)
+    result = command(request, context, key, 'operations.create', body.model_dump(mode='json'), execute,
+                     roles=ALL_ROLES, authorize_replay=record_replay(context, 'CREATE'))
+    return record_result(context, result)
 
 
 @router.post('/records/{identifier}/actions')
@@ -209,10 +262,22 @@ def record_action(identifier: UUID, body: PortalAction, request: Request, contex
     def execute(session):
         financial_lock(session, context)
         row = load(session, context, OperationsRecord, identifier, ALL_ROLES, lock=True)
-        model, roles = definition(row.kind); context.assert_building_role(row.building_id, *roles)
+        model, roles = definition(row.kind)
+        if row.kind == 'VIOLATION':
+            authorize_violation(context, row, body.action)
+        else:
+            context.assert_building_role(row.building_id, *roles)
         require_version(row.version, body.expected_version)
         if body.action == 'EDIT':
-            state(row, ('DRAFT', 'REJECTED')); row.data = data_model(model, body.data).model_dump(mode='json'); row.status = 'DRAFT'; validate_links(session, context, row)
+            state(row, ('DRAFT', 'REJECTED'))
+            if row.kind == 'VIOLATION':
+                row.data = draft_data(context, row.building_id, body.data, row.data)
+            else:
+                row.data = data_model(model, body.data).model_dump(mode='json')
+            row.status = 'DRAFT'
+            validate_links(session, context, row)
+        elif body.action == 'VERIFY' and row.kind == 'VIOLATION':
+            verify_violation(session, context, row, body)
         elif body.action == 'SELECT_QUOTE':
             state(row, ('DRAFT', 'SUBMITTED'))
             if row.kind != 'PURCHASE':
@@ -222,7 +287,13 @@ def record_action(identifier: UUID, body: PortalAction, request: Request, contex
                 raise AppError('ERR-QUOTE-SELECTION', 'Báo giá cần được duyệt và thuộc đề nghị này.', 409)
             row.data = {**row.data, 'selected_quote_id': str(quote.id), 'selection_reason': body.reason}
         elif body.action == 'SUBMIT':
-            state(row, ('DRAFT', 'REJECTED')); validate_links(session, context, row); row.status = 'SUBMITTED'
+            state(row, ('DRAFT', 'REJECTED'))
+            if row.kind == 'VIOLATION':
+                validate_violation(session, context, row, require_evidence=True)
+                row.data = {k: v for k, v in row.data.items() if k != 'verification'}
+            else:
+                validate_links(session, context, row)
+            row.status = 'SUBMITTED'
         elif body.action == 'PREVIEW':
             state(row, ('DRAFT', 'REJECTED'))
             if row.kind != 'FEE_PUBLICATION':
@@ -232,7 +303,13 @@ def record_action(identifier: UUID, body: PortalAction, request: Request, contex
         elif body.action in ('APPROVE', 'REJECT'):
             state(row, ('SUBMITTED',)); independent(context, row)
             if body.action == 'APPROVE':
-                validate_links(session, context, row); approval_effect(session, context, row)
+                if row.kind == 'VIOLATION':
+                    if row.data.get('requires_verification') and not row.data.get('verification'):
+                        raise AppError('ERR-VERIFICATION-REQUIRED', 'Cần xác minh biên bản trước khi duyệt.', 409)
+                    validate_violation(session, context, row, require_evidence=True, require_subject=True)
+                else:
+                    validate_links(session, context, row)
+                approval_effect(session, context, row)
                 row.status = 'APPROVED'; row.approved_by_id = context.account_id
                 if row.kind == 'WORK_ASSIGNMENT' and row.data.get('target_type') == 'WORK_ORDER':
                     from app.services.sad_work import assignment_candidate
@@ -241,6 +318,8 @@ def record_action(identifier: UUID, body: PortalAction, request: Request, contex
                     notify_technical_work(session, context, request, target, OFFER,
                                           as_uuid(staff.data['account_id']), assignment=row)
             else:
+                if row.kind == 'VIOLATION':
+                    clear_photo_publication(session, row)
                 row.status = 'REJECTED'
         elif body.action == 'COMPLETE':
             state(row, ('APPROVED', 'IN_PROGRESS'))
@@ -282,11 +361,15 @@ def record_action(identifier: UUID, body: PortalAction, request: Request, contex
                 raise AppError('ERR-RECORD-KIND', 'Cần hồ sơ vi phạm.', 422)
             if body.action == 'DECIDE':
                 state(row, ('APPROVED', 'EXPLAINED', 'APPEALED')); independent(context, row)
-                if not body.data.get('confirmed_process_reference'):
+                reference = body.data.get('confirmed_process_reference')
+                if not isinstance(reference, str) or not reference.strip():
                     raise AppError('ERR-POLICY-INCOMPLETE', 'Quyết định cần quy trình đã được xác nhận.', 422)
+                row.data = {**row.data, 'confirmed_process_reference': reference.strip()}
                 row.status = 'DECIDED'
             elif body.action == 'CORRECTIVE_COMPLETE':
-                state(row, ('DECIDED',)); row.status = 'COMPLETED'
+                state(row, ('DECIDED',))
+                require_violation_evidence(session, row)
+                row.status = 'COMPLETED'
             else:
                 state(row, ('APPROVED', 'DECIDED', 'EXPLAINED', 'APPEALED')); row.status = 'EXPLAINED' if body.action == 'EXPLAIN' else 'APPEALED'
         elif body.action in ('HOST_CONFIRM', 'ENTER', 'EXIT'):
@@ -371,9 +454,13 @@ def record_action(identifier: UUID, body: PortalAction, request: Request, contex
                 raise AppError('ERR-DOMAIN-WORKFLOW', 'Hồ sơ cần xử lý theo luồng nghiệp vụ riêng.', 409)
             state(row, ('APPROVED',)); row.status = 'IN_PROGRESS'
         elif body.action == 'CANCEL':
+            if row.kind == 'VIOLATION' and not manager(context, row.building_id):
+                state(row, ('DRAFT', 'REJECTED'))
             state(row, ('DRAFT', 'SUBMITTED', 'REJECTED')); row.status = 'CANCELLED'
         else:
             raise AppError('ERR-STATE-TRANSITION', 'Thao tác hồ sơ không hợp lệ.', 409)
         row.version += 1; event(session, context, row, body.action, body.reason)
         return row, 'profile'
-    return command(request, context, key, 'operations.' + body.action, {'id': str(identifier), **body.model_dump(mode='json')}, execute, roles=ALL_ROLES)
+    result = command(request, context, key, 'operations.' + body.action, {'id': str(identifier), **body.model_dump(mode='json')},
+                     execute, roles=ALL_ROLES, authorize_replay=record_replay(context, body.action))
+    return record_result(context, result)

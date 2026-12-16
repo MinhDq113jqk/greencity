@@ -1,5 +1,3 @@
-"""Pydantic schemas for claude-cookbooks multi-step agentic workflows."""
-
 from __future__ import annotations
 
 from datetime import datetime
@@ -12,11 +10,18 @@ WorkflowRouteType = Literal[
     "ASSISTANT_HELP",
     "POLICY_RAG",
     "UNIT_BILLING",
+    "UTILITY_CONSUMPTION",
     "MY_REQUESTS",
     "MY_PARCELS",
     "SHIFT_QUEUE",
     "COMMERCIAL_DIRECTORY",
     "MERCHANT_WORKSPACE",
+    "CSKH_TRIAGE_AGENT",
+    "FINANCE_ANALYSIS_AGENT",
+    "TECHNICAL_MAINT_AGENT",
+    "SECURITY_SHIFT_AGENT",
+    "COMMERCIAL_OPS_AGENT",
+    "EXECUTIVE_SUMMARY_AGENT",
     "ACTION_PROPOSAL",
     "ABSTAIN",
 ]
@@ -74,6 +79,7 @@ class WorkflowCitation(BaseModel):
     section: str | None = None
     effective_at: datetime | None = None
     excerpt: str | None = None
+    parent_excerpt: str | None = None
 
 
 class ProposedAction(BaseModel):
@@ -162,6 +168,9 @@ class WorkflowConverseResponse(BaseModel):
     steps: list[WorkflowStepEvent] = Field(default_factory=list)
     conversation_id: UUID | None = None
     conversation_version: int | None = None
+    agent_code: str | None = None
+    reranker: str | None = None
+    citation_verified: bool = True
 
 
 class WorkflowResumeInput(BaseModel):

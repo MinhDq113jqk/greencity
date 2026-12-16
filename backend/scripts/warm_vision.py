@@ -9,7 +9,7 @@ import httpx
 from PIL import Image, ImageDraw, ImageFont
 from pydantic import ValidationError
 
-from app.services.local_assistant_client import LocalAssistantClient, LocalAssistantError
+from app.ai.clients.llm_client import LocalAssistantClient, LocalAssistantError
 from app.services.parcel_label import read_label
 from app.services.request_triage_vision import prepare_image_for_local_model
 

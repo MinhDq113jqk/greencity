@@ -321,6 +321,80 @@ class _ResidentRecordsTab extends StatelessWidget {
   }
 }
 
+class _ViolationEvidence extends StatefulWidget {
+  const _ViolationEvidence({super.key, required this.record, required this.strings});
+  final ResidentOperationRecord record;
+  final AppStrings strings;
+
+  @override
+  State<_ViolationEvidence> createState() => _ViolationEvidenceState();
+}
+
+class _ViolationEvidenceState extends State<_ViolationEvidence> with WidgetsBindingObserver {
+  Future<List<String>>? _photos;
+
+  @override
+  void initState() {
+    super.initState();
+    WidgetsBinding.instance.addObserver(this);
+  }
+
+  @override
+  void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
+    super.dispose();
+  }
+
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (state != AppLifecycleState.resumed && _photos != null) {
+      setState(() => _photos = null);
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final english = widget.strings.isEnglish;
+    final content = context.read<HomeContentController>();
+    final session = context.watch<SessionController>();
+    return Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+      TextButton.icon(
+        icon: const Icon(Icons.photo_library_outlined),
+        label: Text(_photos == null
+            ? (english ? 'View published photos' : 'Xem ảnh đã công bố')
+            : (english ? 'Hide photos' : 'Ẩn ảnh')),
+        onPressed: () => setState(() {
+          _photos = _photos == null ? content.violationPhotoPaths(widget.record) : null;
+        }),
+      ),
+      if (_photos != null)
+        FutureBuilder<List<String>>(
+          future: _photos,
+          builder: (context, result) {
+            if (result.hasError) {
+              return Text(english ? 'Cannot load photos. Reopen to retry.' : 'Không tải được ảnh. Hãy đóng và mở lại.');
+            }
+            if (!result.hasData) return const LinearProgressIndicator();
+            if (result.data!.isEmpty) return Text(english ? 'No published photos.' : 'Chưa có ảnh được công bố.');
+            return Column(children: [
+              for (final path in result.data!)
+                Padding(
+                  padding: const EdgeInsets.only(bottom: 8),
+                  child: PrivateMemoryImage(
+                    apiPath: path,
+                    cacheInVault: false,
+                    fit: BoxFit.contain,
+                    semanticLabel: english ? 'Violation evidence' : 'Ảnh biên bản vi phạm',
+                    scopeKey: '${session.user?.accountId}:${session.scopeRevision}:${widget.record.id}',
+                  ),
+                ),
+            ]);
+          },
+        ),
+    ]);
+  }
+}
+
 class _ResidentRecordCard extends StatelessWidget {
   const _ResidentRecordCard({
     required this.record,
@@ -387,6 +461,12 @@ class _ResidentRecordCard extends StatelessWidget {
                 ),
               ],
             ),
+            if (record.isViolation)
+              _ViolationEvidence(
+                key: ValueKey((context.watch<SessionController>().scopeRevision, unitId, record)),
+                record: record,
+                strings: strings,
+              ),
             if (record.canHostConfirm || record.canExplainOrAppeal) ...<Widget>[
               const SizedBox(height: 12),
               Wrap(

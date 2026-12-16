@@ -7,6 +7,7 @@ import { fieldLabels, fieldShape, operationKinds, referenceSources, serializeFie
 
 import { SchemaFields as InputFields } from './SchemaFields';
 import { ExtensionProgress, ClaimOutcome, ExchangePanel, DeliveryPackage } from './SadExtensionPanels';
+import { VerifyViolation, ViolationPhotos } from './FieldEvidence';
 import { MeterPhotoPanel } from './MeterPhotoPanel';
 
 const enumLabels = { PROFILE: 'Cập nhật hồ sơ tài sản', WATER: 'Nước', ELECTRICITY: 'Điện', BUDGET: 'Ngân sách', FUND: 'Quỹ', EXPENSE: 'Chi phí', ADVANCE: 'Tạm ứng', AP: 'Công nợ nhà cung cấp', RECEIVE: 'Nhập kho', RESERVE: 'Giữ trước', RELEASE: 'Giải phóng phần giữ', ISSUE: 'Xuất kho', RETURN: 'Trả vật tư', TRANSFER: 'Điều chuyển', COUNT: 'Kiểm kê', DAMAGE: 'Hư hỏng', ACCESS: 'Kiểm soát ra vào', PARKING: 'Bãi xe', METER: 'Đồng hồ', ACCOUNTING: 'Kế toán', BANK: 'Ngân hàng', LIFECYCLE: 'Hiệu lực nghiệp vụ', DOCUMENT_EXPIRY: 'Hết hạn tài liệu', MOVE: 'Điều chuyển', RETIRE: 'Ngừng sử dụng', REPLACE: 'Thay thế', WARRANTY: 'Bảo hành', INSPECTION: 'Kiểm định', OUTAGE: 'Lịch ngừng thiết bị', LABOR: 'Giờ công & chi phí', admin: 'Quản trị', director: 'Giám đốc', cskh: 'CSKH', accountant: 'Kế toán', technical_lead: 'Trưởng kỹ thuật', technician: 'Kỹ thuật viên', cleaning: 'Vệ sinh', security: 'An ninh', resident: 'Cư dân' };
@@ -102,6 +103,8 @@ function ConsumptionAssessment({ client, row }) {
 
 function DomainActions({ client, row, path, name, command, options, buildingId, canAssessConsumption, roles = [] }) {
   const canApprove = !roles.length || roles.some(r => ['admin', 'director'].includes(r));
+  const canManageViolation = roles.some(role => ['admin', 'director', 'cskh'].includes(role));
+  const verified = row.kind !== 'VIOLATION' || (row.data.subject_account_id && (!row.data.requires_verification || row.data.verification));
   const canVerifyReading = !roles.length || roles.some(r => ['admin', 'director', 'technical_lead'].includes(r));
   const simple = (verb, label) => <Action key={verb} row={row} action={verb} label={copyText(label)} path={`${path}/${row.id}/actions`} command={command} />;
   const param = (verb, label, fields, customPath) => <ParameterAction key={verb} row={row} verb={verb} label={copyText(label)} command={command} path={customPath || `${path}/${row.id}/actions`} fields={fields} options={options} buildingId={buildingId} />;
@@ -112,7 +115,11 @@ function DomainActions({ client, row, path, name, command, options, buildingId, 
     {row.kind === 'FEE_PUBLICATION' && ['DRAFT', 'REJECTED'].includes(row.status) && simple('PREVIEW', 'Xem trước tác động')}
     {row.kind === 'METER_CYCLE' && ['APPROVED', 'IN_PROGRESS'].includes(row.status) && param('UNREADABLE', 'Ghi lý do chưa ghi được', [['meter_id', 'string']])}
     {['DRAFT', 'REJECTED'].includes(row.status) && simple('SUBMIT', 'Trình duyệt')}
-    {canApprove && row.status === 'SUBMITTED' && <>{simple('APPROVE', 'Duyệt độc lập')}{simple('REJECT', 'Từ chối')}</>}
+    {row.kind === 'VIOLATION' && <>
+      <ViolationPhotos key={`photos-${row.id}-${row.version}`} client={client} row={row} manage={canManageViolation} />
+      {canManageViolation && row.status === 'SUBMITTED' && <VerifyViolation key={`verify-${row.id}-${row.version}`} client={client} row={row} command={command} />}
+    </>}
+    {canApprove && row.status === 'SUBMITTED' && <>{verified && simple('APPROVE', 'Duyệt độc lập')}{simple('REJECT', 'Từ chối')}</>}
     {canApprove && ['RULE', 'SOP', 'MASTER_DATA', 'ORGANIZATION', 'EMERGENCY_PLAN'].includes(row.kind) && row.status === 'APPROVED' && !row.data.valid_to && param('END_EFFECTIVITY', 'Chốt ngày kết thúc hiệu lực', [['valid_to', 'date']])}
     {row.kind === 'PURCHASE' && ['DRAFT', 'SUBMITTED'].includes(row.status) && param('SELECT_QUOTE', 'Chọn báo giá', [['quotation_id', 'string']])}
     {(canApprove || !['DELIVERY', 'METER_CYCLE'].includes(row.kind)) && ['APPROVED', 'IN_PROGRESS'].includes(row.status) && !['VISITOR', 'CONTRACTOR', 'VIOLATION', 'KEY_CUSTODY', 'PARCEL_CUSTODY', 'LOST_FOUND', 'TOOL_CUSTODY', 'RULE', 'SOP', 'MASTER_DATA', 'EMERGENCY_PLAN', 'STAFF', 'CONTRACT', 'DEPOSIT_POLICY', 'FEE_PUBLICATION', 'FEE_BENEFIT', 'BUILDING_ZONE', 'BUILDING_PROFILE', 'SITE_PROFILE', 'ORGANIZATION', 'UOM_CONVERSION', 'ASSET_WORK_LINK', 'ROSTER', 'WORK_ASSIGNMENT', 'PROJECT', 'COMMERCIAL_LEASE', 'INSURANCE_CLAIM'].includes(row.kind) && param('COMPLETE', row.kind === 'DELIVERY' ? 'Nghiệm thu độc lập' : 'Ghi nhận hoàn thành', row.kind === 'DELIVERY' ? [['defect_resolution', 'string', false]] : ['WASTE', 'LANDSCAPE', 'PEST', 'ENV_INCIDENT', 'RISK', 'INSPECTION', 'DRILL', 'METER_DISCREPANCY'].includes(row.kind) ? [['result', 'string'], ['completion_evidence_reference', 'string'], ...(row.data.findings?.length ? [['finding_results', 'array']] : [])] : [])}
@@ -375,7 +382,7 @@ function TemplateMessageForm({ client, row, options, onDone }) {
 
 export function ResidentOperationalDossiers({ client, unitId }) {
   const state = usePortalData(client, '/operations/resident-records', { unit_id: unitId }, !!unitId); const command = usePortalCommand(client, state.refresh);
-  return <section className="portal-detail"><h2>{copyText("Khách đến & hồ sơ cần phản hồi")}</h2><State state={state} /><State state={command} /><Records items={state.data?.items}>{r => <><h3>{r.title}</h3><Badge status={r.status} /><p>{copyText(r.data.description) || r.data.purpose}</p>{['VISITOR', 'CONTRACTOR'].includes(r.kind) && r.status === 'APPROVED' && <Action row={r} action="HOST_CONFIRM" label={copyText("Xác nhận tiếp đón")} command={command} path={`/operations/resident-records/${r.id}/actions`} />}{r.kind === 'VIOLATION' && <><Action row={r} action="EXPLAIN" label={copyText("Gửi giải trình")} command={command} path={`/operations/resident-records/${r.id}/actions`} /><Action row={r} action="APPEAL" label={copyText("Đề nghị xem xét lại")} command={command} path={`/operations/resident-records/${r.id}/actions`} /></>}</>}</Records></section>;
+  return <section className="portal-detail"><h2>{copyText("Khách đến & hồ sơ cần phản hồi")}</h2><State state={state} /><State state={command} /><Records items={state.data?.items}>{r => <><h3>{r.title}</h3><Badge status={r.status} /><p>{copyText(r.data.description) || r.data.purpose}</p>{['VISITOR', 'CONTRACTOR'].includes(r.kind) && r.status === 'APPROVED' && <Action row={r} action="HOST_CONFIRM" label={copyText("Xác nhận tiếp đón")} command={command} path={`/operations/resident-records/${r.id}/actions`} />}{r.kind === 'VIOLATION' && <><ViolationPhotos key={r.id} client={client} row={r} /><Action row={r} action="EXPLAIN" label={copyText("Gửi giải trình")} command={command} path={`/operations/resident-records/${r.id}/actions`} /><Action row={r} action="APPEAL" label={copyText("Đề nghị xem xét lại")} command={command} path={`/operations/resident-records/${r.id}/actions`} /></>}</>}</Records></section>;
 }
 
 export function OperationalVehicleActions({ client, unitId, roles }) {

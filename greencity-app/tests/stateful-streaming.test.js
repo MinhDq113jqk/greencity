@@ -403,3 +403,82 @@ test('GreenAssistant SSR renders SSE step trace, tool cards, unit quick-picks, a
   assert.ok(html.includes('Xác nhận tạo yêu cầu'));
   assert.ok(html.includes('Hủy đề xuất'));
 });
+
+test('AiOperationsHub SSR enforces role-gated AI tabs and renders Knowledge, Analytics, Memory, and Quality panels', async () => {
+  const require = createRequire(import.meta.url);
+  const React = require('react');
+  const { renderToStaticMarkup } = require('react-dom/server');
+  const icons = new Proxy({}, { get: () => () => null });
+  const built = await build({
+    stdin: {
+      contents: "export { AiOperationsHub, AiKnowledgeAdminCenter, AiAnalyticsForecastPanel, AiQualityEvaluationPanel, getAgentDisplayLabel } from './AiOperationsHub';",
+      resolveDir: componentsDir,
+      loader: 'jsx',
+    },
+    bundle: true,
+    platform: 'node',
+    format: 'cjs',
+    write: false,
+    external: ['react', 'react-dom/server', 'lucide-react'],
+    loader: { '.css': 'empty' },
+  });
+  const mod = { exports: {} };
+  new Function('require', 'module', 'exports', built.outputFiles[0].text)(
+    name => (name === 'lucide-react' ? icons : require(name)),
+    mod,
+    mod.exports,
+  );
+  const {
+    AiOperationsHub,
+    AiKnowledgeAdminCenter,
+    AiAnalyticsForecastPanel,
+    AiQualityEvaluationPanel,
+    getAgentDisplayLabel,
+  } = mod.exports;
+
+  assert.equal(getAgentDisplayLabel('RESIDENT_AGENT'), 'Resident Agent (Trợ lý Cư dân)');
+  assert.equal(getAgentDisplayLabel('EXECUTIVE_AGENT'), 'Executive Agent (Trợ lý Điều hành)');
+
+  const residentHtml = renderToStaticMarkup(
+    React.createElement(AiOperationsHub, { client: {}, roles: ['resident'], unitId: 'u-1' }),
+  );
+  assert.ok(residentHtml.includes('Trí nhớ hội thoại cá nhân hóa'));
+  assert.ok(!residentHtml.includes('Quản trị tri thức AI'));
+  assert.ok(!residentHtml.includes('AI Phân tích &amp; Dự báo'));
+  assert.ok(!residentHtml.includes('Đánh giá chất lượng AI'));
+
+  const technicianHtml = renderToStaticMarkup(
+    React.createElement(AiOperationsHub, { client: {}, roles: ['technician'] }),
+  );
+  assert.ok(!technicianHtml.includes('AI Phân tích &amp; Dự báo'));
+  assert.ok(!technicianHtml.includes('Quản trị tri thức AI'));
+
+  const cskhHtml = renderToStaticMarkup(
+    React.createElement(AiOperationsHub, { client: {}, roles: ['cskh'] }),
+  );
+  assert.ok(cskhHtml.includes('Quản trị tri thức AI'));
+  assert.ok(cskhHtml.includes('AI Phân tích &amp; Dự báo'));
+  assert.ok(!cskhHtml.includes('Đánh giá chất lượng AI'));
+
+  const directorHtml = renderToStaticMarkup(
+    React.createElement(AiOperationsHub, { client: {}, roles: ['director'] }),
+  );
+  assert.ok(directorHtml.includes('Quản trị tri thức AI'));
+  assert.ok(directorHtml.includes('AI Phân tích &amp; Dự báo'));
+  assert.ok(directorHtml.includes('Đánh giá chất lượng AI'));
+
+  const knowledgeHtml = renderToStaticMarkup(
+    React.createElement(AiKnowledgeAdminCenter, { client: {}, roles: ['director'] }),
+  );
+  assert.ok(knowledgeHtml.includes('Trung tâm quản trị tri thức AI'));
+
+  const analyticsHtml = renderToStaticMarkup(
+    React.createElement(AiAnalyticsForecastPanel, { client: {} }),
+  );
+  assert.ok(analyticsHtml.includes('AI Phân tích, Dự báo vận hành &amp; Đa phương thức'));
+
+  const qualityHtml = renderToStaticMarkup(
+    React.createElement(AiQualityEvaluationPanel, { client: {} }),
+  );
+  assert.ok(qualityHtml.includes('Bảng điều khiển đánh giá chất lượng AI'));
+});

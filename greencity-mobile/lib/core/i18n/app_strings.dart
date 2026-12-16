@@ -656,6 +656,8 @@ class AppStrings {
       isEnglish ? 'Voice call connected' : 'Đang trong cuộc gọi thoại';
   String get callAcceptAction => isEnglish ? 'Accept' : 'Nghe máy';
   String get callDeclineAction => isEnglish ? 'Decline' : 'Từ chối';
+  String get callMuteRingtoneAction => isEnglish ? 'Silence ringtone' : 'Tắt chuông';
+  String get callOpenToAnswerAction => isEnglish ? 'Open to answer' : 'Mở để nghe máy';
   String get callHangupAction => isEnglish ? 'End call' : 'Kết thúc';
   String get callMuteAction => isEnglish ? 'Mute' : 'Tắt micro';
   String get callUnmuteAction => isEnglish ? 'Unmute' : 'Bật micro';

@@ -219,6 +219,9 @@ def document_action(identifier: UUID, body: PortalAction, request: Request,
         else:
             raise AppError("ERR-STATE-TRANSITION", "Thao tác tài liệu không hợp lệ.", 409)
         row.version += 1
+        if body.action in {"WITHDRAW", "REVOKE", "ARCHIVE"}:
+            from app.ai.ingestion.lifecycle import revoke_knowledge_for_document
+            revoke_knowledge_for_document(session, request.app.state.settings, row.id)
         from app.services.operational_control import event
         event(session, context, row, body.action, body.reason)
         return row, "documents"
@@ -243,7 +246,7 @@ def content_list(request: Request, unit_id: UUID | None = None, building_id: UUI
                 conditions.append(PortalContent.building_id == building_id)
             if unit_id:
                 conditions.append(PortalContent.unit_id == unit_id)
-        from app.services.grounded_assistant import _row_allowed_for_actor
+        from app.ai.guardrails.rbac_scope import _row_allowed_for_actor
         is_manager = not resident(context)
         rows = session.scalars(select(PortalContent).where(*conditions).order_by(PortalContent.publish_at.desc()).limit(200)).all()
         return {"items": [view(row) for row in rows if is_manager or _row_allowed_for_actor(row, context)]}
@@ -332,7 +335,7 @@ def content_cover(identifier: UUID, request: Request, unit_id: UUID | None = Non
             if unit_id is None:
                 raise scope_not_found()
             unit = unit_for(session, context, unit_id, "documents")
-            from app.services.grounded_assistant import _row_allowed_for_actor
+            from app.ai.guardrails.rbac_scope import _row_allowed_for_actor
             row = session.scalar(select(PortalContent).options(undefer(PortalContent.image_bytes)).where(
                 PortalContent.id == identifier, *context.scope_conditions(PortalContent),
                 PortalContent.status.in_(("PUBLISHED", "CLOSED")), PortalContent.publish_at <= utc_now(),
@@ -411,6 +414,12 @@ def content_action(identifier: UUID, body: PortalAction, request: Request,
             if row.publish_at <= now and (row.starts_at is None or row.starts_at <= now):
                 retire_content_predecessor(session, context, row)
         row.version += 1
+        if row.kind == "GUIDE":
+            from app.ai.ingestion.lifecycle import revoke_content_knowledge_index, sync_content_knowledge_index
+            if body.action == "PUBLISH":
+                sync_content_knowledge_index(session, request.app.state.settings, row)
+            elif body.action in ("CLOSE", "WITHDRAW"):
+                revoke_content_knowledge_index(session, request.app.state.settings, row.id, status="REVOKED")
         from app.services.operational_control import event
         event(session, context, row, body.action, body.reason)
         return row, "documents"

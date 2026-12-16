@@ -13,10 +13,16 @@ class SupportChatController extends ChangeNotifier {
   SupportChatController({
     required this.apiClient,
     required this.realtimeHub,
+    this.platformBridge,
   }) {
     _realtimeSub = realtimeHub.events.listen((event) {
-      if (event.kind == 'support_chat' && _activeUnitId != null) {
+      if (_activeUnitId == null) {
+        return;
+      }
+      if (event.kind == 'support_chat') {
         unawaited(resyncAfterRealtimeOrResume());
+      } else if (event.kind == 'support_call') {
+        unawaited(loadInbox(_activeUnitId));
       }
     });
   }
@@ -26,11 +32,13 @@ class SupportChatController extends ChangeNotifier {
 
   final GreenCityApiClient apiClient;
   final RealtimeHub realtimeHub;
+  final DevicePlatformBridge? platformBridge;
 
   StreamSubscription<RealtimeUpdateEvent>? _realtimeSub;
   SupportInboxState _inbox = SupportInboxState.empty;
   String? _activeUnitId;
   String? _selectedChatId;
+  int? _seenUnreadTotal;
   bool _composingNewChat = false;
   List<SupportChatMessageItem> _messages = const <SupportChatMessageItem>[];
   List<PendingOutgoingChatMessage> _pendingOutgoing =
@@ -43,6 +51,7 @@ class SupportChatController extends ChangeNotifier {
   bool _sending = false;
   bool _submittingAction = false;
   bool _screenVisible = false;
+  bool _appInForeground = true;
   ApiError? _lastError;
   bool _disposed = false;
 
@@ -60,7 +69,19 @@ class SupportChatController extends ChangeNotifier {
   bool get loadingOlder => _loadingOlder;
   bool get sending => _sending;
   bool get submittingAction => _submittingAction;
+  bool get screenVisible => _screenVisible;
+  bool get appInForeground => _appInForeground;
+  bool get isActivelyViewing => _screenVisible && _appInForeground;
   ApiError? get lastError => _lastError;
+
+  SupportChatSummary? get incomingCallChat {
+    for (final chat in _inbox.chats) {
+      if (!chat.isClosed && chat.incomingCall) {
+        return chat;
+      }
+    }
+    return null;
+  }
 
   SupportChatSummary? get activeChat {
     if (_composingNewChat) {
@@ -78,7 +99,17 @@ class SupportChatController extends ChangeNotifier {
 
   void setScreenVisible(bool visible) {
     _screenVisible = visible;
-    if (visible && activeChat != null && activeChat!.unreadCount > 0) {
+    if (isActivelyViewing && activeChat != null && activeChat!.unreadCount > 0) {
+      unawaited(markRead(activeChat!.id));
+    }
+  }
+
+  void setAppInForeground(bool value) {
+    if (_appInForeground == value) {
+      return;
+    }
+    _appInForeground = value;
+    if (isActivelyViewing && activeChat != null && activeChat!.unreadCount > 0) {
       unawaited(markRead(activeChat!.id));
     }
   }
@@ -102,6 +133,7 @@ class SupportChatController extends ChangeNotifier {
     _inbox = SupportInboxState.empty;
     _activeUnitId = null;
     _selectedChatId = null;
+    _seenUnreadTotal = null;
     _composingNewChat = false;
     _messages = const <SupportChatMessageItem>[];
     _pendingOutgoing = const <PendingOutgoingChatMessage>[];
@@ -120,6 +152,9 @@ class SupportChatController extends ChangeNotifier {
     String? unitId, {
     bool openActiveConversation = false,
   }) async {
+    if (_activeUnitId != unitId) {
+      _seenUnreadTotal = null;
+    }
     _activeUnitId = unitId;
     if (unitId == null || unitId.isEmpty) {
       resetForScopeChange();
@@ -130,13 +165,32 @@ class SupportChatController extends ChangeNotifier {
     _safeNotify();
     try {
       final raw = await apiClient.getJson('/support-chat/resident/$unitId');
-      _inbox = SupportInboxState.fromJson(raw);
+      final nextInbox = SupportInboxState.fromJson(raw);
+      final previousUnread = _seenUnreadTotal;
+      _inbox = nextInbox;
+      _seenUnreadTotal = nextInbox.unreadTotal;
       if (!_composingNewChat) {
         final hasSelected = _selectedChatId != null &&
             _inbox.chats.any((chat) => chat.id == _selectedChatId);
         if (!hasSelected) {
           _selectedChatId = _inbox.chats.isNotEmpty ? _inbox.chats.first.id : null;
         }
+      }
+      if (previousUnread != null &&
+          nextInbox.unreadTotal > previousUnread &&
+          !isActivelyViewing &&
+          platformBridge != null) {
+        final previewChat = activeChat ?? (nextInbox.chats.isNotEmpty ? nextInbox.chats.first : null);
+        final preview = previewChat?.lastMessagePreview?.trim();
+        unawaited(
+          platformBridge!.showSystemNotification(
+            title: 'Tin nhắn mới từ Chăm sóc khách hàng',
+            body: (preview != null && preview.isNotEmpty)
+                ? preview
+                : 'Bạn có tin nhắn hỗ trợ mới.',
+            tag: 'resident-chat:${previewChat?.id ?? unitId}',
+          ),
+        );
       }
     } on ScopeCancelledException {
       return;
@@ -172,7 +226,7 @@ class SupportChatController extends ChangeNotifier {
         incoming,
         (raw['last_sequence'] as int?) ?? 0,
       );
-      if (_screenVisible && _lastKnownSequence > 0) {
+      if (isActivelyViewing && _lastKnownSequence > 0) {
         unawaited(markRead(chatId, sequence: _lastKnownSequence));
       }
     } on ScopeCancelledException {
@@ -251,7 +305,7 @@ class SupportChatController extends ChangeNotifier {
         hasMore = raw['has_more_after'] == true && incoming.isNotEmpty;
       }
       _safeNotify();
-      if (_screenVisible && _lastKnownSequence > 0) {
+      if (isActivelyViewing && _lastKnownSequence > 0) {
         unawaited(markRead(chatId, sequence: _lastKnownSequence));
       }
     } on ScopeCancelledException {
@@ -455,6 +509,7 @@ class SupportChatController extends ChangeNotifier {
         unreadTotal: totalUnread,
         chats: updatedChats,
       );
+      _seenUnreadTotal = totalUnread;
       _safeNotify();
     } catch (_) {}
   }

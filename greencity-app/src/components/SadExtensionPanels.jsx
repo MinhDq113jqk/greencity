@@ -6,6 +6,7 @@ import { StructuredDetails } from './SadWorkDetails';
 import { SchemaFields } from './SchemaFields';
 import { serializeFields } from '../data/operationalForms';
 import { GreenPet } from './assistant/GreenPet';
+import { AiOperationsHub, getAgentDisplayLabel } from './AiOperationsHub';
 
 export function ExtensionProgress({ client, row }) {
   const [open, setOpen] = useState(false);
@@ -109,10 +110,12 @@ export function GroundedAssistantWorkspace({ client, roles = [] }) {
   const [selected, setSelected] = useState('');
   const units = options.data?.units || [];
   const unitId = units.some(unit => unit.id === selected) ? selected : '';
+  const selectedUnit = units.find(unit => unit.id === unitId);
   return <section className="portal-page" aria-label="GreenAssistant">
     <State state={options} />
     {options.data && <><div className="surface portal-form"><Field label={copyText("Căn hộ cần hỗ trợ")}><select value={unitId} onChange={event => setSelected(event.target.value)}><option value="">{copyText("Tra cứu trong phạm vi được giao")}</option>{units.map(unit => <option key={unit.id} value={unit.id}>{unit.unit_number} · {unit.building_name}</option>)}</select></Field></div>
       <GroundedAssistantPanel key={unitId || 'all'} client={client} unitId={unitId} roles={roles} />
+      <AiOperationsHub client={client} buildingId={selectedUnit?.building_id || ''} unitId={unitId} roles={roles} />
     </>}
   </section>;
 }
@@ -177,8 +180,69 @@ export function GroundedAssistantPanel({ client, unitId, roles = [] }) {
   const usingWorkflow = mode === 'WORKFLOW' && options.data?.workflow_enabled === true;
   const busy = command.busy || knowledgeCommand.busy || workflowCommand.busy || resumeCommand.busy;
   const row = result?.id === selected ? result : history.data?.items?.find(r => r.id === selected);
+  const [selectedPromptDomain, setSelectedPromptDomain] = useState('');
+  const [quickPromptsExpanded, setQuickPromptsExpanded] = useState(true);
+  const promptGroups = Array.isArray(options.data?.prompt_groups)
+    ? options.data.prompt_groups.filter(g => g && Array.isArray(g.prompts) && g.prompts.length > 0)
+    : [];
+  const activePromptGroup = promptGroups.find(g => g.code === selectedPromptDomain) || promptGroups[0] || null;
+  const quickPrompts = activePromptGroup?.prompts?.length > 0
+    ? activePromptGroup.prompts
+    : (Array.isArray(options.data?.suggested_prompts) ? options.data.suggested_prompts : []);
+  const handleQuickPromptClick = promptText => {
+    const clean = String(promptText || '').trim();
+    if (!clean || busy) return;
+    if (usingWorkflow) {
+      submitWorkflowPrompt(clean);
+      return;
+    }
+    setQuery(clean);
+    if (askingKnowledge) {
+      setKnowledgeAnswer(null);
+      knowledgeCommand.run('/assistant/knowledge', { query: clean, unit_id: unitId || null });
+      return;
+    }
+    if (mode === 'SEARCH') {
+      submittedRevision.current = contextRevision.current;
+      command.run('/assistant/support', {
+        mode: 'SEARCH',
+        query: clean,
+        unit_id: unitId || null,
+        conversation_id: row?.id || null,
+        expected_version: row?.version || null,
+      });
+    }
+  };
   return <Page title="GreenAssistant" description={copyText("Tra cứu nguồn được công bố, xem hồ sơ và chuyển nội dung tới CSKH.")} logo={<div className="assistant-page-logo"><GreenPet playWelcome thinking={busy} listening={query.trim().length > 0 && !busy} celebrateKey={celebrateKey} /></div>} onRefresh={history.refresh}>
     <State state={history} /><State state={options} /><State state={command} />
+    {quickPrompts.length > 0 && <section className="surface portal-stack" style={{ padding: 12, marginBottom: 10 }} aria-label={copyText("Câu hỏi gợi ý nhanh theo nghiệp vụ")}>
+      <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
+        <strong style={{ fontSize: 13 }}>{phrase("Câu hỏi nhanh theo nghiệp vụ ({0})", quickPrompts.length)}</strong>
+        <button type="button" className="button-secondary" onClick={() => setQuickPromptsExpanded(v => !v)} aria-expanded={quickPromptsExpanded}>
+          {copyText(quickPromptsExpanded ? "Thu gọn gợi ý" : "Hiện câu hỏi gợi ý")}
+        </button>
+      </div>
+      {quickPromptsExpanded && <>
+        {promptGroups.length > 1 && <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
+          {promptGroups.map(group => <button
+            key={group.code}
+            type="button"
+            className={activePromptGroup?.code === group.code ? 'resident-primary' : 'button-secondary'}
+            onClick={() => setSelectedPromptDomain(group.code)}
+          >{copyText(group.label)}</button>)}
+        </div>}
+        <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(min(100%, 270px), 1fr))', gap: 8 }}>
+          {quickPrompts.map(question => <button
+            key={question}
+            type="button"
+            className="button-secondary"
+            style={{ textAlign: 'left', justifyContent: 'flex-start', lineHeight: 1.4 }}
+            disabled={busy}
+            onClick={() => handleQuickPromptClick(copyText(question))}
+          >{copyText(question)}</button>)}
+        </div>
+      </>}
+    </section>}
     {!askingKnowledge && !usingWorkflow && <Field label={copyText("Cuộc trao đổi")}><select value={selected} onChange={e => { contextRevision.current += 1; setSelected(e.target.value); setResult(null); }}><option value="">{copyText("Mở cuộc mới")}</option>{history.data?.items?.map(r => <option key={r.id} value={r.id}>{r.title}</option>)}</select></Field>}
     <form className="portal-form" onSubmit={e => {
       e.preventDefault();
@@ -227,7 +291,7 @@ export function GroundedAssistantPanel({ client, unitId, roles = [] }) {
       {workflowHistory.map((item, idx) => <article key={idx} className="surface portal-record" style={{ marginTop: 10 }}>
         <h2>{item.query}</h2>
         <p style={{ whiteSpace: 'pre-wrap' }}>{item.response.reply}</p>
-        <small>{`${copyText("Luồng xử lý")}: ${(item.response.routes || []).join(', ')} · ${item.response.evaluation?.status || 'VERIFIED'}${item.response.retrieval_strategy ? ` · ${item.response.retrieval_strategy}` : ''}`}</small>
+        <small>{`${item.response.agent_code ? `${getAgentDisplayLabel(item.response.agent_code)} · ` : ''}${copyText("Luồng xử lý")}: ${(item.response.routes || []).join(', ')} · ${item.response.evaluation?.status || 'VERIFIED'}${item.response.retrieval_strategy ? ` · ${item.response.retrieval_strategy}` : ''}${item.response.reranker ? ` · ${item.response.reranker}` : ''}`}</small>
         {item.response.tool_cards?.length > 0 && <div style={{ marginTop: 8, display: 'grid', gap: 6 }}>
           {item.response.tool_cards.map((card, cIdx) => <div key={`${card.tool_name}:${cIdx}`} className="surface" style={{ padding: '8px 10px' }}>
             <strong>{card.title}</strong>
@@ -257,7 +321,7 @@ export function GroundedAssistantPanel({ client, unitId, roles = [] }) {
         {options.data?.translation_enabled === true && <AssistantReplyTranslation
           key={`wf-${idx}-${item.response.detected_language || 'vi'}`}
           client={client} text={item.response.reply} defaultLang={item.response.detected_language || 'en'} />}
-        {item.response.citations?.length > 0 && <ul>{item.response.citations.filter(c => ['portal_content', 'service_requests'].includes(c.source)).map((citation, cidx) =>
+        {item.response.citations?.length > 0 && <ul>{item.response.citations.filter(c => ['portal_content', 'service_requests', 'commercial_businesses', 'assets', 'security_shifts'].includes(c.source)).map((citation, cidx) =>
           <CitationSource key={`${citation.id}:${cidx}`} index={cidx + 1} client={client} citation={citation} unitId={unitId} />
         )}</ul>}
       </article>)}

@@ -11,6 +11,7 @@ from app.models.resident_portal import (PortalResource, VehicleRegistration, Res
     FacilityBooking, PortalDeposit, ServiceEnrollment, PortalResourceClosure)
 from app.schemas.resident_portal import VehicleInput, BookingInput, EnrollmentInput, PortalAction, ResourceClosureInput
 from app.services.r2 import audit, emit, require_version, utc_now
+from app.services.field_lookup import FieldLookup
 from app.services.portal_finance import create_fee_source, create_deposit, end_fee_source, queue_booking_credit, change_fee_source, fee_effective_date
 from app.services.resident_portal import (MANAGERS, PORTAL_STAFF, available_booking_capacity,
     command, resident, scoped, scope_values, unit_for, view, visible_conditions, validate_booking_window)
@@ -114,19 +115,24 @@ def _booking_entitlement(session, context, unit_id, moment):
     return delegated is not None
 
 
-def _list(request, context, model, permission, unit_id, *, roles=MANAGERS):
+def _list(request, context, model, permission, unit_id, *, roles=MANAGERS, lookup=None, vehicle_only=False):
     with request.app.state.database.get_session() as session:
         conditions = list(visible_conditions(context, model, permission, roles=roles))
+        if vehicle_only:
+            conditions.append(ResidentCredential.vehicle_id.is_not(None))
         if unit_id:
             unit_for(session, context, unit_id, permission, roles=roles)
             conditions.append(model.unit_id == unit_id)
+        if lookup is not None:
+            return lookup.results(session, context, model, conditions)
         return {"items": [view(r) for r in session.scalars(select(model).where(*conditions)
                               .order_by(model.created_at.desc()).limit(200))]}
 
 
 @router.get("/vehicles")
-def vehicles(request: Request, unit_id: UUID | None = None, context: UserContext = Depends(get_current_user_context)):
-    return _list(request, context, VehicleRegistration, "parking", unit_id, roles=(*MANAGERS, 'security'))
+def vehicles(request: Request, unit_id: UUID | None = None, context: UserContext = Depends(get_current_user_context),
+             lookup: FieldLookup = Depends()):
+    return _list(request, context, VehicleRegistration, "parking", unit_id, roles=(*MANAGERS, 'security'), lookup=lookup)
 
 
 def _expire_offers(session, resource):
@@ -242,8 +248,10 @@ def vehicle_action(identifier: UUID, body: PortalAction, request: Request,
 
 
 @router.get("/credentials")
-def credentials(request: Request, unit_id: UUID | None = None, context: UserContext = Depends(get_current_user_context)):
-    return _list(request, context, ResidentCredential, "parking", unit_id, roles=(*MANAGERS, 'security'))
+def credentials(request: Request, unit_id: UUID | None = None, context: UserContext = Depends(get_current_user_context),
+                lookup: FieldLookup = Depends(), vehicle_only: bool = False):
+    return _list(request, context, ResidentCredential, "parking", unit_id, roles=(*MANAGERS, 'security'),
+                 lookup=lookup, vehicle_only=vehicle_only)
 
 
 @router.post("/vehicles/{identifier}/credential", status_code=201)

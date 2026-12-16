@@ -3,9 +3,11 @@ from uuid import UUID
 
 from sqlalchemy import or_, select
 
+from app.models.building import Building
 from app.models.maintenance import MaintenanceOccurrence
 from app.models.operational_control import OperationsRecord, StaffCalendarEntry
 from app.models.operations import CleaningRoute, CleaningShift, CleaningTask, SecurityShift
+from app.models.platform import AuditEvent
 from app.models.service import ServiceRequest, ServiceRequestAppointment, WorkOrder
 from app.models.unit import Unit
 from app.services.resident_portal import staff_conditions
@@ -47,11 +49,14 @@ def staff_calendar(session, context, day: date):
                 entry.update(extra)
             items.append(entry)
 
-    def pending_work(row, kind, title, due_at=None, waiting=False):
-        backlog.append({
+    def pending_work(row, kind, title, due_at=None, waiting=False, extra=None):
+        entry = {
             "id": row.id, "kind": kind, "title": title,
             "status": "WAITING_ACK" if waiting else row.status, "due_at": due_at,
-        })
+        }
+        if extra:
+            entry.update(extra)
+        backlog.append(entry)
 
     personal = session.scalars(select(StaffCalendarEntry).where(
         *personal_conditions(context), StaffCalendarEntry.status == "PLANNED",
@@ -94,16 +99,48 @@ def staff_calendar(session, context, day: date):
     def ownership(model, kind):
         return or_(model.assigned_to_id == context.account_id, model.id.in_(assigned[kind]))
 
-    work_orders = session.execute(select(WorkOrder, MaintenanceOccurrence.due_at, ServiceRequest).outerjoin(
+    work_orders = session.execute(select(
+        WorkOrder, MaintenanceOccurrence.due_at, ServiceRequest, Building.name, Unit.unit_number,
+    ).join(
+        Building, (Building.id == WorkOrder.building_id) & (Building.site_id == WorkOrder.site_id),
+    ).outerjoin(
         MaintenanceOccurrence, MaintenanceOccurrence.id == WorkOrder.maintenance_occurrence_id,
     ).outerjoin(
         ServiceRequest, (ServiceRequest.id == WorkOrder.service_request_id)
         & (ServiceRequest.building_id == WorkOrder.building_id) & (ServiceRequest.site_id == WorkOrder.site_id),
+    ).outerjoin(
+        Unit, (Unit.id == ServiceRequest.unit_id) & (Unit.building_id == WorkOrder.building_id),
     ).where(*scoped(WorkOrder), ownership(WorkOrder, "WORK_ORDER"),
-            WorkOrder.status.not_in(("COMPLETED", "CLOSED", "CANCELLED"))))
-    for row, due, request in work_orders:
-        pending_work(row, "WORK_ORDER", row.title, sla_deadline(request) if request else due,
-                     row.id in assigned["WORK_ORDER"])
+            WorkOrder.status.not_in(("COMPLETED", "CLOSED", "CANCELLED"))).order_by(
+        WorkOrder.updated_at.desc(), WorkOrder.id,
+    )).all()
+    in_progress_ids = [row.id for row, *_ in work_orders if row.status == "IN_PROGRESS"]
+    rework_ids = set(session.scalars(select(AuditEvent.resource_id).where(
+        AuditEvent.resource_type == "WorkOrder",
+        AuditEvent.resource_id.in_(in_progress_ids),
+        AuditEvent.tenant_id == context.tenant_id,
+        AuditEvent.site_id == context.assert_active_site(),
+        AuditEvent.event_type.in_(("WorkOrderReworkRequested", "WorkOrderReopened")),
+    ))) if in_progress_ids else set()
+    owned_work_order_ids = set()
+    order_by_request = {}
+    for row, due, request, building_name, unit_number in work_orders:
+        owned_work_order_ids.add(row.id)
+        if row.service_request_id and row.service_request_id not in order_by_request:
+            order_by_request[row.service_request_id] = row.id
+        pending_work(
+            row, "WORK_ORDER", row.title, sla_deadline(request) if request else due,
+            row.id in assigned["WORK_ORDER"],
+            extra={
+                "code": row.code,
+                "building_id": row.building_id,
+                "building_name": building_name,
+                "unit_number": unit_number,
+                "priority": request.priority if request else None,
+                "needs_rework": row.id in rework_ids,
+                "is_maintenance": row.maintenance_occurrence_id is not None,
+            },
+        )
 
     shifts = session.scalars(select(SecurityShift).where(
         *scoped(SecurityShift), ownership(SecurityShift, "SECURITY"), SecurityShift.status != "CANCELLED",
@@ -137,6 +174,11 @@ def staff_calendar(session, context, day: date):
         *overlaps(ServiceRequestAppointment.starts_at, ServiceRequestAppointment.ends_at),
     )).all()
     for appointment, service_request, unit in appointments:
+        linked_order = (
+            appointment.work_order_id
+            if appointment.work_order_id in owned_work_order_ids
+            else order_by_request.get(service_request.id)
+        )
         schedule(
             appointment,
             "REPAIR_APPOINTMENT",
@@ -145,6 +187,7 @@ def staff_calendar(session, context, day: date):
             appointment.ends_at,
             extra={
                 "service_request_id": service_request.id,
+                "work_order_id": linked_order,
                 "code": service_request.code,
                 "unit_number": unit.unit_number,
             },

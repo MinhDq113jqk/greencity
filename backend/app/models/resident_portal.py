@@ -185,6 +185,7 @@ class VehicleRegistration(IdentityTimestampMixin, PortalScope, Base):
     __table_args__ = portal_scope(__tablename__) + (
         CheckConstraint("status IN ('PENDING','WAITING','OFFERED','ACTIVE','PAUSED','CANCELLED')", name="resident_vehicles_status"),
         Index("ix_resident_vehicles_capacity", "resource_id", "status", "created_at"),
+        Index("ix_resident_vehicles_lookup", "tenant_id", "site_id", text("lower(regexp_replace(plate, '[^a-zA-Z0-9]', '', 'g'))")),
         Index("uq_resident_vehicles_live_plate", "tenant_id", "site_id", "plate", unique=True, postgresql_where=text("status <> 'CANCELLED'")),
     )
     resource_id: Mapped[UUID] = mapped_column(ForeignKey("greencity.portal_resources.id"), nullable=False)
@@ -199,6 +200,7 @@ class ResidentCredential(IdentityTimestampMixin, PortalScope, Base):
     __tablename__ = "resident_credentials"
     __table_args__ = portal_scope(__tablename__) + (
         UniqueConstraint("site_id", "code", name="uq_resident_credentials_code"),
+        Index("ix_resident_credentials_lookup", "tenant_id", "site_id", text("lower(regexp_replace(code, '[^a-zA-Z0-9]', '', 'g'))")),
         CheckConstraint("status IN ('ACTIVE','LOST','LOCKED','REVOKED','EXPIRED')", name="resident_credentials_status"),
         Index("uq_resident_credentials_live_vehicle", "vehicle_id", unique=True, postgresql_where=text("status = 'ACTIVE'")),
     )

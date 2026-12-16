@@ -37,6 +37,12 @@ services:
       SUPPORT_CALL_STUN_URLS: "${SUPPORT_CALL_STUN_URLS:-[]}"
       SUPPORT_CALL_TURN_URLS: "${SUPPORT_CALL_TURN_URLS:-[]}"
       SUPPORT_CALL_TURN_SECRET: "${SUPPORT_CALL_TURN_SECRET:-}"
+      AI_QDRANT_URL: "${AI_QDRANT_URL:-}"
+      AI_QDRANT_COLLECTION: "${AI_QDRANT_COLLECTION:-greencity_guides}"
+      AI_EMBEDDING_URL: "${AI_EMBEDDING_URL:-}"
+      AI_EMBEDDING_MODEL: "${AI_EMBEDDING_MODEL:-bge-m3}"
+      AI_RERANKER_URL: "${AI_RERANKER_URL:-}"
+      AI_RERANKER_MODEL: "${AI_RERANKER_MODEL:-bge-reranker-v2-m3}"
       DATABASE_URL_SECRET_FILE: /run/secrets/runtime_database_url
     secrets:
       - runtime_database_url
@@ -177,6 +183,30 @@ services:
       - '[ -n "$$SUPPORT_CALL_TURN_SECRET" ] || { echo "SUPPORT_CALL_TURN_SECRET is required" >&2; exit 1; }; exec turnserver -c /etc/coturn/turnserver.conf --realm="$$TURN_REALM" --static-auth-secret="$$SUPPORT_CALL_TURN_SECRET" $${TURN_EXTERNAL_IP:+--external-ip="$$TURN_EXTERNAL_IP"}'
     restart: unless-stopped
 
+  qdrant:
+    profiles: ["ai-rag"]
+    image: qdrant/qdrant:v1.13.4
+    volumes:
+      - qdrant-data:/qdrant/storage
+    healthcheck:
+      test: ["CMD-SHELL", "wget -qO- http://127.0.0.1:6333/healthz >/dev/null 2>&1 || exit 1"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+    restart: unless-stopped
+
+  bge-m3:
+    profiles: ["ai-rag"]
+    image: ghcr.io/huggingface/text-embeddings-inference:cpu-1.6
+    command: ["--model-id", "BAAI/bge-m3", "--port", "80"]
+    restart: unless-stopped
+
+  bge-reranker:
+    profiles: ["ai-rag"]
+    image: ghcr.io/huggingface/text-embeddings-inference:cpu-1.6
+    command: ["--model-id", "BAAI/bge-reranker-v2-m3", "--port", "80"]
+    restart: unless-stopped
+
 networks:
   web: {}
   api_proxy:
@@ -205,3 +235,4 @@ volumes:
   backup-data:
   caddy-data:
   caddy-config:
+  qdrant-data:

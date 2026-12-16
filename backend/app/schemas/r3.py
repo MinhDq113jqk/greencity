@@ -299,6 +299,7 @@ class IncidentEscalationView(ApiModel):
 
 class SecurityIncidentEvidenceView(ApiModel):
     id: UUID
+    attachment_id: UUID | None = None
     security_incident_id: UUID
     recorded_by_id: UUID
     evidence_type: Literal["NOTE", "IMAGE", "REPORT"]

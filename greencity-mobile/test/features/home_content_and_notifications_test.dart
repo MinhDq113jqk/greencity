@@ -5,9 +5,11 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:greencity_mobile/core/network/api_client.dart';
 import 'package:greencity_mobile/core/network/idempotency_key_store.dart';
 import 'package:greencity_mobile/core/realtime/realtime_hub.dart';
+import 'package:greencity_mobile/core/security/device_platform.dart';
 import 'package:greencity_mobile/core/security/private_memory_image.dart';
 import 'package:greencity_mobile/features/home_content/home_content_controller.dart';
 import 'package:greencity_mobile/features/notifications/notifications_controller.dart';
+import 'package:greencity_mobile/features/support_chat/support_chat_controller.dart';
 import 'package:http/http.dart' as http;
 import 'package:http/testing.dart';
 import 'package:material_ui/material_ui.dart';
@@ -18,6 +20,38 @@ final Uint8List _validPngBytes = base64Decode(
 );
 
 void main() {
+  test('Published photos are reloaded on each opening and discarded on a scope change', () async {
+    var reads = 0;
+    final api = GreenCityApiClient(
+      baseUrl: 'http://127.0.0.1:8000/api/v1',
+      clientFactory: () => MockClient((request) async {
+        if (request.url.path.endsWith('/resident-records')) {
+          return http.Response(jsonEncode({'items': [
+            {'id': 'case-1', 'kind': 'VIOLATION', 'status': 'APPROVED'},
+            {'id': 'visit-1', 'kind': 'VISITOR', 'status': 'APPROVED'},
+          ]}), 200, headers: {'content-type': 'application/json'});
+        }
+        expect(request.url.path, '/api/v1/portal/operations/records/case-1/evidence');
+        reads++;
+        return http.Response(jsonEncode({'items': [
+          if (reads == 1) {'id': 'photo-1'},
+          {'id': '../other'},
+        ]}), 200, headers: {'content-type': 'application/json'});
+      }),
+    );
+    final controller = HomeContentController(apiClient: api, idempotencyKeyStore: IdempotencyKeyStore());
+    addTearDown(api.dispose);
+    addTearDown(controller.dispose);
+    await controller.loadResidentRecords(unitId: 'unit-1');
+    final record = controller.residentRecords.first;
+    expect(await controller.violationPhotoPaths(controller.residentRecords.last), isEmpty);
+    expect(await controller.violationPhotoPaths(record), ['/portal/operations/records/case-1/evidence/photo-1/content']);
+    expect(await controller.violationPhotoPaths(record), isEmpty);
+    controller.resetForScopeChange();
+    expect(await controller.violationPhotoPaths(record), isEmpty);
+    expect(reads, 2);
+  });
+
   test('sorts ongoing alerts ahead of upcoming alerts and excludes expired or closed items', () async {
     final now = DateTime.now().toUtc();
     final api = GreenCityApiClient(
@@ -450,6 +484,146 @@ void main() {
     expect(controller.unreadCount, 1);
 
     controller.dispose();
+    realtime.dispose();
+  });
+
+  test('NotificationsController posts system alert only for newly arriving unread items after initial load', () async {
+    var refreshStep = 0;
+    final api = GreenCityApiClient(
+      baseUrl: 'http://127.0.0.1:8000/api/v1',
+      clientFactory: () => MockClient((request) async {
+        refreshStep += 1;
+        final items = <Map<String, dynamic>>[
+          if (refreshStep >= 2)
+            <String, dynamic>{
+              'id': 'notif-new',
+              'template_code': 'ALERT',
+              'template_snapshot': <String, dynamic>{
+                'title': 'Cảnh báo lịch bảo trì mới',
+                'body': 'Tòa A tạm dừng thang máy số 2 lúc 14:00.',
+              },
+              'delivery_status': 'DELIVERED',
+              'correlation_id': 'corr-new',
+              'created_at': '2026-06-01T11:00:00Z',
+              'read_at': null,
+              'acknowledged_at': null,
+            },
+          <String, dynamic>{
+            'id': 'notif-old',
+            'template_code': 'GENERAL',
+            'template_snapshot': <String, dynamic>{
+              'title': 'Thông báo cũ',
+              'body': 'Đã có sẵn khi mở ứng dụng.',
+            },
+            'delivery_status': 'DELIVERED',
+            'correlation_id': 'corr-old',
+            'created_at': '2026-06-01T08:00:00Z',
+            'read_at': null,
+            'acknowledged_at': null,
+          },
+        ];
+        return http.Response(
+          jsonEncode(<String, dynamic>{
+            'items': items,
+            'total': items.length,
+            'unread_count': items.length,
+          }),
+          200,
+          headers: const <String, String>{'content-type': 'application/json'},
+        );
+      }),
+    )..setAccessToken('tok-resident');
+
+    final realtime = RealtimeHub(apiClient: api, onResyncRequired: () async {});
+    final bridge = NoopDevicePlatformBridge();
+    final controller = NotificationsController(
+      apiClient: api,
+      realtimeHub: realtime,
+      platformBridge: bridge,
+    );
+
+    await controller.loadForUnit('unit-1');
+    expect(bridge.postedNotifications, isEmpty);
+
+    await controller.refresh();
+    expect(bridge.postedNotifications.length, 1);
+    expect(bridge.postedNotifications.first.title, 'Cảnh báo lịch bảo trì mới');
+    expect(bridge.postedNotifications.first.tag, 'resident-notice:notif-new');
+
+    await controller.refresh();
+    expect(bridge.postedNotifications.length, 1);
+
+    controller.dispose();
+    realtime.dispose();
+  });
+
+  test('SupportChatController alerts on new message when app is paused even if chat screen remained open', () async {
+    var unread = 0;
+    var readCalls = 0;
+    final api = GreenCityApiClient(
+      baseUrl: 'http://127.0.0.1:8000/api/v1',
+      clientFactory: () => MockClient((request) async {
+        if (request.url.path.endsWith('/read')) {
+          readCalls += 1;
+          unread = 0;
+          return http.Response(
+            jsonEncode(<String, dynamic>{'unread_count': 0, 'read_sequence': 2}),
+            200,
+            headers: const <String, String>{'content-type': 'application/json'},
+          );
+        }
+        return http.Response(
+          jsonEncode(<String, dynamic>{
+            'voice_enabled': true,
+            'staff_on_duty_count': 1,
+            'has_staff_on_duty': true,
+            'unread_total': unread,
+            'chats': <Map<String, dynamic>>[
+              <String, dynamic>{
+                'id': 'chat-bg',
+                'unit_id': 'unit-1',
+                'unit_number': '1205',
+                'status': 'assigned',
+                'unread_count': unread,
+                'last_sequence': unread > 0 ? 2 : 1,
+                'read_sequence': 1,
+                'last_message_preview': unread > 0 ? 'Kỹ thuật viên đang lên tầng 12' : 'Xin chào',
+                'incoming_call': false,
+                'active_call': false,
+              },
+            ],
+          }),
+          200,
+          headers: const <String, String>{'content-type': 'application/json'},
+        );
+      }),
+    )..setAccessToken('tok-resident');
+
+    final realtime = RealtimeHub(apiClient: api, onResyncRequired: () async {});
+    final bridge = NoopDevicePlatformBridge();
+    final chat = SupportChatController(
+      apiClient: api,
+      realtimeHub: realtime,
+      platformBridge: bridge,
+    );
+
+    chat.setScreenVisible(true);
+    await chat.loadInbox('unit-1');
+    expect(bridge.postedNotifications, isEmpty);
+
+    chat.setAppInForeground(false);
+    unread = 1;
+    await chat.loadInbox('unit-1');
+    expect(bridge.postedNotifications.length, 1);
+    expect(bridge.postedNotifications.first.title, 'Tin nhắn mới từ Chăm sóc khách hàng');
+    expect(bridge.postedNotifications.first.body, 'Kỹ thuật viên đang lên tầng 12');
+    expect(readCalls, 0);
+
+    chat.setAppInForeground(true);
+    await Future<void>.delayed(Duration.zero);
+    expect(readCalls, 1);
+
+    chat.dispose();
     realtime.dispose();
   });
 }

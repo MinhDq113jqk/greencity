@@ -1,7 +1,7 @@
 import { assistantReplyCopy } from '../../preferences/serverCopy.js';
 import { messageLocale, message as copyText, phrase } from "../../preferences/messages.js";
 import React, { useCallback, useEffect, useLayoutEffect, useReducer, useRef, useState } from 'react';
-import { ArrowDown, ArrowLeft, ArrowUp, Check, ChevronDown, Copy, History, Info, LoaderCircle, MessageCircle, Plus, RotateCcw, ShieldCheck, AlertCircle, Trash2 } from 'lucide-react';
+import { ArrowDown, ArrowLeft, ArrowUp, Brain, Check, ChevronDown, ChevronUp, Copy, History, Info, LoaderCircle, MessageCircle, Plus, RotateCcw, ShieldCheck, Sparkles, AlertCircle, Trash2 } from 'lucide-react';
 import { GreenPet } from './GreenPet';
 import { ASSISTANT_ACCOUNT_CLEARED_EVENT, ASSISTANT_STORAGE_KEY, MAX_QUESTION_LENGTH, assistantAccountClearSignalKey, assistantReducer, clearAssistantHistory, createAssistantState, createConversation, loadAssistantHistory, persistAssistantHistory, shouldSendOnEnter } from '../../data/assistantStore';
 import { requestAssistantReply } from '../../services/greenAssistant';
@@ -45,6 +45,155 @@ function isWarnToolState(card) {
   return raw === 'approval-requested' || raw === 'output-denied' || raw === 'DUE' || raw === 'ABSTAINED';
 }
 
+const SHORT_AGENT_LABELS = {
+  RESIDENT_AGENT: 'Resident Agent',
+  CUSTOMER_SERVICE_AGENT: 'Customer Service Agent',
+  FINANCE_AGENT: 'Finance Agent',
+  TECHNICAL_AGENT: 'Technical Agent',
+  SECURITY_AGENT: 'Security Agent',
+  COMMERCIAL_AGENT: 'Commercial Agent',
+  EXECUTIVE_AGENT: 'Executive Agent',
+  KNOWLEDGE_RAG: 'Advanced RAG',
+};
+
+function AssistantMemoryDrawer({ client, unitId = '', onBack }) {
+  const [items, setItems] = useState([]);
+  const [loading, setLoading] = useState(false);
+  const [busy, setBusy] = useState(false);
+  const [errorText, setErrorText] = useState('');
+  const [prefKey, setPrefKey] = useState('response_style');
+  const [prefValue, setPrefValue] = useState('');
+  const [consented, setConsented] = useState(true);
+
+  const refresh = useCallback(async () => {
+    if (!client || typeof client.listAssistantMemories !== 'function') return;
+    setLoading(true);
+    setErrorText('');
+    try {
+      const res = await client.listAssistantMemories();
+      setItems(Array.isArray(res?.items) ? res.items : []);
+    } catch (err) {
+      setErrorText(err?.message || 'Không tải được bộ nhớ hội thoại.');
+    } finally {
+      setLoading(false);
+    }
+  }, [client]);
+
+  useEffect(() => {
+    void refresh();
+  }, [refresh]);
+
+  const handleSave = async event => {
+    event.preventDefault();
+    if (!client || typeof client.saveAssistantMemory !== 'function' || busy || !prefValue.trim() || !consented) return;
+    setBusy(true);
+    setErrorText('');
+    try {
+      await client.saveAssistantMemory({
+        memory_type: 'LONG_TERM',
+        memory_key: prefKey,
+        memory_value: prefValue.trim(),
+        user_consented: true,
+        unit_id: unitId || null,
+      });
+      setPrefValue('');
+      await refresh();
+    } catch (err) {
+      setErrorText(err?.message || 'Không lưu được tùy chọn.');
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleDelete = async id => {
+    if (!client || typeof client.deleteAssistantMemory !== 'function' || busy) return;
+    setBusy(true);
+    setErrorText('');
+    try {
+      await client.deleteAssistantMemory(id);
+      await refresh();
+    } catch (err) {
+      setErrorText(err?.message || 'Không xóa được mục nhớ.');
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleClearAll = async () => {
+    if (!client || typeof client.clearAssistantMemories !== 'function' || busy) return;
+    setBusy(true);
+    setErrorText('');
+    try {
+      await client.clearAssistantMemories({});
+      await refresh();
+    } catch (err) {
+      setErrorText(err?.message || 'Không xóa được bộ nhớ.');
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  return (
+    <div className="assistant-history" id="assistant-memory">
+      <div className="assistant-history-heading">
+        <button type="button" className="icon-button" aria-label={copyText("Quay lại trò chuyện")} onClick={onBack}>
+          <ArrowLeft size={18} aria-hidden="true" />
+        </button>
+        <h3>{copyText("Trí nhớ hội thoại")}</h3>
+        {items.length > 0 && (
+          <button type="button" className="assistant-history-clear" disabled={busy} onClick={handleClearAll}>
+            <Trash2 size={15} aria-hidden="true" />
+            <span>{copyText("Xóa hết")}</span>
+          </button>
+        )}
+      </div>
+      <p className="assistant-history-note">{copyText("Tách biệt theo tài khoản, khu đô thị và quyền truy cập. Bạn có thể xem hoặc xóa mọi thông tin được ghi nhớ.")}</p>
+      {errorText && <p className="assistant-input-error" role="alert">{errorText}</p>}
+      <form onSubmit={handleSave} style={{ padding: '0 12px 10px', display: 'grid', gap: 6 }}>
+        <select aria-label={copyText("Loại tùy chọn dài hạn")} value={prefKey} onChange={e => setPrefKey(e.target.value)} disabled={busy}>
+          <option value="response_style">{copyText("Phong cách trả lời")}</option>
+          <option value="preferred_language">{copyText("Ngôn ngữ ưu tiên")}</option>
+          <option value="contact_window">{copyText("Khung giờ thuận tiện")}</option>
+        </select>
+        <input
+          type="text"
+          maxLength={300}
+          placeholder={copyText("Nhập tùy chọn muốn ghi nhớ dài hạn…")}
+          value={prefValue}
+          onChange={e => setPrefValue(e.target.value)}
+          disabled={busy}
+        />
+        <label style={{ display: 'flex', gap: 6, alignItems: 'center', fontSize: 12 }}>
+          <input type="checkbox" checked={consented} onChange={e => setConsented(e.target.checked)} />
+          <span>{copyText("Cho phép lưu giữa các phiên")}</span>
+        </label>
+        <button type="submit" className="button-secondary" disabled={busy || !consented || !prefValue.trim()}>
+          {copyText("Lưu tùy chọn")}
+        </button>
+      </form>
+      <div className="assistant-history-list">
+        {loading ? (
+          <p className="assistant-history-note">{copyText("Đang tải bộ nhớ…")}</p>
+        ) : items.length === 0 ? (
+          <p className="assistant-history-note">{copyText("Chưa có mục nào được ghi nhớ.")}</p>
+        ) : (
+          items.map(it => (
+            <div key={it.id} className="assistant-history-item" style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 8 }}>
+              <span>
+                <strong>{`${it.memory_type} · ${it.memory_key}`}</strong>
+                <small>{it.memory_value}</small>
+              </span>
+              <button type="button" className="icon-button" aria-label={copyText("Xóa mục nhớ")} disabled={busy} onClick={() => handleDelete(it.id)}>
+                <Trash2 size={15} aria-hidden="true" />
+              </button>
+            </div>
+          ))
+        )}
+      </div>
+    </div>
+  );
+}
+
 function initializeHistory(historyKey) {
   try { return { state: loadAssistantHistory(window.localStorage, historyKey), canPersist: true, error: '' }; }
   catch {
@@ -66,6 +215,7 @@ export function GreenAssistant({
   isOpen,
   onOpenChange,
   suggestions = ['Xem công việc quá hạn', 'Hướng dẫn kiểm tra phiếu hoàn tiền'],
+  promptGroups = [],
 }) {
   const [initial] = useState(() => (initialState
     ? { state: initialState, canPersist: false, error: '' }
@@ -79,6 +229,11 @@ export function GreenAssistant({
     onOpenChange?.(value);
   }, [controlled, onOpenChange]);
   const [showHistory, setShowHistory] = useState(false);
+  const [showMemory, setShowMemory] = useState(false);
+  const [showQuickDrawer, setShowQuickDrawer] = useState(false);
+  const [serverPromptGroups, setServerPromptGroups] = useState([]);
+  const [serverSuggestions, setServerSuggestions] = useState([]);
+  const [selectedDomainCode, setSelectedDomainCode] = useState('');
   const [workflowEnabled, setWorkflowEnabled] = useState(false);
   const [streamingEnabled, setStreamingEnabled] = useState(false);
   const [resumeBusyId, setResumeBusyId] = useState('');
@@ -125,6 +280,7 @@ export function GreenAssistant({
     skipPersistState.current = emptyState;
     dispatch({ type: 'clear', state: emptyState });
     setShowHistory(false);
+    setShowMemory(false);
     setStorageError('');
     setInputError('');
     setCopyState(null);
@@ -153,31 +309,61 @@ export function GreenAssistant({
     catch { setStorageError('Không lưu được lịch sử trên máy. Nội dung vẫn còn trong phiên này; đừng tải lại trước khi lưu thành công.'); }
   }, [state, historyKey]);
 
-  const optionsStateRef = useRef({ loaded: false, workflow: false, streaming: false });
+  const optionsStateRef = useRef({ loaded: false, workflow: false, streaming: false, unitKey: '' });
   const optionsPromiseRef = useRef(null);
+  const optionsSeqRef = useRef(0);
 
-  const fetchAssistantCapabilities = () => {
+  const effectiveGroups = serverPromptGroups.length > 0 ? serverPromptGroups : promptGroups;
+  const activeGroup = effectiveGroups.find(group => group.code === selectedDomainCode) || effectiveGroups[0] || null;
+  const activeSuggestions = activeGroup?.prompts?.length > 0
+    ? activeGroup.prompts
+    : (serverSuggestions.length > 0 ? serverSuggestions : suggestions);
+
+  const fetchAssistantCapabilities = (targetUnitId = unitId) => {
+    const unitKey = String(targetUnitId || '');
     if (!client || typeof client.portalGet !== 'function') {
-      optionsStateRef.current = { loaded: true, workflow: false, streaming: false };
+      optionsStateRef.current = { loaded: true, workflow: false, streaming: false, unitKey };
       return Promise.resolve(optionsStateRef.current);
     }
-    if (optionsPromiseRef.current) return optionsPromiseRef.current;
-    const p = client.portalGet('/assistant/options')
+    if (optionsPromiseRef.current && optionsStateRef.current.unitKey === unitKey) {
+      return optionsPromiseRef.current;
+    }
+    const seq = ++optionsSeqRef.current;
+    optionsStateRef.current = { ...optionsStateRef.current, unitKey };
+    const p = client.portalGet('/assistant/options', unitKey ? { unit_id: unitKey } : undefined)
       .then(data => {
         const next = {
           loaded: true,
           workflow: Boolean(data?.workflow_enabled),
           streaming: Boolean(data?.streaming_enabled),
+          unitKey,
         };
+        if (seq !== optionsSeqRef.current) return next;
         optionsStateRef.current = next;
         if (mounted.current) {
           setWorkflowEnabled(next.workflow);
           setStreamingEnabled(next.streaming);
+          const nextGroups = Array.isArray(data?.prompt_groups)
+            ? data.prompt_groups.filter(g => g && Array.isArray(g.prompts) && g.prompts.length > 0)
+            : [];
+          const nextPrompts = Array.isArray(data?.suggested_prompts)
+            ? data.suggested_prompts.filter(item => typeof item === 'string' && item.trim())
+            : [];
+          setServerPromptGroups(nextGroups);
+          setServerSuggestions(nextPrompts);
+          if (nextGroups.length > 0) {
+            setSelectedDomainCode(prev => (
+              nextGroups.some(g => g.code === prev)
+                ? prev
+                : (data?.active_domain_code || nextGroups[0].code)
+            ));
+          }
         }
         return next;
       })
       .catch(() => {
-        const fallback = { loaded: false, workflow: false, streaming: false };
+        const fallback = { loaded: false, workflow: false, streaming: false, unitKey };
+        if (seq !== optionsSeqRef.current) return fallback;
         optionsStateRef.current = fallback;
         if (mounted.current) {
           setWorkflowEnabled(false);
@@ -186,7 +372,9 @@ export function GreenAssistant({
         return fallback;
       })
       .finally(() => {
-        optionsPromiseRef.current = null;
+        if (seq === optionsSeqRef.current) {
+          optionsPromiseRef.current = null;
+        }
       });
     optionsPromiseRef.current = p;
     return p;
@@ -194,15 +382,18 @@ export function GreenAssistant({
 
   useEffect(() => {
     if (!client || typeof client.portalGet !== 'function') {
-      optionsStateRef.current = { loaded: true, workflow: false, streaming: false };
+      optionsStateRef.current = { loaded: true, workflow: false, streaming: false, unitKey: String(unitId || '') };
       setWorkflowEnabled(false);
       setStreamingEnabled(false);
+      setServerPromptGroups([]);
+      setServerSuggestions([]);
       return undefined;
     }
-    optionsStateRef.current = { loaded: false, workflow: false, streaming: false };
-    void fetchAssistantCapabilities();
+    optionsStateRef.current = { loaded: false, workflow: false, streaming: false, unitKey: String(unitId || '') };
+    optionsPromiseRef.current = null;
+    void fetchAssistantCapabilities(unitId);
     return undefined;
-  }, [client]);
+  }, [client, unitId]);
 
   useEffect(() => {
     mounted.current = true;
@@ -257,18 +448,18 @@ export function GreenAssistant({
   }, [open, setOpen]);
 
   useIsomorphicLayoutEffect(() => {
-    if (!open || showHistory) return;
+    if (!open || showHistory || showMemory || !messagesRef.current) return;
     stickToBottom.current = true;
     forceScroll.current = true;
     messagesRef.current.scrollTop = conversation.messages.length === 0 ? 0 : messagesRef.current.scrollHeight;
     setUnseen(false);
     setInputError('');
     setCopyState(null);
-  }, [open, showHistory, state.activeId]);
+  }, [open, showHistory, showMemory, state.activeId]);
 
   useIsomorphicLayoutEffect(() => {
     const list = messagesRef.current;
-    if (!list || !open || showHistory) return;
+    if (!list || !open || showHistory || showMemory) return;
     if (conversation.messages.length === 0) {
       list.scrollTop = 0;
       forceScroll.current = false;
@@ -280,14 +471,14 @@ export function GreenAssistant({
       forceScroll.current = false;
       setUnseen(false);
     } else setUnseen(true);
-  }, [conversation.messages, open, showHistory]);
+  }, [conversation.messages, open, showHistory, showMemory]);
 
   useIsomorphicLayoutEffect(() => {
     const input = inputRef.current;
     if (!input) return;
     input.style.height = 'auto';
     input.style.height = `${Math.min(input.scrollHeight, 120)}px`;
-  }, [conversation.draft, open, showHistory]);
+  }, [conversation.draft, open, showHistory, showMemory]);
 
   const close = () => {
     setOpen(false);
@@ -460,6 +651,7 @@ export function GreenAssistant({
   const newConversation = () => {
     dispatch({ type: 'new', conversation: createConversation() });
     setShowHistory(false);
+    setShowMemory(false);
     setPanelWelcomeKey(value => value + 1);
     inputRef.current?.focus();
   };
@@ -481,13 +673,14 @@ export function GreenAssistant({
     </button>
 
     {open && <section id="green-assistant-panel" className="assistant-panel" role="dialog" aria-modal="false" aria-labelledby="assistant-title" onKeyDown={event => {
-      if (event.key === 'Escape' && !composing.current) { event.stopPropagation(); if (showHistory) setShowHistory(false); else close(); }
+      if (event.key === 'Escape' && !composing.current) { event.stopPropagation(); if (showHistory || showMemory) { setShowHistory(false); setShowMemory(false); } else close(); }
     }}>
       <header className="assistant-header">
         <div className="assistant-avatar"><GreenPet playWelcome welcomeKey={panelWelcomeKey} thinking={pending} listening={isListening} celebrateKey={panelCelebrateKey} /></div>
         <div className="assistant-heading"><h2 id="assistant-title">GreenAssistant</h2><p>{copyText("Trợ lý hỗ trợ GreenCity")}</p></div>
         <div className="assistant-header-actions">
-          <button className="icon-button" aria-label={copyText("Lịch sử trò chuyện")} title={copyText("Lịch sử trò chuyện")} aria-expanded={showHistory} aria-controls="assistant-history" onClick={() => setShowHistory(!showHistory)}><History size={18} aria-hidden="true" /></button>
+          {client && typeof client.listAssistantMemories === 'function' && <button className="icon-button" aria-label={copyText("Trí nhớ hội thoại")} title={copyText("Trí nhớ hội thoại")} aria-expanded={showMemory} aria-controls="assistant-memory" onClick={() => { setShowHistory(false); setShowMemory(!showMemory); }}><Brain size={18} aria-hidden="true" /></button>}
+          <button className="icon-button" aria-label={copyText("Lịch sử trò chuyện")} title={copyText("Lịch sử trò chuyện")} aria-expanded={showHistory} aria-controls="assistant-history" onClick={() => { setShowMemory(false); setShowHistory(!showHistory); }}><History size={18} aria-hidden="true" /></button>
           <button className="icon-button" aria-label={copyText("Tạo cuộc trò chuyện mới")} title={copyText("Tạo cuộc trò chuyện mới")} onClick={newConversation}><Plus size={20} aria-hidden="true" /></button>
           <button className="icon-button" aria-label={copyText("Thu gọn GreenAssistant")} title={copyText("Thu gọn (Esc)")} onClick={close}><ChevronDown size={20} aria-hidden="true" /></button>
         </div>
@@ -495,7 +688,7 @@ export function GreenAssistant({
 
       {storageError && <div className="assistant-storage-error" role="alert"><AlertCircle size={16} aria-hidden="true" /><div>{storageError}{canPersist.current && <button onClick={saveHistory}>{copyText("Thử lưu lại lịch sử")}</button>}</div></div>}
 
-      {showHistory ? <div className="assistant-history" id="assistant-history">
+      {showMemory ? <AssistantMemoryDrawer client={client} unitId={unitId} onBack={() => setShowMemory(false)} /> : showHistory ? <div className="assistant-history" id="assistant-history">
         <div className="assistant-history-heading"><button className="icon-button" aria-label={copyText("Quay lại trò chuyện")} onClick={() => setShowHistory(false)}><ArrowLeft size={18} aria-hidden="true" /></button><h3 ref={historyTitleRef} tabIndex={-1}>{copyText("Lịch sử trò chuyện")}</h3><button type="button" className="assistant-history-clear" aria-label={copyText("Xóa lịch sử trò chuyện")} title={copyText("Xóa lịch sử trò chuyện")} onClick={clearHistory}><Trash2 size={15} aria-hidden="true" /><span>{copyText("Xóa")}</span></button></div>
         <p className="assistant-history-note">{copyText("Lịch sử được lưu riêng theo site trên thiết bị này. Bạn có thể xóa lịch sử site hiện tại tại đây.")}</p>
         <div className="assistant-history-list">{[...state.conversations].sort((a, b) => b.updatedAt - a.updatedAt).map(item => <button key={item.id} className={`assistant-history-item ${state.activeId === item.id ? 'is-active' : ''}`} aria-current={state.activeId === item.id ? 'true' : undefined} onClick={() => { dispatch({ type: 'select', id: item.id }); setShowHistory(false); }}>
@@ -509,9 +702,9 @@ export function GreenAssistant({
             stickToBottom.current = list.scrollHeight - list.scrollTop - list.clientHeight < 60;
             if (stickToBottom.current) setUnseen(false);
           }}>
-            {conversation.messages.length === 0 && <div className="assistant-welcome"><GreenPet playWelcome welcomeKey={panelWelcomeKey} thinking={pending} listening={isListening} celebrateKey={panelCelebrateKey} /><h3>{copyText("Mình có thể giúp gì cho bạn?")}</h3><p>{copyText("Hỏi mình cách sử dụng GreenCity.")}<br />{copyText("Bắt đầu bằng một câu hỏi bên dưới nhé.")}</p><div className="assistant-suggestions">{suggestions.map(question => <button key={question} onClick={() => send(copyText(question))}>{copyText(question)}<ArrowUp size={15} aria-hidden="true" /></button>)}</div></div>}
+            {conversation.messages.length === 0 && <div className="assistant-welcome"><GreenPet playWelcome welcomeKey={panelWelcomeKey} thinking={pending} listening={isListening} celebrateKey={panelCelebrateKey} /><h3>{copyText("Mình có thể giúp gì cho bạn?")}</h3><p>{copyText("Chọn nhanh câu hỏi theo đúng phân quyền nghiệp vụ bên dưới để tiết kiệm thời gian.")}</p>{effectiveGroups.length > 1 && <div className="assistant-domain-tabs" role="tablist" aria-label={copyText("Nhóm câu hỏi theo nghiệp vụ")}>{effectiveGroups.map(group => <button key={group.code} type="button" role="tab" aria-selected={activeGroup?.code === group.code} className={activeGroup?.code === group.code ? 'is-active' : ''} onClick={() => setSelectedDomainCode(group.code)}>{copyText(group.label)}</button>)}</div>}<div className="assistant-suggestions">{activeSuggestions.map(question => <button key={question} type="button" onClick={() => send(copyText(question))}><span>{copyText(question)}</span><ArrowUp size={15} aria-hidden="true" /></button>)}</div></div>}
             {conversation.messages.map(message => <article key={message.id} className={`assistant-message assistant-message-${message.role} is-${message.status}`} aria-label={message.role === 'user' ? copyText("Tin nhắn của bạn") : copyText("Tin nhắn GreenAssistant")}>
-              <div className="assistant-message-meta"><span>{message.role === 'user' ? copyText("Bạn") : 'GreenAssistant'}</span><time dateTime={new Date(message.createdAt).toISOString()}>{formatTime(message.createdAt)}</time></div>
+              <div className="assistant-message-meta"><span>{message.role === 'user' ? copyText("Bạn") : (message.meta?.agentCode ? `GreenAssistant · ${SHORT_AGENT_LABELS[message.meta.agentCode] || message.meta.agentCode}` : 'GreenAssistant')}</span><time dateTime={new Date(message.createdAt).toISOString()}>{formatTime(message.createdAt)}</time></div>
               {message.role === 'assistant' && message.status === 'complete' && message.meta?.steps?.length > 0 && <details className="assistant-step-trace">
                 <summary>{phrase("Tiến trình xử lý ({0} bước)", message.meta.steps.length)}</summary>
                 <ol>{message.meta.steps.map((st, sIdx) => <li key={`${st.step}:${sIdx}`}>{st.label}</li>)}</ol>
@@ -596,7 +789,14 @@ export function GreenAssistant({
           {unseen && <button className="assistant-latest" onClick={scrollToLatest}><ArrowDown size={15} aria-hidden="true" />{copyText("Tin nhắn mới nhất")}</button>}
         </div>
         <form className="assistant-composer" onSubmit={event => { event.preventDefault(); send(); }}>
-          <div className="assistant-processing" role="status" aria-live="polite">{pending && <><LoaderCircle size={14} className="assistant-spinner" aria-hidden="true" /><span>{copyText("GreenAssistant đang trả lời...")}</span></>}</div>
+          <div className="assistant-composer-bar">
+            <div className="assistant-processing" role="status" aria-live="polite">{pending && <><LoaderCircle size={14} className="assistant-spinner" aria-hidden="true" /><span>{copyText("GreenAssistant đang trả lời...")}</span></>}</div>
+            {conversation.messages.length > 0 && activeSuggestions.length > 0 && <button type="button" className={`assistant-quick-toggle ${showQuickDrawer ? 'is-open' : ''}`} aria-expanded={showQuickDrawer} onClick={() => setShowQuickDrawer(value => !value)}><Sparkles size={13} aria-hidden="true" /><span>{phrase("Gợi ý nhanh ({0})", activeSuggestions.length)}</span>{showQuickDrawer ? <ChevronDown size={13} aria-hidden="true" /> : <ChevronUp size={13} aria-hidden="true" />}</button>}
+          </div>
+          {conversation.messages.length > 0 && showQuickDrawer && activeSuggestions.length > 0 && <div className="assistant-quick-drawer" aria-label={copyText("Gợi ý câu hỏi nhanh theo nghiệp vụ")}>
+            {effectiveGroups.length > 1 && <div className="assistant-domain-tabs">{effectiveGroups.map(group => <button key={group.code} type="button" className={activeGroup?.code === group.code ? 'is-active' : ''} onClick={() => setSelectedDomainCode(group.code)}>{copyText(group.label)}</button>)}</div>}
+            <div className="assistant-quick-list">{activeSuggestions.map(question => <button key={question} type="button" disabled={pending} onClick={() => { setShowQuickDrawer(false); send(copyText(question)); }}><span>{copyText(question)}</span><ArrowUp size={13} aria-hidden="true" /></button>)}</div>
+          </div>}
           <label htmlFor="assistant-question" className="sr-only">{copyText("Nhập tin nhắn cho GreenAssistant")}</label>
           <div className="assistant-input-wrap"><textarea ref={inputRef} id="assistant-question" rows={2} placeholder={pending ? copyText("Bạn có thể soạn trước câu hỏi tiếp theo…") : copyText("Nhập câu hỏi của bạn…")} value={conversation.draft} aria-describedby={`assistant-keyboard-hint${inputError ? ' assistant-input-error' : ''}`} aria-invalid={inputError ? true : undefined}
             onChange={event => { dispatch({ type: 'draft', conversationId: conversation.id, text: event.target.value }); setInputError(''); }}
